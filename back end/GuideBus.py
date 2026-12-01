@@ -173,7 +173,9 @@ class GuideBus:
     # -- what the guide loop reads and writes ------------------------------------------------------------------------------
     def ReadPresent(Self, Names: Sequence[str] | None = None) -> dict[str, dict | None]:
         """Regs 56..70 of every servo, decoded: pos (steps, bit 15), speed (bit 15), load (duty, bit 10), volts, temp_c,
-        status (the reply's error byte with Hardware_Error_Status), moving, current (bit 15). None: no reply."""
+        status (the reply's error byte with Hardware_Error_Status), moving, current (bit 15). None: no reply.
+        load is the effort toward rising raw positions: these servos report it with the opposite sign (2026-11-03, the
+        first complete calibration: lift, elbow, wrist and pan all read -0.88 to -0.94 of the motor's velocity slope)."""
         Out = {}
         for Name, Reply in Self.SyncRead(PRESENT_START, PRESENT_LENGTH, Names).items():
             if Reply is None:
@@ -182,7 +184,7 @@ class GuideBus:
             Error, D = Reply
             Word = lambda At: D[At - PRESENT_START] | (D[At - PRESENT_START + 1] << 8)
             Out[Name] = {"pos": DecodeSigned(Word(56), 15), "speed": DecodeSigned(Word(58), 15),
-                         "load": DecodeSigned(Word(60), 10), "volts": D[62 - PRESENT_START] / 10.0,
+                         "load": -DecodeSigned(Word(60), 10), "volts": D[62 - PRESENT_START] / 10.0,
                          "temp_c": float(D[63 - PRESENT_START]), "status": int(Error) | D[65 - PRESENT_START],
                          "moving": D[66 - PRESENT_START], "current": DecodeSigned(Word(69), 15)}
         return Out

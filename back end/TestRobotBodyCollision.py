@@ -16,12 +16,27 @@ from TestBasketCollision import Place
 Root = Path(__file__).resolve().parent
 # Both poses clear the collision and rearward checks. Their straight gated
 # line would be clear without the mast and is blocked by it.
-Start = dict(zip(Cad.JointNames, (-1.1934131855854702, 25.19959872008269, 84.02332822889508,
-                                92.46970575371273, 94.39453125, 0.0)))
-Goal = dict(zip(Cad.JointNames, (-111.83002421691454, 5.348727706029081, 91.85792255743246,
-                               -11.889487676212426, 94.39453125, 0.0)))
-FormerlyAccepted = dict(zip(Cad.JointNames, (65.89120577648667, -29.950785957082086, -17.85434311220202,
-                                           -74.60905235804546, 94.39453125, 0.0)))
+# Start, Goal and FormerlyAccepted re-picked for the soft gripper on 2026-11-07 (longer tip met the rearward limit/basket).
+# The wrist roll at 94.39 deg, read the way round its slider arc runs (the same turn, so the same pose). The joint-limits
+# file decides that: with the committed one and CAD alignment v6 (2026-11-10) the roll's zero lies outside its arc, its
+# angles run -346.7..-4.0 deg and 94.39 itself would be placed at the arc's end; with the window opposite the zero (the
+# live machine's 2446..2616, 2026-11-17) they run -168.8..+176.3 and 94.39 is itself.
+
+
+def RollInArc(Degrees):
+    Probe = Bridge.BridgeController()
+    Servo = Probe.servos["wrist_roll"]
+    Low, High = sorted(Probe._ik_angle_from_track(Servo, Track) for Track in (0, Probe._arc_span(Servo)))
+    return next(Degrees + Turn for Turn in (0, -360, 360, -720, 720) if Low <= Degrees + Turn <= High)
+
+
+Roll = RollInArc(94.39453125)
+Start = dict(zip(Cad.JointNames, (-2.872421709905565, 20.90845965892534, 89.93768829414823,
+                                89.54941375846772, Roll, 0.0)))
+Goal = dict(zip(Cad.JointNames, (-111.34880623545595, 7.728024416161478, 87.93528738538477,
+                               -13.710728163840455, Roll, 0.0)))
+FormerlyAccepted = dict(zip(Cad.JointNames, (62.79017828026561, -30.18832991292961, -17.748482566217596,
+                                           -77.7725062241928, Roll, 0.0)))
 
 
 class AbsentBody:

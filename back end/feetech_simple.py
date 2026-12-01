@@ -73,6 +73,11 @@ CONTROL_TABLE: dict[str, tuple[int, int]] = {
     "Return_Delay_Time":     (7,  1),
     "Min_Position_Limit":    (9,  2),
     "Max_Position_Limit":    (11, 2),
+    # Position Correction (sign-magnitude, bit 11). Zero on the right arm since 2026-09-12: velocity mode reports the raw
+    # encoder, position mode the encoder minus this, so a nonzero value is a jump at every mode switch
+    # (servo_offset_zeroing_backup.json). Read at connect (both arms); written only by BridgeController.ZeroServoOffsets (0, after a
+    # typed confirmation and a backup, coasting, Lock lifted and restored around it).
+    "Position_Offset":       (31, 2),
     "Operating_Mode":        (33, 1),
     "Torque_Enable":         (40, 1),
     "Acceleration":          (41, 1),
@@ -93,6 +98,19 @@ CONTROL_TABLE: dict[str, tuple[int, int]] = {
     "Maximum_Acceleration":  (85, 1),
 }
 
+def DecodeRegisters(Data: list[int], Start: int = 0) -> dict[str, int]:
+    """Each CONTROL_TABLE register that lies wholly inside Data (raw bytes from address Start, FeetechMotorsBus.ReadRegisters),
+    by name, decoded as read() decodes it (sign-magnitude registers signed)."""
+    Out: dict[str, int] = {}
+    for Name, (Address, Length) in CONTROL_TABLE.items():
+        At = Address - Start
+        if At < 0 or At + Length > len(Data):
+            continue
+        Value = int.from_bytes(bytes(Data[At:At + Length]), "little")
+        Out[Name] = scs.SCS_TOHOST(Value, SIGN_BIT.get(Name, 15)) if Name in SIGNED_MAGNITUDE else Value
+    return Out
+
+
 MODEL_NUMBER: dict[str, int] = {"sts3215": 777}
 MODEL_RESOLUTION: dict[str, int] = {"sts3215": 4096}
 
@@ -104,11 +122,12 @@ SIGNED_MAGNITUDE: set[str] = {
     "Present_Speed",
     "Present_Load",
     "Present_Current",  # bit 15, as the vendor SDK's SMS_STS::ReadCurrent decodes it (SMS_STS_DIRECTION_BIT_POS)
+    "Position_Offset",  # bit 11 (SIGN_BIT): the left arm's wrist flex read -2023 on 2026-11-17 (raw 4071)
 }
 # Present_Load is a duty magnitude 0-1000 with its direction in bit 10 (STS3215 memory table). Decoded with bit 15 it read
 # +1224 on the 2026-09-28 elbow overload record (captures/2026-09-28/selfcal/runs/20260928_135935_f6fec78880d2): that is
 # bit 10 and 200, the 20 % output an overload allows, so -200 (docs/HandGuide.md 2.1).
-SIGN_BIT: dict[str, int] = {"Present_Load": 10}
+SIGN_BIT: dict[str, int] = {"Present_Load": 10, "Position_Offset": 11}
 
 # ---------------------------------------------------------------------------
 # Motion profile limits (hard caps applied on every write)
@@ -273,7 +292,7 @@ class FeetechMotorsBus:
 
     def _encode(self, reg: str, value: int) -> int:
         if reg in SIGNED_MAGNITUDE:
-            return scs.SCS_TOSCS(int(value), 15)
+            return scs.SCS_TOSCS(int(value), SIGN_BIT.get(reg, 15))
         return int(value)
 
     def _decode(self, reg: str, value: int) -> int:
@@ -337,12 +356,23 @@ class FeetechMotorsBus:
 
         An OS error from the port itself (pyserial's SerialException is an OSError) marks the
         port lost and raises PortLostError; until Reopen() every call fails at once.
+
+        The input is drained first, as GuideBus does. A reply that lands after the SDK's 34 ms
+        timeout (a servo slow to answer, or this process frozen past the deadline) otherwise
+        stays buffered, and the SDK takes the first packet with the right id as the answer to
+        the NEXT request: the SDK's clearPort() only flushes output. That shifts every later
+        read of that joint by one register (2026-11-08/09 "protection_glitch": load -62209,
+        voltage 24, temperature 89, lock 26), and a voltage read as a temperature can trip a
+        false overheat. TestStaleSerialReply.
         """
         if self.PortLost:
             raise PortLostError(self.PortLostText())
         with self._Transaction:
             Started = time.perf_counter()
             try:
+                Serial = getattr(self._port_handler, "ser", None)
+                if Serial is not None:
+                    Serial.reset_input_buffer()
                 Result = Call(self._port_handler, *Arguments)
             except OSError as Exc:
                 self._mark_port_lost(Exc, Kind, MotorId, Address, Started)
@@ -458,7 +488,10 @@ class FeetechMotorsBus:
             # telemetry. Discarding it hides the reason a servo unloaded.
             if comm == scs.COMM_SUCCESS:
                 self.PacketFaults[name] = int(error)
-            Telemetry = reg.startswith("Present_") or reg in ("Hardware_Error_Status", "Torque_Enable")
+            # Lock too: the bridge reads it with a fault's telemetry (ReadServoStatus) and to tell a restart (Lock 0). On
+            # 2026-11-08 a real wrist_roll overload (load 200, 8.9 V, 30 C) failed its Lock read for the overload bit in
+            # the reply, and so was taken for a corrupted reading, never latched as the overload it was.
+            Telemetry = reg.startswith("Present_") or reg in ("Hardware_Error_Status", "Torque_Enable", "Lock")
             if comm == scs.COMM_SUCCESS and (error == 0 or Telemetry):
                 decoded = self._decode(reg, int(value))
                 if reg == "Hardware_Error_Status":
@@ -490,6 +523,27 @@ class FeetechMotorsBus:
                 return
         raise ConnectionError(
             f"Write {reg}={value} to {name} failed: "
+            f"{self._packet_handler.getTxRxResult(comm)} "
+            f"{self._packet_handler.getRxPacketError(error)}"
+        )
+
+    def ReadRegisters(self, name: str, Address: int = 0, Length: int = 71, *, num_retry: int = 0) -> tuple[list[int], int]:
+        """Length raw register bytes of name from Address in ONE read (one transaction), and the reply's error byte.
+
+        A diagnostic snapshot (the bridge's clean torque re-assert keeps registers 0-70 from before its first write):
+        the default covers the EEPROM settings, Operating_Mode (33), Torque_Enable (40) to Lock (55) and the feedback up
+        to Present_Current (69-70), as GuideBus reads them in three blocks. The error byte is kept (PacketFaults) like any
+        read's. Raises ConnectionError when no full reply came. DecodeRegisters names the values."""
+        motor_id = self.motors[name].id
+        comm = error = 0
+        for _ in range(num_retry + 1):
+            data, comm, error = self._Transact("read", motor_id, Address, self._packet_handler.readTxRx,
+                                               motor_id, Address, Length)
+            if comm == scs.COMM_SUCCESS and len(data) == Length:
+                self.PacketFaults[name] = int(error)
+                return [int(Each) for Each in data], int(error)
+        raise ConnectionError(
+            f"Read registers {Address}-{Address + Length - 1} from {name} failed: "
             f"{self._packet_handler.getTxRxResult(comm)} "
             f"{self._packet_handler.getRxPacketError(error)}"
         )

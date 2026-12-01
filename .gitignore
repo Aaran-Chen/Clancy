@@ -18,6 +18,8 @@ venv/
 
 # Runtime artifacts — camera frames saved by the AI vision loop
 back end/captures/
+# Training data recorded from every session (DatasetRecorder.py) and its exports: kept on disk, never in git
+back end/datasets/
 
 # Local machine state
 .claude/settings.local.json
@@ -73,3 +75,12 @@ test-results/
 # Runtime output
 back end/recordings/
 back end/logs/
+
+# The Qwen + Skills hardware sign-offs (SkillPolicy.SignOffPaths, one per skill policy: SmolVLA's, then π0.5's):
+# Aaran's, on this PC only. Never commit them.
+back end/SkillSignOff.json
+back end/SkillSignOffPi05.json
+# Coasting the other arm for a close pass on or off (bridge_server set_peer_coast): this PC's setting.
+back end/PeerCoast.json
+# Training downloads, the training venv, base models and LoRA runs (back end/training): one folder, never in git
+TrainingCache/

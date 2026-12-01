@@ -14,10 +14,43 @@ AssetRoot = Root / "AI Controlled WebApp" / "public" / "Cad"
 AssetRoot.mkdir(parents=True, exist_ok=True)
 Scene = Trimesh.Scene()
 Visuals = []
+# The arm wears the soft gripper (Cad/PrepareSoftGripper.py, fitted 2026-11-07): its PLA body and jaw keep the upstream part
+# frames, so they replace the stock meshes in place; each TPU finger is placed back from its print pose (Verification.json).
+SoftParts = Path.home() / "Aaran 3D Prints/SO101/Soft Gripper"
+SoftPlacement = Json.loads((SoftParts / "Verification.json").read_text())["FingerPlacement"]
+
+
+def SoftMesh(Body, Finger, ToPart):
+    """A soft gripper PLA part plus its finger, in the upstream part frame, in metres like the URDF assets."""
+    Part = Trimesh.load(SoftParts / f"{Body}.stl", force="mesh")
+    Tpu = Trimesh.load(SoftParts / f"{Finger}.stl", force="mesh")
+    Tpu.apply_transform(ToPart @ Np.array(SoftPlacement[Finger]))
+    Mesh = Trimesh.util.concatenate([Part, Tpu])
+    Mesh.apply_scale(0.001)
+    return Mesh
+
+
+def JawPartInBody():
+    """The moving jaw part frame in the body frame with the jaw at 0 deg (mm), from the URDF, as PrepareLargeGripper.JawToBody."""
+    Links = {Link.get("name"): Link for Link in Model["Xml"].findall("link")}
+    Visual = {V.find("geometry/mesh").get("filename"): OriginTransform(V.find("origin")) for V in Links["gripper_link"].findall("visual")}
+    BodyInLink = Visual["assets/wrist_roll_follower_so101_v1.stl"]
+    Joint = next(J for J in Model["Joints"] if J["Name"] == "gripper")
+    Result = Np.linalg.inv(BodyInLink) @ Joint["Origin"] @ OriginTransform(Links["moving_jaw_so101_v1_link"].find("visual/origin"))
+    Result[:3, 3] *= 1000
+    return Result, BodyInLink
+
+
+JawInBody, BodyInLink = JawPartInBody()
+SoftMeshes = {"wrist_roll_follower_so101_v1.stl": lambda: SoftMesh("SoftGripperFixedJawBody", "SoftFingerFixed", Np.eye(4)),
+              "moving_jaw_so101_v1.stl": lambda: SoftMesh("SoftGripperMovingJaw", "SoftFingerMoving", Np.linalg.inv(JawInBody))}
+# The tool point (gripper_frame_link, the red tape): the middle of the fixed finger's flat tip pad, on its inner face
+# (PrepareSoftGripper FixedProfile: x -1, z 120 to 128 mm, centred across the finger), body frame mm.
+SoftToolInBody = Np.array([-1.0, 0.0, 124.0, 1.0])
 for Link in Model["Xml"].findall("link"):
     for Index, Visual in enumerate(Link.findall("visual")):
         Source = Model["Path"].parent / Visual.find("geometry/mesh").get("filename")
-        Mesh = Trimesh.load(Source, force="mesh")
+        Mesh = SoftMeshes[Source.name]() if Source.name in SoftMeshes else Trimesh.load(Source, force="mesh")
         Mesh.apply_transform(OriginTransform(Visual.find("origin")))
         Name = Link.get("name") + "__" + str(Index)
         Scene.add_geometry(Mesh, node_name=Name, geom_name=Name)
@@ -35,6 +68,8 @@ Data = {"Name": "SO-101 follower", "SourceCommit": Json.loads((OutputRoot / "Sou
 for Name in (*JointOrder, "gripper_frame_joint"):
     Joint = next(Joint for Joint in Model["Joints"] if Joint["Name"] == Name)
     Origin = Joint["Origin"].copy()
+    if Name == "gripper_frame_joint":
+        Origin[:3, 3] = (BodyInLink @ (SoftToolInBody * [0.001, 0.001, 0.001, 1]))[:3]
     Origin[:3, 3] *= 100
     Data["Joints"].append({"Name": Name, "Parent": Joint["Parent"], "Child": Joint["Child"], "Type": Joint["Type"],
                            "Origin": Origin.tolist(), "Axis": Joint["Axis"].tolist(), "Limits": Joint["Limits"]})

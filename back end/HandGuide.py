@@ -136,7 +136,9 @@ class JointConfig:
     dead_zone: float = 1.0        # regs 26/27
     cap_min: float = 150.0        # Torque_Limit floor while guiding
     cap_max: float = 650.0        # Torque_Limit ceiling while guiding (well under the 800 overload threshold)
-    cap_margin: float = 150.0     # headroom of the dynamic cap above the commanded effort
+    # Headroom of the dynamic cap above the commanded effort: the most it pushes back beyond what it was asked for. Was
+    # 150, over the load check's 140: on the arm (2026-11-03) a hand pushing the lift to its cap made the whole arm go limp.
+    cap_margin: float = 80.0
     k_v: float = 274.0            # identified velocity duty slope at V_cal (back-EMF + viscous), duty units per rad/s
     c_lead: float = 0.6           # share of k_v the lead cancels (0..0.8; 0.6 default)
     v_cap: float = math.radians(45)   # joint speed cap, rad/s

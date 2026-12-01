@@ -32,8 +32,9 @@ still coast, as does a joint that really never took position mode; a real restar
 Review round 6: a joint really in velocity mode with one mode re-read garbled to position still coasts; one garbled
 Present_Position read mid-route is read again twice instead of latching "left the checked basket route" (a position the
 re-reads confirm off the route still latches); a grasping gripper's squeeze under a streak or a pending check is tolerant.
-Real faults still latch: a torque-off or fault bit that the re-read confirms, a servo that restarted (brown-out: torque
-off, Lock 0) in the same frame, a supply over 14 V, two failed (unanswered) status readings in a row, two missed
+Real faults still latch: a fault bit that the re-read confirms, a torque-off that the re-read confirms and that stays off
+after its re-assert (clean-reassert-v1: a clean torque-off with Lock 1 is re-asserted first, TestCleanTorqueReassert), a
+servo that restarted (brown-out: torque off, Lock 0) in the same frame, a supply over 14 V, two failed (unanswered) status readings in a row, two missed
 temperature polls in a row.
 
 The fake-bus tests use test_bridge_home's FakeBus; the replays run the REAL FeetechMotorsBus and scservo SDK over
@@ -257,10 +258,12 @@ class FakeBusTests(unittest.TestCase):
         Self.assertTrue(Bus.torque_enabled)
         Glitch = Kinds(Events, "protection_glitch")[0]
         Self.assertEqual((Glitch["joint"], Glitch["details"]["register"], Glitch["details"]["value"]), ("elbow_flex", "Torque_Enable", 0))
-        # Off on the re-read too (plausible telemetry): latched in that same frame.
-        Left[0] = 2
+        # Off on the re-read too (plausible telemetry), and still off after the re-assert that a clean torque-off now gets
+        # first (clean-reassert-v1, TestCleanTorqueReassert): latched in that same frame.
+        Left[0] = 3
         Controller.refresh()
         Self.assertIn("elbow flex torque unexpectedly off", Controller.MotionFault)
+        Self.assertIn("not re-asserted, its torque still reads off", Controller.MotionFault)
         Self.assertFalse(Bus.torque_enabled)
 
     def TestStatusBitsNeedTwoReadingsInARow(Self):
@@ -1585,8 +1588,11 @@ class ReplayTests(unittest.TestCase):
                         Self.Controller.MotionFault)
 
     def TestAConfirmedTorqueOffLatchesInTheSameFrame(Self):
-        # Torque really off (a plausible 9.0 V, 30 C servo): the re-read agrees and the fault latches at once.
+        # Torque really off (a plausible 9.0 V, 30 C servo), and off it stays whatever is written: the re-read agrees, the
+        # re-assert a clean torque-off now gets (clean-reassert-v1, TestCleanTorqueReassert) does not take, and the fault
+        # latches at once.
         Self.Device.Tables[Ids["elbow_flex"]][40] = 0
+        Self.Device.TorqueStaysOff.add(Ids["elbow_flex"])
         Self.Frames(1 / 30)
         Self.AssertCoasted("elbow flex torque unexpectedly off")
         Fault = Kinds(Self.Events, "motion_fault")[0]["details"]["faults"][0]

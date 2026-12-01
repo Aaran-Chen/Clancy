@@ -1,0 +1,52 @@
+/* ---- UX fixes (2026-11-21 UX pass) ----------------------------------------------------------------------------------
+   Loaded last (main.tsx). Behaviour-driven tweaks only: the synthwave/arcade look, fonts and wording stay as they are. */
+
+/* Offline readouts (DashboardSection Stale): the last values the arm reported, dimmed; the heading's detail says offline. */
+.dashboard-app .dashboard-section[data-stale] > .dashboard-section-content { opacity: .45; filter: saturate(.5); }
+.dashboard-app .dashboard-section .panel-heading > small.section-offline { color: var(--caution, #ffc46b); }
+
+/* The stop buttons are never dimmed or disabled-looking, whatever else is. */
+.dashboard-app .stop-hold, .dashboard-app .emergency-button { opacity: 1; filter: none; }
+
+/* Stop and hold's key: a small keycap that shows only while the pointer is over the button or the keyboard focuses it. */
+.dashboard-app .action-button.stop-hold { position: relative; }
+/* A pseudo-element with empty alt text, so the button's text and accessible name stay "Stop and hold". */
+.dashboard-app .action-button.stop-hold[data-key-hint]::after { content: attr(data-key-hint) / ""; display: none; position: absolute; right: 8px; top: 50%; translate: 0 -50%;
+  padding: 0 5px; border: 1px solid currentColor; border-radius: 2px; font: 400 10px/16px var(--hud-mono, ui-monospace, monospace); letter-spacing: .04em;
+  text-transform: none; opacity: .8; pointer-events: none; }
+.dashboard-app .action-button.stop-hold[data-key-hint]:is(:hover, :focus-visible)::after { display: inline-block; }
+
+/* Target fields fit six characters (e.g. 22.455) at every width: no spin buttons (arrow keys still step them), slimmer
+   padding. */
+.dashboard-app .target-grid input, .dashboard-app .wide-field input[type="number"] { min-width: 0; padding-inline: 6px; appearance: textfield; -moz-appearance: textfield; }
+.dashboard-app .target-grid input::-webkit-inner-spin-button, .dashboard-app .target-grid input::-webkit-outer-spin-button,
+.dashboard-app .wide-field input[type="number"]::-webkit-inner-spin-button, .dashboard-app .wide-field input[type="number"]::-webkit-outer-spin-button { appearance: none; margin: 0; }
+
+/* Current Position in a narrow column (AI mode's middle column): each tile at least as wide as its value, so Wrist shows
+   "-15.5", never "-1...". */
+@container panel (min-width: 220px) and (max-width: 300px) {
+  .dashboard-app .dashboard-layout .position-grid { grid-template-columns: repeat(4, minmax(min-content, 1fr)); gap: 4px; }
+  .dashboard-app .dashboard-layout .position-tile { padding-inline: 5px; }
+  .dashboard-app .dashboard-layout .position-tile strong { overflow: visible; text-overflow: clip; }
+}
+
+/* The calibration panel on a short window (1280 x 720): the same parts, packed closer, so one method fits unscrolled. */
+@media (max-height: 860px) {
+  .cal-panel { gap: 8px; padding: 14px 18px; }
+  .cal-panel .cal-section { gap: 8px; padding-bottom: 8px; }
+  .cal-panel .cal-instructions { font-size: 12px; line-height: 1.45; }
+  .cal-panel .protection-status { margin: 0; padding: 6px 10px; }
+  .cal-panel .protection-status small { line-height: 1.35; }
+  .cal-panel .motion-throttle { margin: 0; padding: 8px 12px 6px; }
+  .cal-panel .throttle-heading label span { display: inline; margin: 0 0 0 6px; }
+  .cal-panel .throttle-heading output { padding: 0 6px; font-size: 19px; }
+  .cal-panel .motion-throttle input[type="range"] { height: 26px; }
+  .cal-panel .throttle-help { margin-top: 2px; }
+  .cal-panel .selfcal-report { padding: 6px 10px; gap: 4px; }
+  .cal-panel .emergency-button { margin-bottom: 0; } /* full size kept; only the extra space under it goes */
+}
+
+/* Keyboard focus is always visible, in the theme's lamp colour, also on the few controls that set outline: none. */
+.dashboard-app :is(.icon-button, .chip-button, .action-button, .cal-methods button, .view-cube-face, [role="slider"], [role="tab"]):focus-visible {
+  outline: 2px solid var(--lamp); outline-offset: 2px; }
+.dashboard-app .emergency-button:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }

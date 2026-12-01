@@ -51,13 +51,15 @@ Test('an interior basket endpoint remains valid even though Send needs a detour'
 Test('the task object measured at X 16.1, Y 35.8 is tagged OUT OF REACH for the right arm', () => {
   // The 19:04:11 eraser reading (a camera phantom): 46.3 cm from the right
   // arm's shoulder at display X -13.3, Y 0, beyond reach at every wrist pitch.
-  const Eraser = { label: 'eraser', x: 16.1, y: 35.8, z: -2.3, topZ: 5.2, extrapolated: false, unstable: false, heightCm: 7.5,
+  // (Soft gripper, 2026-11-07: the reading moved out along its bearing to 49.0 cm, X 17.8, Y 37.87: the 2.5 cm longer fingers
+  // reach the desk to 45 cm, and 46.3 cm out the arm is blocked there, not out of reach.)
+  const Eraser = { label: 'eraser', x: 17.8, y: 37.87, z: -2.3, topZ: 5.2, extrapolated: false, unstable: false, heightCm: 7.5,
     sizeCm: null, depthMeasured: true, supportMeasured: null, supportZMeasured: null, validFraction: null, supportBranch: null };
   for (const Context of [{ Servos: Api.INITIAL_SERVOS, ElbowMode: 'up' }, { Servos: Api.INITIAL_SERVOS, ElbowMode: 'down', Limits }]) {
     const Tag = Api.TaskObjectReachability(Eraser, Context);
     Assert.equal(Tag.Kind, 'out-of-reach');
-    Assert.ok(Math.abs(Tag.BaseDistanceCm - 46.32) < 0.05, `${Tag.BaseDistanceCm} cm`);
-    Assert.match(Tag.Text, /^OUT OF REACH \(46\.3 cm from the right arm's pan axis/);
+    Assert.ok(Math.abs(Tag.BaseDistanceCm - 49.0) < 0.05, `${Tag.BaseDistanceCm} cm`);
+    Assert.match(Tag.Text, /^OUT OF REACH \(49\.0 cm from the right arm's pan axis/);
   }
   // The same object moved within reach is not.
   const Near = Api.TaskObjectReachability({ ...Eraser, x: -5, y: 35, topZ: -0.3 }, { Servos: Api.INITIAL_SERVOS, ElbowMode: 'up' });

@@ -53,18 +53,29 @@ _Robot: dict[str, Any] = {}
 # counts as known (scene "known_space"): observed solids there stay obstacles, and so does the unobserved space under
 # them down to the support (HiddenUnder), so only what the camera could not see and nothing it saw stands over is
 # taken to be empty. A near-level wrist (the bottle 39-42 cm out) lays the gripper's body 8 cm behind the object: 6 cm
-# left the descent unobserved (the bottle moved 3 cm clear of the books). Everywhere else free space must be observed.
+# left the descent unobserved (the bottle moved 3 cm clear of the books); on 2026-10-31 at 41.3 cm out it lay 9.3 cm
+# behind, so 10 (Aaran kept the bottle where it stood, against the books). Everywhere else free space must be observed.
 AssumeTaskReachFree = True
-TaskReachCm = 8.0
+TaskReachCm = 10.0
 TaskReachAboveCm = 12.0
 TaskReachBelowCm = 2.0
+SeenPastMinValid = 0.5
+# Aaran, 2026-11-01 ("Loosen all restrictions"; the arm may touch things, he can fix it): the pill bottle 40 cm out with
+# the books 2 cm behind it was refused for the moving jaw 0.2-0.4 cm from cells that already stood 0.5 cm outside their
+# 1 cm cells, or from cells only guessed solid. Observed cells are not padded, and what is only guessed stops no jaw.
+ObstaclePadCm = 0.0
+HiddenIsSolid = False
+SpeckMinPoints = 40
+UnobservedIsFree = True
 # The task object's measurement leaves out its own rim where the depth jumps (DepthGeometry._MeasureOn breaks the
 # object from what stands behind it there, both pixels of the jump): left in the scene, that rim was "observed
 # environment" hugging the object, 0.0-0.2 cm outside its measured footprint (the pill bottle moved clear of the
 # books on the 2026-10-06 15:01 cabinet frame: 5-8 points, every grasp refused as "running into observed
 # environment beside it"). The scene removes the footprint grown by TargetRimCm; a neighbour touching the object
 # loses at most that much of its near face, which its obstacle padding (DepthUncertaintyCm) covers.
-TargetRimCm = 0.3
+TargetRimCm = 1.0
+TaskReachShare = 1.2
+TaskReachSlackCm = 1.5
 # A support is level in the display frame only when the cart stands level: the arm's frame leans (about 4 deg at the
 # cabinet of 2026-10-06, the cabinet top rising 0.074 cm per cm away from the arm), so around the object its surface
 # leaves the 0.35 cm band of its measured level within 5 cm, and was "observed environment" beside the object's base
@@ -133,9 +144,19 @@ def _RobotStatic() -> dict[str, Any]:
         # Assembly to display: X mirrored, about the arm midpoint at the bin rim.
         Low = np.min([[-High[0], Low_[1] - Origin[1], Low_[2] - Origin[2]] for Low_, High in Bounds], axis=0)
         High = np.max([[-Low_[0], High[1] - Origin[1], High[2] - Origin[2]] for Low_, High in Bounds], axis=0)
+        Basket = np.asarray(BasketCollision.Model["BasketAssemblyBoundsCm"])
         _Robot.update(Surfaces=(BasketCollision.Surfaces[Side], BasketCollision.BodySurfaces[Side]),
-                      Base=np.array([Base["x"], Base["y"], Base["z"]], dtype=np.float64), Low=Low, High=High)
+                      Base=np.array([Base["x"], Base["y"], Base["z"]], dtype=np.float64), Low=Low, High=High,
+                      Over=(-Basket[1][0], -Basket[0][0], Basket[1][1] - Origin[1], Basket[1][2] - Origin[2]))
     return _Robot
+
+
+def OverCart(Points: np.ndarray) -> np.ndarray:
+    """Which display points stand over the cart's basket, above its rim: the arm's own loose wires (2026-11-01: a loop beside
+    the arm at Home stopped the jaw opening there, a "moving jaw could contact the observed environment" with nothing near it).
+    What lies in the basket, under the rim, stays observed."""
+    Low, High, Front, Rim = _RobotStatic()["Over"]
+    return (Points[:, 0] >= Low) & (Points[:, 0] <= High) & (Points[:, 1] <= Front) & (Points[:, 2] > Rim)
 
 
 def RobotCells(Cells: np.ndarray, Step: float = OccupiedCellCm, Origin: np.ndarray = BoundsMin) -> np.ndarray:
@@ -163,6 +184,22 @@ def ArmPoints(Points: np.ndarray, Boxes, MarginCm: float = ArmMarginCm) -> np.nd
         Grown = np.asarray(Box["half"], dtype=np.float64) + (RobotMarginCm if Box.get("fixed") else MarginCm)
         Inside |= np.all(np.abs(Local) <= Grown, axis=1)
     return Inside
+
+
+def RobotMask(Joints, Boxes):
+    """The measuring's mask of the robot, display points in, booleans out: within DG.ArmRadiusCm of the arm's link centre
+    lines, in its CAD link boxes (ArmPoints: the real parts are wider than that radius), or over the cart above its rim
+    (OverCart: its loose wires). With the thin line alone, objects seen past the arm at Home took in its points: a 5 cm
+    bottle at X -16, Y 35 measured 12.8 x 27 cm, centred 17 cm toward the arm, and was refused as too wide."""
+    Line = DG.ArmExclusion(Joints) if Joints is not None else None
+
+    def Mask(Points):
+        Points = np.asarray(Points, dtype=np.float64).reshape(-1, 3)
+        # Over the basket only as far as its far rim: real bottles stood on the old desk from Y 26, within the cart's outer bounds.
+        Near = (OverCart(Points) & (Points[:, 1] <= DG.BinRimYCm + 1.5)) | ArmPoints(Points, Boxes)
+        return Near | Line(Points) if Line is not None else Near
+    Mask.Line = Line  # what the arm's share of a box counts (DepthGeometry.MeasureBox)
+    return Mask
 
 
 def _SupportPlane(Points: np.ndarray, Support: dict[str, Any], Low, High) -> np.ndarray | None:
@@ -200,6 +237,11 @@ def TaskBounds(Object: dict[str, Any]) -> dict[str, Any] | None:
             High = np.asarray(Object["bounds_cm"]["max"], dtype=float)
             if Low.shape != (3,) or High.shape != (3,) or not np.all(np.isfinite([Low, High])) or np.any(High <= Low):
                 return None
+            # A few stray points stretch the raw extent (a thin tail of the surface behind it): real pill bottles 3.3 cm
+            # across came out 13 cm long, and the bridge would not carry a box that size away from the desk. The footprint
+            # is trimmed (5-95%) and leaves out what the camera cannot see, so it gets some room, no more.
+            Reach = Size / 2 * TaskReachShare + TaskReachSlackCm
+            Low[:2], High[:2] = np.maximum(Low[:2], Centre - Reach), np.minimum(High[:2], Centre + Reach)
             return {"label": str(Object["label"]), "min": [*(Low[:2] - DepthUncertaintyCm).tolist(), Base],
                     "max": [*(High[:2] + DepthUncertaintyCm).tolist(), max(Top, High[2]) + DepthUncertaintyCm]}
         return {"label": str(Object["label"]), "min": [*(Centre - Half).tolist(), Base],
@@ -309,6 +351,7 @@ def Build(DepthMm, Intrinsics, Model, Object: dict[str, Any], Support: dict[str,
         Cloud = Cloud[~Exclude(Cloud)]
     if ArmBoxes:
         Cloud = Cloud[~ArmPoints(Cloud, ArmBoxes)]
+    Cloud = Cloud[~OverCart(Cloud)]
     # The cart, basket and mast: by the occupied cell each point falls in.
     Cells = np.floor((Cloud - BoundsMin) / OccupiedCellCm).astype(np.int32)
     Unique, Inverse = np.unique(Cells, axis=0, return_inverse=True)
@@ -321,6 +364,7 @@ def Build(DepthMm, Intrinsics, Model, Object: dict[str, Any], Support: dict[str,
         # with the rim its measurement leaves out (TargetRimCm).
         RemovalLow[:2] = np.asarray(Object["bounds_cm"]["min"])[:2] - TargetRimCm
         RemovalHigh[:2] = np.asarray(Object["bounds_cm"]["max"])[:2] + TargetRimCm
+        RemovalHigh[2] += TargetRimCm
     IsTarget = (np.all((Cloud >= RemovalLow) & (Cloud <= RemovalHigh), axis=1)
                 & (Cloud[:, 2] > Low[2] + 0.35) & bool(RemoveTarget))
     Environment = Cloud[~IsTarget]
@@ -360,15 +404,16 @@ def Build(DepthMm, Intrinsics, Model, Object: dict[str, Any], Support: dict[str,
     if not DG._Level(SupportPoints):
         raise ValueError("the supporting surface is not visible in this capture")
     Contact = TaskContact(Environment[~IsSupport], RemovalLow, RemovalHigh, Low[2], High[2]) if RemoveTarget and Object.get("bounds_cm") else None
-    Cells = np.floor((Environment[~IsSupport] - BoundsMin) / OccupiedCellCm).astype(np.int32)
+    Cells = _WithoutSpecks(np.floor((Environment[~IsSupport] - BoundsMin) / OccupiedCellCm).astype(np.int32))
     Obstacles = _MergeCells(Cells, OccupiedCellCm, BoundsMin, "observed environment")
     SupportCells = np.floor((SupportPoints - BoundsMin) / OccupiedCellCm).astype(np.int32)
     Obstacles += _MergeCells(SupportCells, OccupiedCellCm, BoundsMin, "observed support")
-    # Inflate occupied observations, never free space. Sensor uncertainty is
-    # not a reason to pretend gaps beside a board are empty.
+    # Occupied observations, never inflated free space. The support keeps its padding (its top is capped below); what
+    # else was seen is its 1 cm cells as they are (ObstaclePadCm).
     for Box in Obstacles:
-        Box["min"] = (np.asarray(Box["min"]) - DepthUncertaintyCm).tolist()
-        Box["max"] = (np.asarray(Box["max"]) + DepthUncertaintyCm).tolist()
+        Pad = DepthUncertaintyCm if Box["label"] == "observed support" else ObstaclePadCm
+        Box["min"] = (np.asarray(Box["min"]) - Pad).tolist()
+        Box["max"] = (np.asarray(Box["max"]) + Pad).tolist()
         if Box["label"] == "observed support":
             # This independently fitted level is an intended contact surface.
             # Its nominal top remains the measured top, just as the planner's
@@ -402,27 +447,84 @@ def Build(DepthMm, Intrinsics, Model, Object: dict[str, Any], Support: dict[str,
     # Never for a capture whose camera nothing checked ("assumed", audit IH1): its free space stays what was observed.
     if AssumeTaskReachFree and not Assumed:
         Reach = TaskReach(Target, Support)
-        # What stands there stands on the support: the unobserved space under what the camera saw is solid too.
-        for Box in HiddenUnder(Environment[~IsSupport], Free, Reach, Target, Support["TopZCm"]):
-            Box["min"] = (np.asarray(Box["min"]) - DepthUncertaintyCm).tolist()
-            Box["max"] = (np.asarray(Box["max"]) + DepthUncertaintyCm).tolist()
+        # What stands there stands on the support: the unobserved space under what the camera saw is solid too (HiddenIsSolid).
+        for Box in HiddenUnder(Environment[~IsSupport], Free, Reach, Target, Support["TopZCm"], (DepthMm, Intrinsics, Model)) if HiddenIsSolid else []:
+            Box["min"] = (np.asarray(Box["min"]) - ObstaclePadCm).tolist()
+            Box["max"] = (np.asarray(Box["max"]) + ObstaclePadCm).tolist()
             Obstacles.append(Box)
         if len(Obstacles) > MaxObstacleBoxes:
             raise ValueError("the observed environment is too incomplete or fragmented for a checked route")
         Known.append(Reach)
         Scene["coverage"] = "observed_and_task_reach"
+    # What the camera did not see counts as empty (UnobservedIsFree): only what it saw stops the arm.
+    if UnobservedIsFree:
+        Known.insert(0, {"min": BoundsMin.tolist(), "max": BoundsMax.tolist(), "label": "unobserved taken as free"})
+        Scene["coverage"] = "observed_solids_only"
     if Known:
         Scene["known_space"] = Known
     return Scene
 
 
-def HiddenUnder(Points: np.ndarray, Free, Reach: dict[str, Any], Target: dict[str, Any], SupportZ: float) -> list[dict[str, Any]]:
+def _WithoutSpecks(Cells: np.ndarray) -> np.ndarray:
+    """Occupied cells (one row a point) without the specks: cells with fewer than SpeckMinPoints points in the 3 x 3 x 3
+    cells around them. A surface 1 m away still puts hundreds there. A depth edge's stray pixels do not: the few cells
+    behind the pill bottle's rim (2026-11-01) were solids its moving jaw could not close past."""
+    if not len(Cells):
+        return Cells
+    Low = Cells.min(axis=0)
+    Shape = Cells.max(axis=0) - Low + 1
+    Counts = np.zeros(Shape + 2, dtype=np.int32)
+    np.add.at(Counts, tuple((Cells - Low + 1).T), 1)
+    Around = Counts.copy()
+    for Axis in range(3):
+        Around = Around + np.roll(Around, 1, axis=Axis) + np.roll(Around, -1, axis=Axis)
+    return Cells[Around[tuple((Cells - Low + 1).T)] >= SpeckMinPoints]
+
+
+def _SeenPast(Centres, Shape, DepthMm, Intrinsics, Model) -> np.ndarray:
+    """Which cells of a grid (Centres per axis, OccupiedCellCm cubes) the camera saw past: at least SeenPastMinValid of
+    the pixels the cell covers have depth, and all of those lie beyond it by DepthUncertaintyCm. A stereo hole says
+    nothing about the cell: the book spines beside the pill bottle (2026-11-01) left holes in the 2 cm free cubes around
+    it, so space the camera looked straight through counted as hidden, and every jaw was refused beside the bottle."""
+    Half = OccupiedCellCm / 2
+    Mesh = np.stack(np.meshgrid(*Centres, indexing="ij"), axis=-1).reshape(-1, 3)
+    Corners = Mesh[:, None, :] + np.array(list(product((-Half, Half), repeat=3)))
+    Camera = DG.DisplayToCamera(Corners.reshape(-1, 3), Model).reshape(-1, 8, 3)
+    Seen = np.zeros(len(Mesh), dtype=bool)
+    Positive = np.nonzero(Camera[:, :, 2].min(axis=1) > 1.0)[0]
+    if not len(Positive):
+        return Seen.reshape(Shape)
+    PixelLow, PixelHigh = _ProjectedBounds(Camera[Positive], Intrinsics)
+    Min, Max = np.floor(PixelLow).astype(int), np.ceil(PixelHigh).astype(int)
+    Centre = (Min + Max) // 2
+    Radius = np.maximum(Centre - Min, Max - Centre).max(axis=1)
+    Height, Width = DepthMm.shape
+    Inside = (Min[:, 0] >= 0) & (Min[:, 1] >= 0) & (Max[:, 0] < Width) & (Max[:, 1] < Height)
+    Depth = DepthMm.astype(np.float32) / 10.0
+    Valid = np.isfinite(Depth) & (Depth > 0) & (Depth <= DG.MaxDepthCm)
+    Filled = np.where(Valid, Depth, 1e6).astype(np.float32)
+    Before = 0
+    for R in (4, 8, 16, 32, 64):
+        Use = Inside & (Radius > Before) & (Radius <= R)
+        if np.any(Use):
+            Kernel = (2 * R + 1, 2 * R + 1)
+            Nearest = cv2.erode(Filled, np.ones(Kernel, np.uint8), borderType=cv2.BORDER_CONSTANT, borderValue=0)
+            Share = cv2.blur(Valid.astype(np.float32), Kernel)
+            X, Y = Centre[Use, 0], Centre[Use, 1]
+            Far = Camera[Positive[Use], :, 2].max(axis=1)
+            Seen[Positive[Use]] = (Nearest[Y, X] > Far + DepthUncertaintyCm) & (Share[Y, X] >= SeenPastMinValid)
+        Before = R
+    return Seen.reshape(Shape)
+
+
+def HiddenUnder(Points: np.ndarray, Free, Reach: dict[str, Any], Target: dict[str, Any], SupportZ: float, Capture=None) -> list[dict[str, Any]]:
     """Within the task's reach (AssumeTaskReachFree), the unobserved cells under an observed solid down to the
     support's top, as obstacle boxes (unpadded): things stand on their support, and the camera sees their tops
     over what hides them. Without this, the task reach took the hidden lower part of whatever stands behind the
     task object as empty (the books behind the pill bottle at the cabinet of 2026-10-06, which the bottle hides
     below Z 11). A cell certified free (Free) ends a column's solid; the task object's envelope is the object, the
-    support's level the support (Points: the environment's points, not the support's)."""
+    support's level the support (Points: the environment's points, not the support's). Capture, (DepthMm, Intrinsics,
+    Model): a cell the camera saw past (_SeenPast) ends a column too: it is not hidden."""
     Origin = np.floor((np.asarray(Reach["min"]) - BoundsMin) / OccupiedCellCm).astype(int)
     Shape = np.ceil((np.asarray(Reach["max"]) - BoundsMin) / OccupiedCellCm).astype(int) - Origin
     if np.any(Shape <= 0):
@@ -437,6 +539,8 @@ def HiddenUnder(Points: np.ndarray, Free, Reach: dict[str, Any], Target: dict[st
     for Box in [*Free, Target]:
         Spans = [(Centres[Axis] >= Box["min"][Axis]) & (Centres[Axis] <= Box["max"][Axis]) for Axis in range(3)]
         Seen |= Spans[0][:, None, None] & Spans[1][None, :, None] & Spans[2][None, None, :]
+    if Capture is not None:
+        Seen |= _SeenPast(Centres, tuple(Shape), *Capture)
     Hidden = np.zeros(Shape, dtype=bool)
     Under = np.zeros(Shape[:2], dtype=bool)
     for Z in range(Shape[2] - 1, -1, -1):

@@ -51,6 +51,19 @@ MinValidFraction = 0.3
 # arm" at 130-147 cm, and its forearm made a cup 28 cm tall).
 ArmRadiusCm = 3.0
 MaxArmFraction = 0.5
+ArmEdgePx = 9
+# With no desk in view: a depth step that parts an object from what stands behind it (a cylinder's own edge steps far less
+# from one pixel to the next at this range), and how the near face is read (_NearFace).
+SeamNoDeskCm = 1.0
+NearFaceElevationDeg = 12.0
+NearFaceDepthShare = 0.7
+ArmBelowPx = 20
+ArmBelowMinPoints = 100
+ArmBelowNearerCm = 3.0
+OwnFrontCm = 3.0
+OwnFrontShare = 0.35
+OwnMarginCm = 0.5
+OwnDeepShare = 1.1
 # Never a support: this far below the table is the room floor.
 MaxSupportDropCm = 20.0
 # One component filling this much of a box with no support pixels in it: the box saw a
@@ -58,7 +71,8 @@ MaxSupportDropCm = 20.0
 WholeBoxFraction = 0.85
 
 # Workspace surfaces, display frame (cm), measured on 2026-09-28: the desk's front edge
-# at Y 25.5, the bin's far rim at Y 22.5 (top about Z 1), its floor about -8.5, |X| < 23.
+# at Y 25.5 (now only where no edge is measured: _DeskEdgeY), the bin's far rim at Y 22.5
+# (top about Z 1), its floor about -8.5, |X| < 23.
 DeskFrontEdgeYCm = 25.5
 BinRimYCm = 22.5
 BinRimTopZCm = 1.0
@@ -67,6 +81,28 @@ BinFloorZCm = -8.5
 # Contacts between these Y values are near the rim and the edge, where a small pose error
 # swaps desk and bin: there no stacked support is accepted, only the expected surface.
 AmbiguousContactYCm = (21.0, 27.0)
+# The desk's edge moves with the cart (2026-10-30: nearer than on 09-28), so a desk contact between the bin's far rim and
+# DeskFrontEdgeYCm is checked against the edge its own frame shows (_DeskEdgeY); with none seen it is refused as before,
+# and a contact at or in front of the rim (BinRimYCm, fixed to the robot) always is. The edge: on each side of the
+# object (strips DeskEdgeStripCm wide beside its footprint), the nearest Y from which the points that do not stand above
+# the desk are desk (within DeskEdgeBandCm of its measured height: the mixed pixels where the rim hides it read 0.8-1.7
+# cm up) in DeskEdgeRunBins bins of DeskEdgeBinCm in a row, each with DeskEdgeMinPoints points, over half of them desk,
+# DeskEdgeMinWidthCm across; both sides must show it, and the farther counts. Measured in the same frame as the contact,
+# a pose error moves both alike. The contact may lie DeskEdgeToleranceCm in front of it: the contact is the object's
+# lowest points seen, on its camera-facing side, up to its radius in front of where it stands, and the rim hides the
+# desk just behind it. The pill bottle right at the edge at 20:51 that day: its base hidden by the rim, the contact 4 cm
+# up its front at Y 23.02, 1.37 cm in front of its top's centre; the desk seen from Y 24.8 beside it, where the ray over
+# the rim's top (Z -0.7 at Y 22.0 in that frame) meets the desk. 1.37 cm and the 0.5 cm band make 2 cm, which still keeps
+# the rim seen there 0.8 cm short. Behind DeskFrontEdgeYCm nothing changes: there the nearest desk beside an object can
+# be hidden by it or its neighbours (in that frame, boxes cutting through the bottle read the desk from Y 28-33 and would
+# have refused contacts at Y 25.7-26.4 that pass today).
+DeskEdgeStripCm = 3.0
+DeskEdgeBandCm = 0.5
+DeskEdgeBinCm = 0.5
+DeskEdgeRunBins = 3
+DeskEdgeMinPoints = 10
+DeskEdgeMinWidthCm = 1.0
+DeskEdgeToleranceCm = 2.0
 DeskSupportToleranceCm = 1.5
 BinSupportToleranceCm = 1.0
 DeskOffsetSearchCm = 8.0
@@ -97,7 +133,8 @@ LevelMinInteriorCells = 4
 # measured right beside the footprint (within SupportSideBandCm outside it, or SupportSideInsideCm under its edge) on at
 # least SupportMinSides of its four sides, each side's band holding SupportSideMinPoints of the patch over
 # SupportSideCover of that side's length (in SupportSideBinCm bins) and SupportSideDepthCm outward (an area; the surface
-# seen inside the box counts from SupportSideClearCm outside the footprint, never the object's own side), and that the
+# seen inside the box counts from SupportSideClearCm outside the footprint, never the object's own side; one side will do
+# unless it is the near one, as the arm at Home hides another), and that the
 # object reaches down to it: the lowest 5% of its points within SupportBaseGapCm of the surface (otherwise it floats, is
 # held up, or its base is hidden). At a calibrated desk the patch must still lie around the whole footprint.
 SupportSideBandCm = 2.0
@@ -107,8 +144,69 @@ SupportSideCover = 0.5
 SupportSideBinCm = 0.5
 SupportSideDepthCm = 1.0
 SupportSideClearCm = 0.5
-SupportMinSides = 2
-SupportBaseGapCm = 1.5
+SupportMinSides = 1
+SupportBaseGapCm = 3.0
+
+# An open top (a tube, a cup, a cup holder): the camera looks into it, and the top band is the rim it sees, an arc, whose
+# median lies on that arc, a radius from the axis. The black tube of 2026-11-13/14 (6.5 cm across, 6.4 tall, 30-36 cm
+# out): its near wall gave no depth, the band was the far rim and the centre came out 2.8-3.1 cm behind the axis, the
+# size 6.6 x 3.4; the cup holder at the desk's edge (10 cm across, 2026-10-03 to 11-10) 3-5 cm off. There the centre is
+# the rim's circle's (_RimCircle, "centre_method": "rim_circle"), measured so:
+# - its radius is half the object's 5-95% width across the arc (the size_cm convention; the band's own width where that
+#   is wider), never the arc's own curvature: the depth's edges smear outward most at the sides (the tube's 130-150
+#   degree arc alone fitted 4.4-5.0 cm for 3.25, the width 3.24-3.29). A width reads short where the rim's sides are
+#   not seen, and the centre then comes out that much toward the arc (ray-cast, with no smear: 0.3 cm short, within
+#   0.5 cm; on the cup holder half hidden by the arm, 1 cm short, within 2 cm where the median was 4-5 off);
+# - its centre is the circle of that radius the band lies on (least squares, outliers weighed down).
+# And only where the band is such an arc. The readings in brackets are the two objects' with nothing in front of them
+# (2026-10-14 to 11-14, 50 measurements; the other 1033 of those days' kept their median); the cup holder half behind
+# the arm (2026-10-03/04) reads at the limits, arc 110-120 and scatter 0.10-0.12, and is taken in some frames only:
+# - the camera looks down on the top from OpenTopMinElevationDeg or more (the tube 31-43, the workspace 30 up; from
+#   lower a rounded top's band is a sliver: the mouse at 110 cm, 15 degrees, read as a clean arc);
+# - OpenTopMinPoints points, and a radius within OpenTopRadiusCm;
+# - the band curves: its own fitted radius at most OpenTopMaxCurveRatio times that radius (read 0.96-1.47; a straight
+#   top edge is no rim), and the object is OpenTopMinDepthShare of its width deep along the arc's axis or more
+#   (0.36-1.02; half a circle is 0.5, a slab seen face on is not round);
+# - the band is on the circle: its radial scatter (1.4826 x the median absolute deviation) within OpenTopSigmaShare of
+#   the radius or OpenTopNoiseCm (0.04-0.11 of the radius; cloth, paper, a controller 0.13-0.38), OpenTopMinOnShare of
+#   it within OpenTopBandShare of the radius or twice OpenTopNoiseCm (0.94-1.00);
+# - nothing of the band in the middle: at most OpenTopMaxInsideShare within OpenTopInsideShare of the radius from the
+#   centre (a solid top fills its circle, and keeps its median);
+# - it covers OpenTopMinArcDeg of the circle or more (130-310; OpenTopArcBinDeg bins holding OpenTopArcBinShare of an
+#   even share), and is not the near side's arc (the top edge of a near face: a ball, a bag, a box read -0.9 to -1.0):
+#   the band's middle seen from the centre is within OpenTopMinFar (a cosine) of the line of sight, unless the arc is
+#   OpenTopWholeArcDeg round;
+# - the object is inside the circle: 95% of its points within OpenTopFootprintShare of the radius (1.07-1.37; the far
+#   mouse and the keyboards 1.4-3.0).
+OpenTopMinElevationDeg = 25.0
+OpenTopMinPoints = 40
+OpenTopFitPoints = 2000
+OpenTopNoiseCm = 0.2
+OpenTopRadiusCm = (1.5, 7.0)
+OpenTopMaxCurveRatio = 2.0
+OpenTopMinDepthShare = 0.3
+OpenTopSigmaShare = 0.12
+OpenTopBandShare = 0.25
+OpenTopMinOnShare = 0.9
+OpenTopInsideShare = 0.6
+OpenTopMaxInsideShare = 0.02
+OpenTopMinArcDeg = 110.0
+OpenTopArcBinDeg = 10.0
+OpenTopArcBinShare = 0.2
+OpenTopWholeArcDeg = 270.0
+OpenTopMinFar = -0.5
+OpenTopFootprintShare = 1.4
+
+# The object's footprint as an oriented rectangle (_OrientedFootprint, 2026-11-18 tape measure): size_cm is the 5-95%
+# extent along the display X and Y axes, so an object turned on the desk read as its axis-aligned box and the grasp planner
+# could not tell which way its narrow side faces. The 20:20 tape measure (6.3 cm tall, about 6.5 x 3.5 cm in plan, turned
+# about 40 deg from the arm's reach direction) read 3.1 x 5.4, and the jaws closed on its corner. Now the principal axes of
+# the object's points seen from above give "yaw_deg" (its long side's direction from +X, -90 to 90) and "oriented_size_cm"
+# ([long, short], the same 5-95% convention along those axes), only where the long side is OrientedMinRatio times the
+# short one and OrientedMinDifferenceCm longer: a square or round top has no direction to report (None both). An open
+# top's rim circle (round) never reports one.
+OrientedMinRatio = 1.25
+OrientedMinDifferenceCm = 1.0
 
 # Depth-aware camera fit noise model. Pixels are the tape centroid; depth adds
 # stereo noise that grows with distance.
@@ -326,10 +424,19 @@ def MeasureBox(DepthMm: np.ndarray, Box, Intrinsics: dict[str, Any], Model: dict
     pixels inside it; the support is still measured around and inside the whole box. Trace, a dict,
     receives "component_px": the measured object's pixels' native bounding box [u0, v0, u1, v1]
     (exclusive ends), for the single-call locate's depth refine (object_locator). Without them the
-    result is exactly as before."""
+    result is exactly as before.
+
+    An open top's object is centred on its rim's circle here, last (the OpenTop notes): "centre_method":
+    "rim_circle" with the rim's readings, the centre, size_cm and bounds_cm the circle's; the support was
+    chosen, and everything else measured, on the footprint the depth shows."""
     Result = _MeasureBox(DepthMm, Box, Intrinsics, Model, TableZ, Mirrored, Surfaces, Exclude,
                          None if Only is None else np.asarray(Only, dtype=bool))
-    Component = Result.pop("_component", None)
+    Component, Rim = Result.pop("_component", None), Result.pop("_rim", None)
+    if Rim is not None:
+        Result.update(Rim)
+        # A rim circle is round: no long side (_OrientedFootprint).
+        Result.pop("yaw_deg", None)
+        Result.pop("oriented_size_cm", None)
     if Trace is not None:
         Trace.pop("component_px", None)
         if Component is not None and Result.get("ok"):
@@ -347,7 +454,12 @@ def _MeasureBox(DepthMm: np.ndarray, Box, Intrinsics: dict[str, Any], Model: dic
     nearest the box centre is the object (a box also catches table and
     whatever stands behind). The centre comes from the object's top surface,
     which an elevated camera sees whole, so it is not biased toward the camera
-    the way the visible side faces are.
+    the way the visible side faces are: its median, or for an open top, whose
+    top is only the rim the camera sees, the centre of the rim's circle (the
+    OpenTop notes; the result then has "centre_method": "rim_circle", the rim's
+    "rim_radius_cm", the band's scatter about it "rim_residual_cm" and the arc
+    seen "rim_arc_deg", its size_cm is at least the circle's diameter and its
+    bounds_cm take in the whole circle; without these keys the centre is the median).
 
     The support is measured, never assumed: in a ring around the box, or inside
     it. With Surfaces (WorkspaceSurfaces) it is chosen by where the object touches
@@ -377,11 +489,19 @@ def _MeasureBox(DepthMm: np.ndarray, Box, Intrinsics: dict[str, Any], Model: dic
     Rays = RayMap(Intrinsics)[V0:V1, U0:U1]
     Camera = np.concatenate([Rays * Crop[..., None], Crop[..., None]], axis=-1)
     World = CameraToDisplay(Camera.reshape(-1, 3), Model).reshape(Crop.shape + (3,))
-    ArmPoints = 0
+    Eye = CameraToDisplay(np.zeros(3), Model)[0]  # the camera's own display position
+    ArmPoints, InBox = 0, False
     if Exclude is not None:
         Arm = Valid & Exclude(World.reshape(-1, 3)).reshape(Crop.shape)
-        ArmPoints = int(Arm.sum())
+        # The arm's share of the box (arm_fraction) counts the centre lines' radius, however much more a mask takes
+        # (SceneGeometry.RobotMask): an object under the gripper is no less an object for the gripper's real width.
+        Line = getattr(Exclude, "Line", None)
+        ArmPoints = int(Arm.sum()) if Line is None else int((Valid & Line(World.reshape(-1, 3)).reshape(Crop.shape)).sum())
+        InBox = bool(Arm.any())
         Valid &= ~Arm
+        if InBox and Line is not None:
+            # A whole robot's mask takes its silhouette too: pixels at a depth edge read between the arm and what is behind it.
+            Valid &= cv2.dilate(Arm.astype(np.uint8), np.ones((ArmEdgePx, ArmEdgePx), np.uint8)) == 0
         if Valid.sum() < ObjectMinPoints:
             Result.update(error="the box shows only the robot arm", robot_arm=True, arm_fraction=1.0)
             return Result
@@ -413,12 +533,15 @@ def _MeasureBox(DepthMm: np.ndarray, Box, Intrinsics: dict[str, Any], Model: dic
             # Try a measured support before the desk: otherwise a can on a box
             # can become one tall object including the box beneath it. Multiple
             # plausible support levels are ambiguous, never resolved by guessing.
-            Candidates = _SupportCandidates(World, Valid, Crop, Ring, Surfaces, Only)
-            if len(Candidates) > 1:
+            Candidates = _SupportCandidates(World, Valid, Crop, Ring, Surfaces, Only,
+                                            {"at": Eye, "cut": V0 <= 1, "arm": Arm if InBox else None}, Eye)
+            if len(Candidates) > 1 and DeskSupport(Surfaces):
                 Result.update(error="more than one measured surface could support this object", support_branch="surface")
                 return Result
             if Candidates:
-                Candidate = Candidates[0]
+                # With no desk, the highest that holds it without cutting through it: a lower one would count what the
+                # object stands on as part of the object.
+                Candidate = max(Candidates, key=lambda Item: Item["undeclared_support_z"])
                 Result.update(Candidate["measured"])
                 Result["support_geometry"] = Candidate["support_geometry"]
                 Result["support_surface"] = Candidate["support_geometry"]["Name"]
@@ -435,7 +558,7 @@ def _MeasureBox(DepthMm: np.ndarray, Box, Intrinsics: dict[str, Any], Model: dic
     for Branch, Prior, Surface in Declared:
         # Its ring is the part over its extent: the desk beside a low platform is no part of it.
         Over = Ring[_Over(Surface, Ring[:, 0], Ring[:, 1], DeclaredRingMarginCm)] if len(Ring) else Ring
-        Outcome = _MeasureOn(World, Valid, Crop, Over, Branch, Prior, Surfaces, Surface, Only)
+        Outcome = _MeasureOn(World, Valid, Crop, Over, Branch, Prior, Surfaces, Surface, Only, Eye=Eye)
         if Outcome["ok"]:
             Result.update(Outcome)
             break
@@ -450,7 +573,7 @@ def _MeasureBox(DepthMm: np.ndarray, Box, Intrinsics: dict[str, Any], Model: dic
             Seen = [Failure for Failure in Failures if Failure["support_found"]]
             Failures = []
             for Branch, Prior, Surface in Defaults:
-                Outcome = _MeasureOn(World, Valid, Crop, Ring, Branch, Prior, Surfaces, Surface, Only)
+                Outcome = _MeasureOn(World, Valid, Crop, Ring, Branch, Prior, Surfaces, Surface, Only, Eye=Eye)
                 if Outcome["ok"]:
                     Result.update(Outcome)
                     if Declared:  # on the desk after all: the tripwire counts it again
@@ -470,7 +593,7 @@ def _MeasureBox(DepthMm: np.ndarray, Box, Intrinsics: dict[str, Any], Model: dic
             # Over no declared surface: the height of a level surface that holds it, if one does (still withheld,
             # its reason and branch as they were: on the recorded desks of 2026-10-03/04 such a "surface" was as
             # often a neighbour's top or the arm, so it only goes with the record and a task object's refusal).
-            Elsewhere = _UndeclaredSupport(World, Valid, Crop, Ring, Surfaces, Only) if Surfaces is not None and not Declared else None
+            Elsewhere = _UndeclaredSupport(World, Valid, Crop, Ring, Surfaces, Only, Eye) if Surfaces is not None and not Declared else None
             if Elsewhere:
                 Result["undeclared_support_z"] = Elsewhere["undeclared_support_z"]
     if Exclude is not None:
@@ -491,11 +614,14 @@ NoDeskSupportError = "no level surface measured around the object to stand on (n
 
 
 def _MeasureOn(World, Valid, Crop, Ring, Branch: str, Prior, Surfaces, Surface: dict[str, Any] | None = None,
-               Only=None) -> dict[str, Any]:
+               Only=None, Camera: dict[str, Any] | None = None, Eye=None) -> dict[str, Any]:
     """The object above one support hypothesis, or why not ({"ok": False, "error"}).
 
     Branch "surface": a declared surface (Surface), or with none a surface nobody declared,
-    which must not cut through the object (_UndeclaredSupport)."""
+    which must not cut through the object (_UndeclaredSupport). Camera (no desk in view:
+    {"at": display position, "cut": the box starts at the image's top row, "arm": the arm's mask over the box or None, and it may
+    hide the object's base}): the object may show only its near face (_NearFace), and its seams are read closer (books right behind it).
+    Eye: the camera's display position, with which an open top is centred on its rim's circle (_RimCircle); without it, never."""
     Outcome: dict[str, Any] = {"ok": False, "support_found": False}
     Local = RingZ = None
     if len(Ring):
@@ -534,13 +660,25 @@ def _MeasureOn(World, Valid, Crop, Ring, Branch: str, Prior, Surfaces, Surface: 
         # depth discontinuities before choosing a component; they are not one
         # object merely because both project above its supporting plane.
         Discontinuous = np.zeros_like(ObjectMask)
-        Jump = (np.abs(np.diff(Crop, axis=0)) > 2.0) & Valid[:-1] & Valid[1:]
+        Seam = 2.0 if Camera is None else SeamNoDeskCm
+        Jump = (np.abs(np.diff(Crop, axis=0)) > Seam) & Valid[:-1] & Valid[1:]
         Discontinuous[:-1] |= Jump
         Discontinuous[1:] |= Jump
-        Jump = (np.abs(np.diff(Crop, axis=1)) > 2.0) & Valid[:, :-1] & Valid[:, 1:]
+        Jump = (np.abs(np.diff(Crop, axis=1)) > Seam) & Valid[:, :-1] & Valid[:, 1:]
         Discontinuous[:, :-1] |= Jump
         Discontinuous[:, 1:] |= Jump
+        if Camera is not None:
+            # The components below join diagonally, so a seam must hold there too (a dropped pixel leaves only the diagonal).
+            Jump = (np.abs(Crop[1:, 1:] - Crop[:-1, :-1]) > Seam) & Valid[1:, 1:] & Valid[:-1, :-1]
+            Discontinuous[:-1, :-1] |= Jump
+            Discontinuous[1:, 1:] |= Jump
+            Jump = (np.abs(Crop[1:, :-1] - Crop[:-1, 1:]) > Seam) & Valid[1:, :-1] & Valid[:-1, 1:]
+            Discontinuous[:-1, 1:] |= Jump
+            Discontinuous[1:, :-1] |= Jump
         ObjectMask &= ~Discontinuous
+        if Camera is not None:
+            # A flying pixel reads between the two sides and bridges a seam, one or two pixels wide.
+            ObjectMask = cv2.morphologyEx(ObjectMask.astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
     if Only is not None:
         ObjectMask &= Only  # the model's outline of the object (MeasureBox Only)
     Count, Labels, Stats, Centroids = cv2.connectedComponentsWithStats(ObjectMask.astype(np.uint8), connectivity=8)
@@ -565,12 +703,20 @@ def _MeasureOn(World, Valid, Crop, Ring, Branch: str, Prior, Surfaces, Surface: 
     if Component.sum() > WholeBoxFraction * Valid.sum() and TableMask.sum() < ObjectMinPoints:
         Outcome["error"] = "the whole box stands above the support: the support is not where the calibration expects it"
         return Outcome
+    if Camera is not None:
+        Component = Component.copy()
+        Component[Component] = _OwnPoints(World[Component], Camera)
     Points, Rises = World[Component], Above[Component]
     # Where the object touches its support must be where that support is.
     Bottom = Rises <= np.percentile(Rises, 10) + 0.5
     ContactX, ContactY = float(np.median(Points[Bottom, 0])), float(np.median(Points[Bottom, 1]))
     Outcome["contact_cm"] = [round(ContactX, 2), round(ContactY, 2)]
-    Mismatch = _ContactMismatch(Branch, ContactX, ContactY, Surface) if Surfaces is not None else None
+    # Between the rim and the old edge, the desk's edge as this frame shows it on both sides of the object: around the
+    # box and in it (a box drawn wide holds the desk beside the object, and its ring then only the desk behind).
+    Edge = (_DeskEdgeY(np.vstack([Ring.reshape(-1, 3), World[Valid]]), Prior, Local or 0.0,
+                       (Points[:, :2].min(axis=0), Points[:, :2].max(axis=0)))
+            if Surfaces is not None and Branch == "desk" and BinRimYCm < ContactY < DeskFrontEdgeYCm else None)
+    Mismatch = _ContactMismatch(Branch, ContactX, ContactY, Surface, Edge) if Surfaces is not None else None
     if Mismatch:
         Outcome["error"] = Mismatch
         return Outcome
@@ -578,7 +724,7 @@ def _MeasureOn(World, Valid, Crop, Ring, Branch: str, Prior, Surfaces, Surface: 
         Outcome["error"] = "the surface found cuts through the object: the object goes on below it"
         return Outcome
     if (Branch == "surface" and not Surface and Surfaces is not None and not DeskSupport(Surfaces)
-            and float(np.percentile(Rises, 5)) > SupportBaseGapCm):
+            and not _ArmHidesBase(Component, Crop, Camera) and float(np.percentile(Rises, 5)) > SupportBaseGapCm):
         # No desk (SupportSides): the object must reach down to the surface that holds it.
         Outcome["error"] = (f"the object's lowest points are {float(np.percentile(Rises, 5)):.1f} cm above the surface measured under it: "
                             "it does not stand on it, or its base is hidden")
@@ -592,6 +738,35 @@ def _MeasureOn(World, Valid, Crop, Ring, Branch: str, Prior, Surfaces, Surface: 
         TopSurface = Points[Rises >= Rise - max(1.0, 0.25 * Rise)]
     Centre = np.median(TopSurface[:, :2], axis=0)
     Low, High = np.percentile(Points[:, :2], 5, axis=0), np.percentile(Points[:, :2], 95, axis=0)
+    Size = High - Low
+    Bounds = Points.min(axis=0), Points.max(axis=0)
+    Face = None if Camera is None else _NearFace(Points, TopSurface, Base + Rise, Camera, bool(Component[0].any()))
+    # An open top shows its rim, an arc whose median is on the rim, not on the axis: the rim's circle instead (_RimCircle).
+    # A near face read with no desk in view (_NearFace) stands as it is. The circle's centre and footprint go beside the
+    # outcome ("_rim") and MeasureBox puts them in once the support is chosen: which support holds an object, and whether
+    # one does, is judged on the footprint the depth shows, as before the circle (with the circle's, a jar standing in the
+    # cup holder off the desk's edge, withheld as on no support, measured on the desk beside it).
+    Rim = _RimCircle(TopSurface[:, :2], Points[:, :2], Eye, Base + Rise) if Face is None and Eye is not None else None
+    if Rim is not None:
+        Axis, Width = Rim["centre"], 2.0 * Rim["radius"]
+        Whole = np.maximum(Size, Width)
+        Outcome["_rim"] = {
+            "x": round(float(Axis[0]), 2), "y": round(float(Axis[1]), 2), "size_cm": [round(float(Whole[0]), 1), round(float(Whole[1]), 1)],
+            "bounds_cm": {"min": np.round(np.append(np.minimum(Bounds[0][:2], Axis - Width / 2), Bounds[0][2]), 3).tolist(),
+                          "max": np.round(np.append(np.maximum(Bounds[1][:2], Axis + Width / 2), Bounds[1][2]), 3).tolist()},
+            "centre_method": "rim_circle", "rim_radius_cm": round(Rim["radius"], 2), "rim_residual_cm": round(Rim["residual"], 2),
+            "rim_arc_deg": int(Rim["arc"])}
+    if Face is not None:
+        Centre, Width = Face
+        Size = np.maximum(Size, Width)
+        Bounds = (np.append(np.minimum(Bounds[0][:2], Centre - Width / 2), Bounds[0][2]),
+                  np.append(np.maximum(Bounds[1][:2], Centre + Width / 2), Bounds[1][2]))
+        Outcome["near_face"] = True
+    if Camera is not None:
+        Outcome["no_desk"] = True
+    Oriented = _OrientedFootprint(Points[:, :2])
+    if Oriented is not None:
+        Outcome.update(yaw_deg=Oriented[0], oriented_size_cm=Oriented[1])
     Outcome.update({
         "ok": True,
         "x": round(float(Centre[0]), 2),
@@ -599,11 +774,11 @@ def _MeasureOn(World, Valid, Crop, Ring, Branch: str, Prior, Surfaces, Surface: 
         "z": round(Base, 2),
         "top_z": round(Base + Rise, 2),
         "height_cm": round(Rise, 2),
-        "size_cm": [round(float(High[0] - Low[0]), 1), round(float(High[1] - Low[1]), 1)],
+        "size_cm": [round(float(Size[0]), 1), round(float(Size[1]), 1)],
         "points": int(len(Points)),
         "distance_cm": round(float(np.median(Crop[Component])), 1),
-        "bounds_cm": {"min": np.round(Points.min(axis=0), 3).tolist(),
-                      "max": np.round(Points.max(axis=0), 3).tolist()},
+        "bounds_cm": {"min": np.round(Bounds[0], 3).tolist(),
+                      "max": np.round(Bounds[1], 3).tolist()},
     })
     # The component's pixel bounds in the crop, for MeasureBox's Trace (popped there, never in a result).
     Rows, Columns = np.nonzero(Component.any(axis=1))[0], np.nonzero(Component.any(axis=0))[0]
@@ -612,8 +787,154 @@ def _MeasureOn(World, Valid, Crop, Ring, Branch: str, Prior, Surfaces, Surface: 
     return Outcome
 
 
-def _ContactMismatch(Branch: str, X: float, Y: float, Surface: dict[str, Any] | None = None) -> str | None:
-    """Why a support cannot be the one under a contact at display X, Y, or None."""
+def _OrientedFootprint(PointsXy) -> tuple[float, list[float]] | None:
+    """The footprint's long side direction (deg from +X, in (-90, 90]) and its [long, short] 5-95% extents along its
+    principal axes, or None where it has no clear long side (OrientedMinRatio, OrientedMinDifferenceCm)."""
+    Xy = np.asarray(PointsXy, dtype=np.float64)
+    if len(Xy) < ObjectMinPoints:
+        return None
+    Centred = Xy - Xy.mean(axis=0)
+    Values, Vectors = np.linalg.eigh(np.cov(Centred.T))
+    Long = Vectors[:, int(np.argmax(Values))]
+    Short = np.array([-Long[1], Long[0]])
+    Lengths = []
+    for Axis in (Long, Short):
+        Along = Centred @ Axis
+        Lo, Hi = np.percentile(Along, [5, 95])
+        Lengths.append(float(Hi - Lo))
+    if Lengths[1] <= 0 or Lengths[0] < OrientedMinRatio * Lengths[1] or Lengths[0] - Lengths[1] < OrientedMinDifferenceCm:
+        return None
+    Yaw = math.degrees(math.atan2(Long[1], Long[0]))
+    Yaw = Yaw - 180.0 if Yaw > 90.0 else Yaw + 180.0 if Yaw <= -90.0 else Yaw
+    return round(Yaw, 1), [round(Lengths[0], 1), round(Lengths[1], 1)]
+
+
+def _ArmHidesBase(Component, Crop, Camera: dict[str, Any] | None) -> bool:
+    """Whether the arm's mask lies right under an object in the image (Camera "arm": the mask over the box, or None), well in
+    front of it, where its base would be: seen past the arm at Home, the lowest points it shows are no measure of how far
+    down it reaches. An arm at the object's own distance may be what holds it up."""
+    Arm = None if Camera is None else Camera.get("arm")
+    if Arm is None or not Component.any():
+        return False
+    Rows, Columns = np.nonzero(Component)
+    Bottom, Left, Right = int(Rows.max()), int(Columns.min()), int(Columns.max())
+    Below = Arm[Bottom:Bottom + ArmBelowPx, Left:Right + 1]
+    if int(Below.sum()) < ArmBelowMinPoints:
+        return False
+    return float(np.median(Crop[Bottom:Bottom + ArmBelowPx, Left:Right + 1][Below])) < float(np.median(Crop[Component])) - ArmBelowNearerCm
+
+
+def _OwnPoints(Points, Camera: dict[str, Any]):
+    """Which of a component's display points are the object's own: within the side-to-side extent of what stands nearest
+    the camera, and no farther back than about that width. Books less than a seam behind a can join it across the far
+    edge of its top; they stand beside it and behind it. A wide object seen corner on keeps only its nearer part."""
+    At = np.asarray(Camera["at"], dtype=np.float64)[:2]
+    Middle = np.median(Points[:, :2], axis=0)
+    Along = (Middle - At) / max(float(np.hypot(*(Middle - At))), 1e-6)
+    Far, Side = (Points[:, :2] - At) @ Along, (Points[:, :2] - At) @ np.array([-Along[1], Along[0]])
+    Nearest, Farthest = np.percentile(Far, [3, 99])
+    Front = Far <= Nearest + max(OwnFrontCm, OwnFrontShare * float(Farthest - Nearest))
+    Left, Right = np.percentile(Side[Front], [1, 99])
+    return (Side >= Left - OwnMarginCm) & (Side <= Right + OwnMarginCm) & (Far <= Nearest + OwnDeepShare * max(float(Right - Left), OwnFrontCm))
+
+
+def _NearFace(Points, Top, TopZ: float, Camera: dict[str, Any], TouchesTop: bool):
+    """(centre, width) of an upright object whose top the camera does not see, or None when it does: a high shelf puts the
+    top out of the image or level with the camera, and what it sees is the near face, a radius short of the axis
+    (2.4 cm on a 6 cm bottle, toward the camera, so the fingers would close in front of it). The hidden side is taken as
+    deep as the object is wide: right for round and square objects, too far on a wide flat one seen face on."""
+    At = np.asarray(Camera["at"], dtype=np.float64)
+    Middle = np.median(Points[:, :2], axis=0)
+    Distance = float(np.hypot(*(Middle - At[:2])))
+    if not (Camera["cut"] and TouchesTop) and math.degrees(math.atan2(At[2] - TopZ, Distance)) >= NearFaceElevationDeg:
+        return None
+    Along = (Middle - At[:2]) / max(Distance, 1e-6)
+    Across = np.array([-Along[1], Along[0]])
+    Side = (Points[:, :2] - At[:2]) @ Across
+    Left, Right = np.percentile(Side, [1, 99])
+    Width = float(Right - Left)
+    # A top seen as deep as the object is wide needs nothing added.
+    Depth = (Top[:, :2] - At[:2]) @ Along
+    if float(np.percentile(Depth, 95) - np.percentile(Depth, 5)) >= NearFaceDepthShare * Width:
+        return None
+    Nearest = float(np.percentile((Points[:, :2] - At[:2]) @ Along, 3))
+    return At[:2] + (Nearest + Width / 2) * Along + (Left + Right) / 2 * Across, Width
+
+
+def _RimCircle(Top, Points, Eye, TopZ: float, Why: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """The rim of an open top as a circle, {"centre" (display X, Y), "radius", "residual", "arc"}, or None where the top
+    band is no such arc (the OpenTop notes): a solid top, a straight edge, a near face's top edge, a blob, a top seen
+    from too low. Top: the top band's display X, Y (N x 2); Points: all the object's (M x 2); Eye: the camera's display
+    position; TopZ: the top's height. "residual": the band's radial scatter about the circle (cm); "arc": the degrees
+    of the circle the band covers. Why, a dict, receives each reading on the way and "refused", the first limit missed
+    (the tests, and tuning from recordings)."""
+    Why = {} if Why is None else Why
+
+    def Refuse(Limit: str) -> None:
+        Why["refused"] = Limit
+    Top, Points, Eye = np.asarray(Top, dtype=np.float64), np.asarray(Points, dtype=np.float64), np.asarray(Eye, dtype=np.float64)
+    if len(Top) < OpenTopMinPoints:
+        return Refuse("points")
+    Middle = Top.mean(axis=0)
+    Why["elevation"] = math.degrees(math.atan2(float(Eye[2]) - TopZ, float(np.hypot(*(Middle - Eye[:2])))))
+    if Why["elevation"] < OpenTopMinElevationDeg:
+        return Refuse("elevation")
+    Band = Top - Middle  # about its own middle: the algebraic fit loses digits far from the origin
+    Use = Band[::max(1, len(Band) // OpenTopFitPoints)]
+    # The band's own circle (algebraic, then geometric with outliers weighed down): which way the arc bulges, and how much.
+    Solved = np.linalg.lstsq(np.c_[2.0 * Use, np.ones(len(Use))], (Use ** 2).sum(axis=1), rcond=None)[0]
+    Start = np.array([Solved[0], Solved[1], math.sqrt(max(Solved[2] + Solved[0] ** 2 + Solved[1] ** 2, 1e-12))])
+    if float((np.hypot(Band[:, 0] - Start[0], Band[:, 1] - Start[1]) < OpenTopInsideShare * Start[2]).mean()) > 5.0 * OpenTopMaxInsideShare:
+        return Refuse("filled")  # a solid top: no fit needed to tell
+    Own = least_squares(lambda P: np.hypot(Use[:, 0] - P[0], Use[:, 1] - P[1]) - P[2], Start, loss="soft_l1", f_scale=OpenTopNoiseCm).x
+    Length = float(np.hypot(Own[0], Own[1]))
+    Axis = -Own[:2] / Length if Length > 1e-6 else np.array([0.0, 1.0])  # from that circle's centre to the band's middle
+    Across = np.array([-Axis[1], Axis[0]])
+    (Left, Right), (Near, Far) = np.percentile((Points - Middle) @ Across, [5, 95]), np.percentile((Points - Middle) @ Axis, [5, 95])
+    # Half the width across the arc: the object's, or the band's own where that is wider (a rim seen to its sides
+    # with little under it: both read short of the true width, never over).
+    Radius = max(float(Right - Left), float(np.subtract(*np.percentile(Band @ Across, [95, 5])))) / 2.0
+    Why.update(radius=Radius, curve=abs(float(Own[2])) / max(Radius, 1e-6), depth=float(Far - Near) / max(2.0 * Radius, 1e-6))
+    if not OpenTopRadiusCm[0] <= Radius <= OpenTopRadiusCm[1]:
+        return Refuse("radius")
+    if Why["curve"] > OpenTopMaxCurveRatio:
+        return Refuse("curve")
+    if Why["depth"] < OpenTopMinDepthShare:
+        return Refuse("depth")
+    Centre = least_squares(lambda P: np.hypot(Use[:, 0] - P[0], Use[:, 1] - P[1]) - Radius,
+                           Own[:2] + (abs(float(Own[2])) - Radius) * Axis, loss="soft_l1", f_scale=OpenTopNoiseCm).x
+    Distance = np.hypot(Band[:, 0] - Centre[0], Band[:, 1] - Centre[1])
+    Radial = Distance - Radius
+    Sigma = 1.4826 * float(np.median(np.abs(Radial - np.median(Radial))))
+    Bins = np.bincount((np.degrees(np.arctan2(Band[:, 1] - Centre[1], Band[:, 0] - Centre[0])) % 360.0 // OpenTopArcBinDeg).astype(int),
+                       minlength=int(round(360.0 / OpenTopArcBinDeg)))
+    Arc = float((Bins >= max(2.0, OpenTopArcBinShare * len(Band) / len(Bins))).sum()) * OpenTopArcBinDeg
+    # The band's middle seen from the centre against the camera's line of sight to the centre: 1 the far side, -1 the near.
+    Sight, Mean = Centre + Middle - Eye[:2], Band.mean(axis=0) - Centre
+    Why.update(centre=(Centre + Middle).tolist(), sigma=Sigma / Radius, arc=Arc,
+               on=float((np.abs(Radial) <= max(OpenTopBandShare * Radius, 2.0 * OpenTopNoiseCm)).mean()),
+               inside=float((Distance < OpenTopInsideShare * Radius).mean()),
+               far=float(Mean @ Sight) / max(float(np.hypot(*Mean)) * float(np.hypot(*Sight)), 1e-9),
+               footprint=float(np.percentile(np.hypot(Points[:, 0] - Middle[0] - Centre[0], Points[:, 1] - Middle[1] - Centre[1]), 95)) / Radius)
+    if Sigma > max(OpenTopSigmaShare * Radius, OpenTopNoiseCm) or Why["on"] < OpenTopMinOnShare:
+        return Refuse("scatter")
+    if Why["inside"] > OpenTopMaxInsideShare:
+        return Refuse("filled")
+    if Arc < OpenTopMinArcDeg:
+        return Refuse("arc")
+    if Arc < OpenTopWholeArcDeg and Why["far"] < OpenTopMinFar:
+        return Refuse("near side")
+    if Why["footprint"] > OpenTopFootprintShare:
+        return Refuse("footprint")
+    return {"centre": Centre + Middle, "radius": Radius, "residual": Sigma, "arc": Arc}
+
+
+def _ContactMismatch(Branch: str, X: float, Y: float, Surface: dict[str, Any] | None = None,
+                     DeskEdge: float | None = None) -> str | None:
+    """Why a support cannot be the one under a contact at display X, Y, or None.
+
+    DeskEdge: the desk's front edge as the frame shows it near X (_DeskEdgeY), which lets a desk contact between the
+    bin's far rim and DeskFrontEdgeYCm through within DeskEdgeToleranceCm of it; None, DeskFrontEdgeYCm alone."""
     if Branch == "surface":
         if Surface and not bool(_Over(Surface, X, Y, DeclaredContactMarginCm)):
             (X0, X1), (Y0, Y1) = Surface["XRangeCm"], Surface["YRangeCm"]
@@ -622,12 +943,51 @@ def _ContactMismatch(Branch: str, X: float, Y: float, Surface: dict[str, Any] | 
         return None
     InBin = Y <= BinRimYCm and abs(X) <= BinHalfWidthCm
     if Branch == "desk" and Y < DeskFrontEdgeYCm:
-        return f"the object meets the desk surface at Y {Y:.1f}, in front of the desk's edge (Y {DeskFrontEdgeYCm:g})"
+        # In front of the old edge only a measured edge lets it through, never at or in front of the rim.
+        if DeskEdge is None or Y <= BinRimYCm:
+            return f"the object meets the desk surface at Y {Y:.1f}, in front of the desk's edge (Y {DeskFrontEdgeYCm:g})"
+        if Y < DeskEdge - DeskEdgeToleranceCm:
+            return f"the object meets the desk surface at Y {Y:.1f}, in front of the desk's edge (Y {DeskEdge:.1f} in this frame)"
     if Branch in ("bin", "object") and not InBin:
         return f"the object meets the bin floor at X {X:.1f} Y {Y:.1f}, outside the bin"
     if Branch == "object" and Y > AmbiguousContactYCm[0]:
         return f"the object stands on something at the bin rim (Y {Y:.1f}), where desk and bin are ambiguous"
     return None
+
+
+def _DeskEdgeY(Points, Prior, Local: float, Footprint) -> float | None:
+    """The desk's front edge as a frame shows it beside an object (module notes, DeskEdgeToleranceCm), or None where it
+    sees none. Points (display, N x 3): the ring and the box's own. Footprint: the object's points' display (low, high)
+    X and Y, grown DeskEdgeBandCm (its base's lowest band is at the desk's height wherever it stands). On each side of
+    it, in a strip DeskEdgeStripCm wide, the points not standing above the desk (objects and the rim hide it; past its
+    edge the camera sees below it: the gap, the bin, the floor, the desk's front face) are binned along Y, and that
+    side's edge is the nearest of the desk points (within DeskEdgeBandCm of the desk Prior plus the measured Local
+    offset) in the first run of DeskEdgeRunBins bins mostly desk, each bin's desk points DeskEdgeMinWidthCm wide or more.
+    A run, not a point: the rim's back and the desk's front face cross the desk's height in a line, not an area; and a
+    width, not a sliver. Both sides must show the edge, and the farther counts: an object on the desk has the desk on
+    either side, while the cup holder off the desk's right end (2026-10-03/04: a jar, a tumbler, cups in it, 28-30 cm
+    out) has it on one side only and stays refused."""
+    X0, X1 = float(Footprint[0][0]) - DeskEdgeBandCm, float(Footprint[1][0]) + DeskEdgeBandCm
+    Edges = []
+    for Low, High in ((X0 - DeskEdgeStripCm, X0), (X1, X1 + DeskEdgeStripCm)):
+        Strip = Points[(Points[:, 0] >= Low) & (Points[:, 0] <= High)]
+        Strip = Strip[Strip[:, 2] - Prior(Strip[:, 0], Strip[:, 1]) - Local <= DeskEdgeBandCm]
+        if len(Strip) < DeskEdgeRunBins * DeskEdgeMinPoints:
+            continue
+        Desk = np.abs(Strip[:, 2] - Prior(Strip[:, 0], Strip[:, 1]) - Local) <= DeskEdgeBandCm
+        Start = math.floor(float(Strip[:, 1].min()) / DeskEdgeBinCm) * DeskEdgeBinCm
+        Bins = ((Strip[:, 1] - Start) / DeskEdgeBinCm).astype(int)
+        Count = np.bincount(Bins)
+        OnDesk = np.bincount(Bins, weights=Desk.astype(np.float64), minlength=len(Count))
+        Good = (Count >= DeskEdgeMinPoints) & (OnDesk > 0.5 * Count)
+        for Index in np.nonzero(Good)[0]:
+            Across = Strip[(Bins == Index) & Desk, 0]
+            Good[Index] = float(Across.max() - Across.min()) >= DeskEdgeMinWidthCm
+        for Index in range(len(Good) - DeskEdgeRunBins + 1):
+            if Good[Index:Index + DeskEdgeRunBins].all():
+                Edges.append(float(Strip[(Bins == Index) & Desk, 1].min()))
+                break
+    return max(Edges) if len(Edges) == 2 else None
 
 
 def _RingPoints(DepthMm, Box, Intrinsics, Model, Exclude=None) -> np.ndarray:
@@ -720,7 +1080,7 @@ def _CutsThrough(Component, Valid, Above) -> bool:
     return Below >= ObjectMinPoints and Below > UndeclaredBelowShare * (On + Below)
 
 
-def _SupportCandidates(World, Valid, Crop, Ring, Surfaces, Only=None) -> list[dict[str, Any]]:
+def _SupportCandidates(World, Valid, Crop, Ring, Surfaces, Only=None, Camera=None, Eye=None) -> list[dict[str, Any]]:
     """Candidates where an object may stand, on a measured surface nobody declared.
     Each has the measured height and object. The surface is a level peak of
     the ring's heights (not the desk's or the bin floor's, never the room floor) that holds the object
@@ -742,24 +1102,38 @@ def _SupportCandidates(World, Valid, Crop, Ring, Surfaces, Only=None) -> list[di
     Points = Ring[Keep]
     if len(Points) < RingMinPoints:
         return []
-    Heights = Points[:, 2]
+    # With no desk, heights along the calibrated desk's slope: the display frame's Z is not vertical, and every level
+    # surface recorded (the desk, the cabinet of 2026-11-01) rises 5 degrees with Y in it. A flat level on that makes the
+    # surface behind an object "above" it, and joins it to the object.
+    Slope = (lambda X, Y: 0.0) if OnDesk else (lambda X, Y: DeskHeight(Surfaces, X, Y) - DeskHeight(Surfaces, 0.0, 0.0))
+    Heights = Points[:, 2] - Slope(Points[:, 0], Points[:, 1])
     Counts, Edges = np.histogram(Heights, bins=np.arange(math.floor(Heights.min()), Heights.max() + 0.75, 0.5))
     Peaks = [Index for Index in range(len(Counts)) if Counts[Index] >= RingMinPoints
              and Counts[Index] >= max(Counts[max(Index - 1, 0)], Counts[min(Index + 1, len(Counts) - 1)])]
     Found = []
     # At a desk, highest first as before (its recorded measurements are unchanged); with none, largest first.
     for Index in sorted(Peaks, key=(lambda Index: -Edges[Index]) if OnDesk else (lambda Index: (-Counts[Index], -Edges[Index])))[:8]:
-        Patch = Points[np.abs(Heights - (Edges[Index] + 0.25)) <= 1.0]
+        Near = np.abs(Heights - (Edges[Index] + 0.25)) <= 1.0
+        Patch = Points[Near]
         if not _Level(Patch):
             continue
-        Level = float(np.median(Patch[:, 2]))
-        Outcome = _MeasureOn(World, Valid, Crop, Ring, "surface", _Flat(Level), Surfaces, None, **({"Only": Only} if Only is not None else {}))
+        Level = float(np.median(Heights[Near]))
+        Prior = _Flat(Level) if OnDesk else (lambda X, Y, Level=Level: Level + Slope(X, Y))
+        Outcome = _MeasureOn(World, Valid, Crop, Ring, "surface", Prior, Surfaces, None, **({"Only": Only} if Only is not None else {}),
+                             Camera=None if OnDesk else Camera, **({"Eye": Eye} if Eye is not None else {}))
         # At a desk the patch must lie around the contact and the footprint; with none, beside enough of its sides (SupportSides).
         if not Outcome["ok"] or (OnDesk and not _Surrounds(Patch, np.asarray(Outcome["contact_cm"]))):
             continue
-        # With no desk, its sides are judged on the ring and on the surface seen inside the box (beside the object).
-        Inside = None if OnDesk else World[Valid & (np.abs(World[..., 2] - Outcome["z"]) <= 0.35)]
-        Geometry = _MeasuredSupportGeometry(Patch, Outcome, Sides=not OnDesk, Inside=Inside)
+        if OnDesk:
+            Geometry = _MeasuredSupportGeometry(Patch, Outcome)
+        else:
+            # Its sides are judged on the ring and on the surface seen inside the box (beside the object), all along the slope.
+            Flat = Outcome["z"] - float(Slope(*Outcome["contact_cm"]))
+            Along = World[..., 2] - Slope(World[..., 0], World[..., 1])
+            Geometry = _MeasuredSupportGeometry(np.column_stack([Patch[:, :2], Heights[Near]]), {**Outcome, "z": Flat}, Sides=True,
+                                                Inside=World[Valid & (np.abs(Along - Flat) <= 0.35)])
+            if Geometry is not None:
+                Geometry.update(Name=f"measured support at Z {Outcome['z']:.1f}", TopZCm=Outcome["z"])
         if Geometry is None:
             continue
         # A wide noisy peak may occupy adjacent histogram bins; it is one plane.
@@ -769,9 +1143,9 @@ def _SupportCandidates(World, Valid, Crop, Ring, Surfaces, Only=None) -> list[di
     return Found
 
 
-def _UndeclaredSupport(World, Valid, Crop, Ring, Surfaces, Only=None) -> dict[str, Any] | None:
+def _UndeclaredSupport(World, Valid, Crop, Ring, Surfaces, Only=None, Eye=None) -> dict[str, Any] | None:
     """Legacy hint: an undeclared candidate is not itself an authorized support."""
-    Found = _SupportCandidates(World, Valid, Crop, Ring, Surfaces, Only)
+    Found = _SupportCandidates(World, Valid, Crop, Ring, Surfaces, Only, Eye=Eye)
     return Found[0] if len(Found) == 1 else None
 
 
@@ -826,7 +1200,8 @@ def _MeasuredSupportGeometry(Patch, Outcome, Sides: bool = False, Inside=None) -
         # No desk: books, a wall or a neighbour against the object hide its support there (they stay solids of their
         # own); the patch beside enough of its sides holds it, and its extent takes in the footprint it holds.
         Beside = SupportSides(Patch, Centre, Half, Inside)
-        if len(Beside) < SupportMinSides:
+        # The near side alone is what a box standing in front of the object shows.
+        if len(Beside) < SupportMinSides or Beside == ["-y"]:
             return None
         Low, High = np.minimum(Low, Centre - Half), np.maximum(High, Centre + Half)
     if not -20.0 <= Level <= 50.0 or np.any(High - Low < 2.0):

@@ -10,6 +10,8 @@ from unittest.mock import patch as Patch
 import numpy as Np
 import CadKinematics as Cad
 import bridge_server as Bridge
+import RecordedAlignment  # noqa: E402
+import StockGripperGeometry
 from TestSafety import MakeController
 
 InteriorTarget = {"x": -1.9532211879722914, "y": 14.308657609320962, "z": -5.741477864378066}
@@ -196,6 +198,8 @@ class CartesianTests(Unittest.TestCase):
     def TestNeighbouringServoStepRescuesARoundingRefusal(Self):
         """22:49: the solve missed by 0.236 deg; rounding each joint on its own made that 0.296 deg and the move was
         refused, while one servo step over on two joints was 0.063 cm / 0.120 deg, inside both tolerances."""
+        Self.enterContext(StockGripperGeometry.Active())  # recorded with the stock gripper: replayed on its geometry
+        Self.enterContext(RecordedAlignment.Active(4))  # and with CAD alignment v4 (RecordedAlignment.py)
         Controller, Bus = ControllerAt(Raws2249)
         Current = Controller._current_ik_angles()
         Candidate = next(Candidate for Candidate in Cad.SolveCandidates(
@@ -249,6 +253,8 @@ class CartesianTests(Unittest.TestCase):
     def TestIkRefusalNamesTheMissAndAReachableWristPitch(Self):
         """07:58: the app forced the wrist to -43.575 deg, the edge of its own tolerance band. The bridge refused with
         the bare 'IK target is unreachable at this wrist angle', which gave the app nothing to correct with."""
+        Self.enterContext(StockGripperGeometry.Active())  # recorded with the stock gripper: replayed on its geometry
+        Self.enterContext(RecordedAlignment.Active(4))  # and with CAD alignment v4 (RecordedAlignment.py)
         Controller, Bus = ControllerAt(Raws0758)
         Ok, Message = Controller.send_ik(Target={**Target0758, "wrist_pitch": Pitch0758})
         Self.assertFalse(Ok)
@@ -267,7 +273,8 @@ class CartesianTests(Unittest.TestCase):
 
     def TestOutOfReachRefusalSaysHowCloseTheTipGets(Self):
         Controller, Bus = MakeController()
-        Ok, Message = Controller.send_ik(Target={"x": 0.0, "y": 46.0, "z": 12.0, "wrist_pitch": -20.0})
+        # Re-picked for the soft gripper on 2026-11-07: y 46 is now within reach at another pitch; 48.5 stays 2.4 cm out.
+        Ok, Message = Controller.send_ik(Target={"x": 0.0, "y": 48.5, "z": 12.0, "wrist_pitch": -20.0})
         Self.assertFalse(Ok)
         Self.assertTrue(Message.startswith("IK target is unreachable at this wrist angle"), Message)
         Self.assertRegex(Message, r"the tip gets no closer than [\d.]+ cm")

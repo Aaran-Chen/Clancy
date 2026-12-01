@@ -1,4 +1,4 @@
-import { CloseAndLiftJson, CloseTargetFraction, GripperOpenFraction } from "./AiMeasurements";
+import { CloseAndLiftJson, CloseTargetFraction, GripperOpenFraction, HeldFraction } from "./AiMeasurements";
 import { FootprintDistance, type Prism } from "./GraspPlan";
 import type { Point3, TargetPose } from "./robotModel";
 
@@ -35,6 +35,14 @@ import type { Point3, TargetPose } from "./robotModel";
 // validateAiMotionProposal). A close or a narrowing stays two legs: closing
 // while the tip rises would lift before the jaws hold the object, and a close
 // stopped by an object mid-route would trip the bridge's stall protection.
+// HELD: with an object in the jaws (ChainHeld: the bridge's grasp hold, which
+// outlives the task that closed them), a gripper_before that opens them is
+// never chained with a tip move that goes anywhere: run first, or together as
+// the move starts, it drops the object where the arm is now. 2026-10-30 22:04
+// "drop it into the basket": the model said "move it over the basket and
+// release it" but sent "gripper_before":0.8 with the move, and the pill bottle
+// fell on the desk. The model is told to use gripper_after (release where the
+// move ends) or to open the gripper alone (drop it here); it is never reordered.
 
 export type ChainOrder = "before" | "after";
 // The gripper action of a chained motion: its order and target (raw, and the 0..1 fraction, 1 open).
@@ -60,7 +68,31 @@ export const ChainRules = {
   // every settled motion recorded 2026-09-29..10-01 stopped within 1.3 cm of its own (the arm sags
   // about 0.8 cm below it). Farther off, the first leg did not get there and the second is not sent.
   ArrivedCm: 1.5,
+  // HELD: a tip move of at least this carries a held object somewhere else, so an opening gripper_before
+  // would drop it short of there; a gripper action counts as opening the jaws on it when it goes this far
+  // past both its commanded fraction and where the jaws read (a grasp hold leaves them at the object's width).
+  HeldMoveCm: 1,
+  HeldOpenFraction: 0.02,
 };
+
+// An object the jaws hold when a proposal is checked (App.tsx HeldObjectNow): its label, or null when
+// no task named it, and how far open the gripper reads (0..1).
+export type ChainHeld = { Label: string | null; Fraction: number };
+
+/**
+ * What the jaws hold when a proposal is made (HELD), or null. GraspHold: the
+ * bridge's grasp hold (a close stopped by an object; it lasts until a gripper
+ * command, Stop, a trip, Coast or a disconnect, so past the end of the task
+ * that closed them). TaskClosed: a close was approved in this task (App.tsx
+ * TaskGripperClosedRef, cleared when the next task starts), which holds only
+ * while the jaws read at least HeldFraction open (closed further, they missed).
+ * Fraction: how far open the gripper reads. Label: the task object the close
+ * was sent on, if any.
+ */
+export function ReadHeldObject(GraspHold: boolean, TaskClosed: boolean, Fraction: number, Label: string | null): ChainHeld | null {
+  if (!GraspHold && !(TaskClosed && Fraction >= HeldFraction)) return null;
+  return { Label, Fraction };
+}
 
 /**
  * The fraction a chained gripper action runs to: an open asked past
@@ -147,8 +179,31 @@ export type ChainShape = {
   // The task object's prism (GraspGuard.TaskPrism) and its label, when the task has one and the
   // jaws do not hold it (GraspGuard.Held): a held object is put down and released like any move.
   Task: ChainTask | null;
+  // The object the jaws hold now, whichever task closed them (HELD); null or absent: nothing held.
+  Held?: ChainHeld | null;
 };
 export type ChainTask = { Prism: Prism; Label: string };
+
+/**
+ * Why a chain would drop the object the jaws hold before its tip move gets
+ * anywhere (HELD), or null: a gripper_before that opens the jaws on it, with a
+ * tip move of HeldMoveCm or more (to End, or the Requested end the snap moved).
+ * A gripper_after, a close or a narrowing, and an open with nothing held pass.
+ */
+export function ChainDropsHeldReason(Shape: ChainShape): string | null {
+  const Held = Shape.Held;
+  if (!Held || Shape.Order !== "before") return null;
+  if (Shape.ToFraction <= Math.max(Shape.FromFraction, Held.Fraction) + ChainRules.HeldOpenFraction) return null;
+  const Travel = Math.max(...[Shape.End, ...(Shape.Requested ? [Shape.Requested] : [])]
+    .map(End => Math.hypot(End.x - Shape.Start.x, End.y - Shape.Start.y, End.z - Shape.Start.z)));
+  if (Travel < ChainRules.HeldMoveCm) return null;
+  const What = Held.Label ? `the ${Held.Label}` : "the object";
+  const To = Number(Shape.ToFraction.toFixed(2));
+  return `gripper_before ${To} would open the jaws holding ${What} (${Percent(Held.Fraction)} open) before the move, or as it starts, dropping it here`
+    + ` (the tip is at X ${Cm(Shape.Start.x)}, Y ${Cm(Shape.Start.y)}, Z ${Cm(Shape.Start.z)}) instead of ${Cm(Travel)} cm away where the move ends.`
+    + ` To release it where the move ends, send the same move with "gripper_after":${To} instead of gripper_before;`
+    + ` to drop it here, open the gripper alone with no move: {"direct_servo_targets":[{"name":"gripper","target_fraction":${To}}]}.`;
+}
 
 /**
  * How far a tip position (AI display frame) is from the task object's
@@ -179,6 +234,8 @@ export function ChainGripperHereReason(FromFraction: number, ToFraction: number,
  * rules about which two steps may follow each other without a model call.
  */
 export function ChainRefusalReason(Shape: ChainShape): string | null {
+  const Drops = ChainDropsHeldReason(Shape);
+  if (Drops) return Drops;
   const Ends = [Shape.End, ...(Shape.Requested ? [Shape.Requested] : [])];
   for (const End of Ends) {
     const Reason = ChainShapeReason({ ...Shape, End });
@@ -229,6 +286,11 @@ export type ChainLegResult = "sent" | "skipped" | "refused" | "not-sent";
 // Together: it ran as one motion (one "together" leg, its result the first; the second stays null).
 export type ChainRun = { Order: ChainOrder; Gripper: string; Tip: string; Results: [ChainLegResult | null, ChainLegResult | null]; Why: string | null;
   Together?: boolean };
+
+/** Whether a split chain's Part (1 or 2) is its tip move: second when the gripper acts before it, first when after. */
+export function ChainPartIsTip(Order: ChainOrder, Part: 1 | 2) {
+  return (Part === 2) === (Order === "before");
+}
 
 /** What an approved chain did, for the check-in after it: which leg ran, which did not and why. */
 export function DescribeChainRun(Run: ChainRun) {

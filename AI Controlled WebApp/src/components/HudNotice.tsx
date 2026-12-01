@@ -8,7 +8,7 @@ function Notice({ Message, OnDismiss }: { Message: HudMessage; OnDismiss: (Id: n
   const Icon = Message.level === "ok" ? CheckCircle2 : Message.level === "warn" ? AlertTriangle : Info;
   return <div className={`hud-notice ${Message.level}`} role="status" data-notice-id={Message.id}>
     <Icon size={19} /><div><span>SYSTEM UPDATE</span><p>{Message.text}</p></div>
-    <button type="button" aria-label="Dismiss notification" onClick={() => OnDismiss(Message.id)}><X size={15} /></button>
+    <button type="button" aria-label="Dismiss notification" data-tip="Hides this notification now." onClick={() => OnDismiss(Message.id)}><X size={15} /></button>
     <div className="notice-timer" />
   </div>;
 }

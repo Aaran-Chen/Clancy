@@ -115,7 +115,8 @@ Test("the out-of-reach shortcut never refuses a point some pose of the arm reach
     Assert.equal(Api.BeyondArmReach(Api.CadForward(Angles).Tool), false, JSON.stringify(Angles));
   }
   // Tight enough to matter: past the desk's real reach (42.5 cm from the pan axis) it answers without a search.
+  // (Soft gripper, 2026-11-07: the desk's reach is 45 cm, its tool point 2.5 cm farther out: 47 cm; stock 44.)
   const Pan = Api.mirrorDisplayPoint({ x: 0, y: 0, z: 0 });
-  Assert.equal(Api.BeyondArmReach(Api.modelPointFromDisplayPoint({ x: Pan.x, y: 44, z: -1.3 })), true);
+  Assert.equal(Api.BeyondArmReach(Api.modelPointFromDisplayPoint({ x: Pan.x, y: 47, z: -1.3 })), true);
   Assert.equal(Api.BeyondArmReach(Api.modelPointFromDisplayPoint({ x: Pan.x, y: 40, z: -1.3 })), false);
 });

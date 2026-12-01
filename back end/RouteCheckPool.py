@@ -42,7 +42,8 @@ import BasketCollision as Collision
 Root = Path(__file__).resolve().parent
 # Everything EdgeReason reads: the collision modules and the data they load at import.
 FingerprintFiles = ("BasketCollision.py", "BasketSurface.py", "ArmMotionEnvelope.py", "CadKinematics.py",
-                    "CollisionModel.json", "BasketSurface.json", "RobotBodySurface.json", "CadModel.json", "SceneSafety.py")
+                    "CollisionModel.json", "BasketSurface.json", "RobotBodySurface.json", "CadModel.json", "SceneSafety.py",
+                    "ArmSurface.py", "ArmSurface.npz")
 # One worker per four logical cores, at most this many: a long route's reach is about 16 checks, so 8
 # finish it in two rounds, and the rest of the machine (the bridge's control loop above all) keeps its cores.
 MaximumWorkers = 8

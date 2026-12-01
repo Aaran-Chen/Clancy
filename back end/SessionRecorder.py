@@ -16,9 +16,11 @@ stops reporting (tab closed or crashed, dev server stopped) ends LeaseS after th
 last word; one that never ends is cut at MaxTaskS. Until 2026-10-08 it recorded
 around the clock: about 56 GB on a day with no task (audit 2 M4).
 
-Kept 7 days: VideoRetention.py deletes older video (these segments, their frame
-indexes and the page's per-task clips), and nothing else, when the recorder starts
-and every hour, and logs each file in captures/video_retention.log.
+Kept for good (Aaran, 2026-11-17: everything is training data now). Until then
+VideoRetention.py deleted video older than 7 days when the recorder started and
+every hour; now nothing is deleted by itself. The supervisor checks the drive
+instead and warns (its /health "disk", and a line in the log) once it has less than
+DiskSpace.WarnBelowBytes free; old video is removed only by hand (Prune.py).
 
 Output, per day, in back end/captures/YYYY-MM-DD/recording/:
   video/HHMMSS_mmm_depthcam.mp4       H.264, fragmented (playable even after a
@@ -52,6 +54,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime
+import http.client
 import json
 import os
 import re
@@ -61,6 +64,7 @@ import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from fractions import Fraction
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -71,8 +75,7 @@ import av
 import cv2
 import numpy as np
 
-import KeepVideo
-import VideoRetention
+import DiskSpace
 
 BackendRoot = Path(__file__).resolve().parent
 DefaultRoot = Path(os.environ.get("SO101_CAPTURES_ROOT") or BackendRoot / "captures")
@@ -107,7 +110,7 @@ MaxTaskS = 3600.0
 MaxPreRollFrames = 400        # a bound on memory whatever the frame times say (5 s at 15 fps is 75)
 StaleFrameS = 5.0             # a recording whose camera sends nothing for this long is closed
 TickS = 1.0
-RetentionEveryS = 3600.0
+DiskCheckEveryS = 60.0
 EventsName = "recorder_events.jsonl"
 TaskKey = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 MaxBodyBytes = 16384
@@ -345,6 +348,11 @@ class Recorder:
         Self.FlushInBackground = False
         Self.Flusher: threading.Thread | None = None
         Self.Pending: list[tuple[int, float, Any]] = []
+        # One keep-alive connection to the bridge, used only by Run's thread. A new connection per poll (urlopen) was
+        # some 16 a second, and the 1,500-odd closed ones each held a local port for TIME_WAIT: Windows ran out of
+        # ephemeral ports about once a day, failing every new connection on the PC for a moment (2026-11-10 lag study).
+        Self.Connection: http.client.HTTPConnection | None = None
+        Self.BasePath = ""
 
     def DiskHasRoom(Self, Now: float) -> bool:
         if Now - Self.DiskCheckedAt >= DiskCheckS:
@@ -357,21 +365,49 @@ class Recorder:
             Self.Error = Self.DiskMessage
         return not Self.DiskFull
 
+    def Get(Self, Path: str) -> tuple[int, http.client.HTTPMessage, bytes]:
+        """GET Path from the bridge on the kept connection: (status, headers, body). Raises as urlopen did for no answer,
+        and for an error status."""
+        for Attempt in range(2):
+            Reused = Self.Connection is not None
+            if Self.Connection is None:
+                Parts = urllib.parse.urlsplit(Self.Bridge)
+                Kind = http.client.HTTPSConnection if Parts.scheme == "https" else http.client.HTTPConnection
+                Self.Connection = Kind(Parts.netloc, timeout=PollTimeoutS)
+                Self.BasePath = Parts.path
+            try:
+                Self.Connection.request("GET", Self.BasePath + Path)
+                Response = Self.Connection.getresponse()
+                Body = Response.read()
+            except Exception as Exc:
+                Self.Connection.close()
+                Self.Connection = None
+                # A kept connection the bridge closed while idle (or a restarted bridge) fails at once: ask again on a
+                # new one rather than report it. A timeout or a refused new connection is reported as before.
+                if Reused and Attempt == 0 and isinstance(Exc, ConnectionError):
+                    continue
+                raise
+            if Response.will_close:
+                Self.Connection.close()
+                Self.Connection = None
+            if Response.status >= 400:
+                raise ValueError(f"the bridge answered {Response.status} {Response.reason} for {Path}")
+            return Response.status, Response.headers, Body
+        raise AssertionError("unreachable")
+
     def Fetch(Self) -> tuple[int, bytes] | None:
         """Next frame after Self.Seq; None while nothing newer has arrived. Raises for an answer that is no frame."""
-        Url = f"{Self.Bridge}/depthcam/frame.jpg?after={Self.Seq}"
-        with urllib.request.urlopen(Url, timeout=PollTimeoutS) as Response:
-            if Response.status == 204:
-                return None
-            Seq = str(Response.headers.get("X-Frame-Seq") or "").strip()
-            if not Seq.isdigit():
-                raise ValueError(f"a frame answer without its frame number (X-Frame-Seq {Seq or 'missing'})")
-            return int(Seq), Response.read()
+        Status, Headers, Body = Self.Get(f"/depthcam/frame.jpg?after={Self.Seq}")
+        if Status == 204:
+            return None
+        Seq = str(Headers.get("X-Frame-Seq") or "").strip()
+        if not Seq.isdigit():
+            raise ValueError(f"a frame answer without its frame number (X-Frame-Seq {Seq or 'missing'})")
+        return int(Seq), Body
 
     def BridgeStatus(Self) -> dict[str, Any] | None:
         try:
-            with urllib.request.urlopen(f"{Self.Bridge}/depthcam/status", timeout=PollTimeoutS) as Response:
-                Status = json.loads(Response.read())
+            Status = json.loads(Self.Get("/depthcam/status")[2])
             return Status if isinstance(Status, dict) else None
         except Exception:  # unreachable, cut short (http.client.IncompleteRead) or not JSON: no status
             return None
@@ -628,40 +664,25 @@ class WebcamRecorder(Recorder):
 
 class Supervisor:
     """Once a second, each recorder's Tick (a recording ends with its task even when no frame comes); when the
-    recorder starts and every RetentionEveryS, the 7-day video retention pass (VideoRetention.py)."""
+    recorder starts and every Every seconds, a look at the drive (DiskSpace.Watch): a warning in /health and in the
+    log once it runs low. It deletes nothing (until 2026-11-17 this was the 7-day video retention pass)."""
 
-    def __init__(Self, Recorders: list[Recorder | None], Root: Path, KeepDays: float = VideoRetention.KeepDays,
-                 Every: float = RetentionEveryS):
+    def __init__(Self, Recorders: list[Recorder | None], Root: Path, Every: float = DiskCheckEveryS,
+                 Disk: DiskSpace.Watch | None = None):
         Self.Recorders = [Item for Item in Recorders if Item is not None]
-        Self.Root, Self.KeepDays, Self.Every = Root, KeepDays, Every
+        Self.Root, Self.Every = Root, Every
         Self.Stopped = threading.Event()
-        Self.Retention: dict[str, Any] = {"keep_days": KeepDays, "last_pass": None}
-        Self.FaultsKept = False
+        Self.Disk = Disk or DiskSpace.Watch(Root, Every=0.0, Say=lambda Line: print(f"recorder: {Line}", flush=True))
+        Self.DiskStatus: dict[str, Any] | None = None
 
-    def Retain(Self, Now: float) -> None:
+    def CheckDisk(Self, Now: float) -> None:
         try:
-            if not Self.FaultsKept:
-                # Before its first deletion on this captures folder: the video around every recorded fault is kept, once
-                # (KeepVideo.KeepFaultsOnce), so a merge before anyone ran KeepVideo.py loses no fault video. When that
-                # cannot finish, this pass deletes nothing (the except below) and the next one tries again.
-                Added = KeepVideo.KeepFaultsOnce(Self.Root, Now)
-                Self.FaultsKept = True
-                if Added:
-                    print(f"{datetime.datetime.fromtimestamp(Now):%Y-%m-%d %H:%M:%S} retention: kept the video around every recorded "
-                          f"fault ({len(Added)} files, {VideoRetention.KeepName}) before the first pass", flush=True)
-            Report = VideoRetention.RunRetention(Self.Root, Now, Self.KeepDays)
-            Self.Retention = {"keep_days": Self.KeepDays, "last_pass": IsoTime(Now), "deleted_files": len(Report["deleted"]),
-                              "freed_gb": round(Report["bytes"] / 1e9, 3), "errors": Report["errors"][:5],
-                              "kept_by_list": len(Report["kept"]), "next_pass": IsoTime(Now + Self.Every)}
-            if Report["deleted"] or Report["errors"]:
-                print(f"{datetime.datetime.fromtimestamp(Now):%Y-%m-%d %H:%M:%S} retention: deleted {len(Report['deleted'])} "
-                      f"files ({Report['bytes'] / 1e9:.2f} GB) older than {Self.KeepDays:g} days"
-                      + (f", {len(Report['errors'])} could not be deleted" if Report["errors"] else ""), flush=True)
-        except Exception as Exc:  # retention must never stop the recording
-            Self.Retention = {**Self.Retention, "error": f"{type(Exc).__name__}: {Exc}"}
+            Self.DiskStatus = Self.Disk.Status(Now)
+        except Exception as Exc:  # a warning must never stop the recording
+            Self.DiskStatus = {"error": f"{type(Exc).__name__}: {Exc}", "deletes": False}
 
     def Run(Self) -> None:
-        NextPass = time.time()
+        NextCheck = time.time()
         while not Self.Stopped.is_set():
             Now = time.time()
             for Item in Self.Recorders:
@@ -669,13 +690,15 @@ class Supervisor:
                     Item.Tick(Now)
                 except Exception as Exc:
                     Item.Error = f"{type(Exc).__name__}: {Exc}"
-            if Now >= NextPass:
-                NextPass = Now + Self.Every
-                Self.Retain(Now)
+            if Now >= NextCheck:
+                NextCheck = Now + Self.Every
+                Self.CheckDisk(Now)
             Self.Stopped.wait(TickS)
 
     def Status(Self) -> dict[str, Any]:
-        return {"retention": dict(Self.Retention)}
+        return {"retention": {"automatic": False, "deletes": False,
+                              "note": "every recording is kept; old video is removed only by hand (python Prune.py)"},
+                "disk": dict(Self.DiskStatus) if Self.DiskStatus else None}
 
 
 class ExclusiveServer(ThreadingHTTPServer):
@@ -838,7 +861,7 @@ def Main(Arguments: list[str] | None = None) -> int:
     Parser.add_argument("--webcam-fps", type=float, default=WebcamFps)
     Parser.add_argument("--pre-roll", type=float, default=PreRollS, help="seconds kept before a task starts")
     Parser.add_argument("--post-roll", type=float, default=PostRollS, help="seconds recorded after a task ends")
-    Parser.add_argument("--keep-days", type=float, default=VideoRetention.KeepDays, help="video older than this is deleted")
+    Parser.add_argument("--keep-days", type=float, default=None, help=argparse.SUPPRESS)  # ignored: nothing is deleted (2026-11-17)
     Parser.add_argument("--always", action="store_true", help="record every frame, task or not (for checks)")
     Parser.add_argument("--replace-older", action="store_true", help="stop an older recorder on the port first")
     Args = Parser.parse_args(Arguments)
@@ -851,7 +874,7 @@ def Main(Arguments: list[str] | None = None) -> int:
         if Item is not None:
             Item.OnEvent = Events
             Item.FlushInBackground = True
-    Keeper = Supervisor([Instance, Webcam], Args.root, Args.keep_days)
+    Keeper = Supervisor([Instance, Webcam], Args.root)
 
     def Quit() -> None:
         Instance.Running = False
@@ -878,7 +901,7 @@ def Main(Arguments: list[str] | None = None) -> int:
           + (f" and webcam {Args.webcam!r}" if Webcam else "") + f" into {Args.root}, "
           + ("every frame (--always)" if Args.always else
              f"while an AI task runs ({Args.pre_roll:g} s before, {Args.post_roll:g} s after)")
-          + f"; video kept {Args.keep_days:g} days", flush=True)
+          + "; every recording kept (nothing is deleted automatically)", flush=True)
     threading.Thread(target=Keeper.Run, name="RecorderSupervisor", daemon=True).start()
     if Webcam:
         threading.Thread(target=Webcam.Run, name="WebcamRecorder", daemon=True).start()

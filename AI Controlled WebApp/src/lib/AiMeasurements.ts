@@ -3,15 +3,21 @@ import { CadSolve } from "./CadKinematics";
 import { currentAngles, GetIkAngleLimits, mirrorDisplayPoint, modelPointFromDisplayPoint, solveIkPreview, type IkAngleLimits, type Point3,
   type ServoName, type ServoState } from "./robotModel";
 import { NamesQuery, ParseTaskObject, TaskIntent, type TaskIntentKind, type TaskObjectBinding, type TaskObjectQuery } from "./TaskObject";
-import { AtHoverPoint, FloorPrism, FootprintDistance, GraspPrism, GraspRules, GuardPrisms, ObjectPrism, PlanClearanceCm, PlanGrasp, RawTurn, ScenePrisms, StraddleAtTip, TaskContactPrisms, TapeCorrection, TapeText, UnmeasuredRefusal,
-  type GraspGuard, type GraspPlan, type GraspPlanState, type GraspRefusal, type HeightBy, type PlannedStep, type Prism, type TapeFix, type XY } from "./GraspPlan";
+import { TryAnywayPose, type TryPose } from "./GraspPlan";
+import { AtHoverPoint, FloorPrism, FootprintDistance, GraspPrism, GraspRules, GuardPrisms, ObjectPrism, OnPushInLine, PlanClearanceCm, PlanGrasp, PushInAt, PushInEntered, RawTurn, ScenePrisms, StraddleAtTip, TaskContactPrisms, TapeCorrection, TapeText, UnmeasuredRefusal, WristPresetWords,
+  type GraspGuard, type GraspPlan, type GraspPlanState, type GraspRefusal, type HeightBy, type PlannedStep, type Prism, type TapeFix, type WristPresetBy, type WristPresetSetting, type XY } from "./GraspPlan";
 import { SweepRules } from "./JawSweep";
 import { GraspGapHint } from "./GraspGap";
 import { HiddenText, type ArmOcclusion } from "./ArmOcclusion";
 import { DeclaredSurfaceList, SurfaceContains, SurfaceText, type DeclaredSurface } from "./DeclaredSurfaces";
 import { DeskFloor, FloorText, SurfaceFloor, type AiFloor } from "./AiTableFloor";
 import ReachEnvelope from "./ReachEnvelope.json";
+import { Gripper } from "./GripperProfile";
 import { DeskSolids, HasVerifiedDepthFrame, ReadMeasuredScene, ReadMeasuredSupport, type MeasuredScene, type MeasuredSupport, type SceneSolid } from "./SceneGeometry";
+
+// The demo band-aid's flat-object pinch (PlanGrasp's Box below): how tall a flat thing may be, and the square it is planned as.
+const FlatPinchMaxCm = 4.0;  // crumpled wrappers measured 1.6-3.4 cm tall (2026-11-20)
+const FlatPinchCm = 3.5;
 
 export { BindFromEstimate, EditDistance, EstimateGateCm, NamesQuery, ParseTaskObject, ResolveTaskObject, TaskIntent, TrackCm,
   type TaskIntentKind, type TaskObjectBinding, type TaskObjectQuery, type TaskObjectResolution, type TaskObjectSource } from "./TaskObject";
@@ -28,6 +34,11 @@ export type LocatedObject = {
   topZ: number | null;
   heightCm: number | null;
   sizeCm: [number, number] | null;
+  // Its footprint's long side (the bridge's DepthGeometry _OrientedFootprint, 2026-11-18): the direction (deg from +X in
+  // this frame, -90 to 90) and [long, short] along it and across it, where the footprint has a clear long side. Absent or
+  // null: none measured (a square or round top, an older bridge): the planner keeps the axis-aligned sizeCm box.
+  yawDeg?: number | null;
+  orientedSizeCm?: [number, number] | null;
   depthMeasured: boolean;
   // Whether the surface under the object was measured rather than assumed,
   // and which surface it was (null from a bridge that does not report it).
@@ -62,6 +73,24 @@ export type LocatedObject = {
   // with the gripper clear of it, taken at this time (ms).
   armClearAt?: number;
 };
+/**
+ * The measured object as the 3D view's box (CadCanvas MeasuredObject), in this (display) frame: its footprint from its
+ * support up to its top. Where the bridge measured a long side (yawDeg, orientedSizeCm) the box is that turned rectangle,
+ * [long, short, height] turned YawDeg about Z (.claude/NoRotation-2026-11-18.md: the box stayed axis-aligned, 2.4 x 3.4,
+ * while the tape measure stood 66 deg turned, 3.6 x 1.9); else the axis-aligned sizeCm box, YawDeg 0. Null without a
+ * measured footprint and height.
+ */
+export function MeasuredObjectBox(Object_: LocatedObject | null): { Center: Point3; SizeCm: [number, number, number]; YawDeg: number; Label: string } | null {
+  const Height = Object_?.heightCm, Size = Object_?.sizeCm;
+  if (!Object_ || !Size || Height == null || !(Height > 0) || !(Size[0] > 0) || !(Size[1] > 0)) return null;
+  const Bottom = Object_.topZ != null ? Object_.topZ - Height : Object_.z;
+  const Center = { x: Object_.x, y: Object_.y, z: Bottom + Height / 2 };
+  const Turned = Object_.yawDeg != null && Number.isFinite(Object_.yawDeg) && Object_.orientedSizeCm
+    && Object_.orientedSizeCm[0] > 0 && Object_.orientedSizeCm[1] > 0;
+  return Turned
+    ? { Center, SizeCm: [Object_.orientedSizeCm![0], Object_.orientedSizeCm![1], Height], YawDeg: Object_.yawDeg!, Label: Object_.label }
+    : { Center, SizeCm: [Size[0], Size[1], Height], YawDeg: 0, Label: Object_.label };
+}
 // The bridge compares the camera pose with the calibration before measuring.
 export type CameraCheck = { Ok: boolean; AngleDeg: number | null; OffsetCm: number | null; Reason: string;
   ReferenceFittedAt: string | null; Seq: number | null;
@@ -177,6 +206,11 @@ export function ReadLocateResponse(Data: unknown): LocateResult | null {
     if (x == null || y == null || z == null) return [];
     const Size = Array.isArray(Item.size_cm) && Item.size_cm.length === 2 && Item.size_cm.every(Number.isFinite)
       ? [Number(Item.size_cm[0]), Number(Item.size_cm[1])] as [number, number] : null;
+    // Its long side, where the bridge measured one (both or neither).
+    const Yaw = ReadNumber(Item.yaw_deg);
+    const Oriented = Yaw != null && Array.isArray(Item.oriented_size_cm) && Item.oriented_size_cm.length === 2
+      && Item.oriented_size_cm.every(Value => Number.isFinite(Value) && Number(Value) > 0)
+      ? { yawDeg: Yaw, orientedSizeCm: [Number(Item.oriented_size_cm[0]), Number(Item.oriented_size_cm[1])] as [number, number] } : {};
     const Read = Item.support_branch === "desk" || Item.support_branch === "bin" || Item.support_branch === "object" || Item.support_branch === "surface"
       ? Item.support_branch : null;
     // A support only the camera measured (no declared surface of that name) means nothing without its scene: such an
@@ -188,7 +222,7 @@ export function ReadLocateResponse(Data: unknown): LocateResult | null {
     const Surface = Branch === "surface" ? { supportSurface: typeof Item.support_surface === "string" ? Item.support_surface : null,
       outsideCalibrationZCm: ReadNumber(Item.outside_calibration_z_cm) } : {};
     return [{ label: Item.label, x, y, z, extrapolated: Item.extrapolated === true, unstable: Item.unstable === true,
-      topZ: ReadNumber(Item.top_z), heightCm: ReadNumber(Item.height_cm), sizeCm: Size, depthMeasured: Item.method === "depth",
+      topZ: ReadNumber(Item.top_z), heightCm: ReadNumber(Item.height_cm), sizeCm: Size, ...Oriented, depthMeasured: Item.method === "depth",
       supportMeasured: typeof Item.support_measured === "boolean" ? Item.support_measured : null,
       supportZMeasured: ReadNumber(Item.support_z_measured), validFraction: ReadNumber(Item.valid_fraction), supportBranch: Branch, ...Surface,
       // Only an object bound to the scene in use carries it (and its support); every other one reads as before scenes.
@@ -336,6 +370,13 @@ export function WithheldTaskObject(Located: LocateResult | null, Query: TaskObje
   if (!Located || !Query) return null;
   return Located.withheld.find(Item => Item.TaskQueryOnly || NamesQuery(Query, Item.Label)) ?? null;
 }
+
+/**
+ * Whether a task stops on its withheld object: only out of the arm's workspace. A surface or the arm getting in the way of the
+ * measurement is no reason to: the model sees the image and the human approves each move (Aaran, 2026-11-01: a retry with the
+ * arm beside the bottle stopped on "no desk surface around the object").
+ */
+export const WithheldStopsTask = (Item: WithheldObject) => /cm from the camera|outside the workspace|cm across|cm tall/.test(Item.Reason);
 
 /**
  * Why a task stops on its withheld object, and what the user can do (StopTaskWithReason). Told only that
@@ -560,7 +601,9 @@ export type TaskReachability = { Kind: "graspable" | "blocked" | "out-of-reach" 
   // For a grasp (GraspPlan.ts): the fixed-jaw GRASP PLAN, or why there is none; the reach scan's pitch at the centre.
   Plan?: GraspPlan | null; Refusal?: GraspRefusal | null; CentrePitch?: number | null;
   // Out of reach for a grasp: how many cm closer to the arm the app planned it, and what the user is told.
-  CloserCm?: number | null; Advice?: string | null };
+  CloserCm?: number | null; Advice?: string | null;
+  // No plan, and the arm still reaches beside it: what the task attempts (GraspPlan.ts TryAnywayPose).
+  Try?: TryPose | null };
 export type TaskObjectState = {
   // The user's words for it ("black thing"); a measured label never replaces it.
   Label: string;
@@ -618,7 +661,10 @@ function MovesFromTip(Object_: LocatedObject, Tip: Point3, Reach: TaskReachabili
  * bridge's, display frame), so a step never repeats a move that would not move it.
  */
 // RollRaw: the wrist roll's reading now (a GRASP PLAN made at another roll turns it there first, GraspPlan RollRaw).
-export type GraspState = { GripperFraction: number; Closed: boolean; Held?: { Point: Point3; Pitch: number } | null; RollRaw?: number | null };
+// Advance: the bridge's last contact advance (back end/ContactStop.py), when it was the arm's last motion: the tip target
+// it was sent to (display frame) and whether it stopped on contact short of it (GraspPlan.ts GraspRules.PushIn).
+export type GraspState = { GripperFraction: number; Closed: boolean; Held?: { Point: Point3; Pitch: number } | null; RollRaw?: number | null;
+  Advance?: { Target: Point3; Contact: boolean } | null };
 // Opened to this, not 1.0: a full open stopped at raw 1971 (0.83) short of its
 // 2242 target and the arm read as moving until the next task timed out (2026-09-29 22:55).
 export const GripperOpenFraction = 0.8;
@@ -680,7 +726,7 @@ const ChainCopy = " Copy it exactly: it is ONE motion_proposal, and the app runs
 // An opening chained before a move runs as one motion: the gripper opens while the tip moves (AiChain.ts TOGETHER).
 const OpenChainCopy = " Copy it exactly: it is ONE motion_proposal, and the gripper opens while the tip moves; the next check-in gives the step after it.";
 // A step's copy instruction: the 18:54 model skipped a corrected hover and descended (2026-10-01).
-const StepCopy = " Copy it exactly (one step per motion, never skipping ahead); the next check-in gives the step after it.";
+export const StepCopy = " Copy it exactly (one step per motion, never skipping ahead); the next check-in gives the step after it.";
 
 /**
  * The one next step of the grasp, from where the tip and the gripper are now:
@@ -777,7 +823,7 @@ function PlanText(Plan: GraspPlan, Label: string) {
   if (Plan.Approach) {
     const Side = Plan.Approach;
     return ` GRASP PLAN for the ${Label}: approach from the open side, keeping the wrist at ${Deg(Side.Pitch)} deg. PREGRASP ${PlanPoint(Side.Pregrasp)}, GRASP POINT ${PlanPoint(Plan.Grasp)}.`
-      + ` Open the gripper to ${Math.round(Plan.OpenFraction * 100)}%, enter, then close and check the grasp before moving again.`
+      + ` Open the gripper to ${Math.round(Math.min(Plan.OpenFraction, GripperOpenFraction) * 100)}%, enter, then close and check the grasp before moving again.`
       + ` RELEASE CLEARANCE ${PlanPoint(Side.Release)}, RETREAT ${PlanPoint(Side.Retreat)}. The measured surrounding space constrains every step; never substitute an overhead hover or a straight-up lift.`;
   }
   const Round = Plan.Prism.Round, Closing = Plan.Closing, Size = Plan.Prism.SizeCm;
@@ -802,7 +848,10 @@ function PlanText(Plan: GraspPlan, Label: string) {
     : "";
   const Sweep = Closing.Mode !== "sweep" ? ""
     : ` It is too wide for the jaws to close on from straight above, so the wrist stays at ${Deg(Plan.Pitch)} deg all the way down`
-      + ` (the app picked it itself among the pitches the jaws hold it with and the arm reaches beside it with${GraspRules.PreferredPitchDeg != null
+      + ` (the app picked it itself among the pitches the jaws hold it with and the arm reaches beside it with${Plan.WristPreset?.Name
+        ? `, within ${GraspRules.WristPresetBandDeg} deg of its ${WristPresetWords[Plan.WristPreset.Name]} wrist preset (WRIST PRESET below)`
+        : Plan.WristPreset ? `, as near ${Deg(GraspRules.WristPresets[Plan.WristPreset.Missed[0]?.Name ?? "horizontal"])} deg as that grip allows (WRIST PRESET below)`
+        : GraspRules.PreferredPitchDeg != null
         ? `, as near its preferred ${Deg(GraspRules.PreferredPitchDeg)} deg as that grip allows` : Plan.Straddle ? ", the one whose jaws reach farthest around it" : ""}; copy it: beside the ${Label} the app holds the wrist to it)`
       + ` and the gripper opens to ${Math.round(Plan.OpenFraction * 100)}% (exactly that: wider, the open jaw swings farther out).` + Around
       + (Closing.DriftCm < 0.05 ? "" : Plan.Straddle ? ` Closing, the moving jaw pushes it about ${Closing.DriftCm.toFixed(1)} cm along the fingers toward their tips before the pads grip it.`
@@ -822,11 +871,42 @@ function PlanText(Plan: GraspPlan, Label: string) {
     : Extra > 1e-9 ? ` That ${Gap.toFixed(1)} cm is the ${Base.toFixed(1)} cm grasp gap the user set for the fixed jaw${ExtraWords}.`
     : ` That ${Gap.toFixed(1)} cm is the grasp gap the user set for the fixed jaw.`;
   return BestEffortText(Plan, Label) + ` GRASP PLAN (checked by the app against the gripper's shape): the tip is the inner face of the FIXED jaw (the one with the red tape) and only the other jaw moves, so the tip goes BESIDE the ${Label}, ${Gap.toFixed(1)} cm outside its ${Plan.Side} side${Beside}, NOT over its centre; the open moving jaw then closes across it and pushes it against the fixed jaw.`
-    + `${GapWords} The grasp height is ${HeightWords[Plan.HeightBy](Plan)}.${Sweep}${RollWords(Plan)}`;
+    + `${GapWords} The grasp height is ${HeightWords[Plan.HeightBy](Plan)}.${Sweep}${PresetWords(Plan)}${RollWords(Plan)}${PushInWords(Plan, Label)}`;
 }
+// THE PUSH-IN APPROACH (GraspPlan.ts GraspRules.PushIn): where the steps go instead of the hover point and the descent, and why.
+const PushInWords = (Plan: GraspPlan, Label: string) => {
+  const Push = Plan.PushIn;
+  // Asked for and not planned (GraspPlan PushInMissed): the plan's own hover and descent stand, and the model is told why.
+  if (!Push) return Plan.PushInMissed ? ` (No push-in approach for it: ${Plan.PushInMissed.length > 220 ? `${Plan.PushInMissed.slice(0, 217)}...` : Plan.PushInMissed}; the jaws come down at the GRASP POINT.)` : "";
+  return ` PUSH-IN APPROACH: the jaws do not come down at the GRASP POINT. The NEXT STEP takes the open jaws above the APPROACH POINT ${PlanPoint(Push.Start)}`
+    + ` (the GRASP POINT drawn back ${Push.ShortCm.toFixed(1)} cm toward the arm along the fingers), straight down to it, and then pushes in level along the fingers with the wrist held at ${Deg(Plan.Pitch)} deg,`
+    + ` the fixed jaw and the open jaw passing either side of the ${Label}, until the gripper meets it: that move carries "until_contact":true, so the bridge runs it slowly and stops where the arm meets resistance,`
+    + ` at the latest at the PUSH STOP ${PlanPoint(Push.Stop)} (${Push.PushCm.toFixed(1)} cm past the GRASP POINT, so a light ${Label} is pushed that little and ends resting against the gripper). The jaws then close where the arm stopped.`
+    + ` How deep the ${Label} sits in the jaws is set by that contact, not by where the camera measured it (it may stand up to ${Push.ShortCm.toFixed(1)} cm nearer the arm than measured and still be between the jaws):`
+    + ` do not move the tip toward or away from it yourself, and a ${Label} that moved a little along the push is as planned, not a failed grasp.`
+    + ` The HOVER POINT is only the height the jaws rise to if the grasp misses.`;
+};
+const PointJson = (Point: Point3) => `{"x":${Point.x.toFixed(1)},"y":${Point.y.toFixed(1)},"z":${Point.z.toFixed(1)}}`;
+/** A push-in plan's moves to a point (GraspPlan.ts GraspRules.PushIn): above its approach point, and the contact advance to its stop. */
+export const PushInAboveJson = (Plan: GraspPlan) => `{"target_cm":${PointJson(Plan.PushIn!.Above)},"wrist_pitch_degrees":${Deg(Plan.Pitch)}}`;
+export const PushInAdvanceJson = (Plan: GraspPlan) => `{"target_cm":${PointJson(Plan.PushIn!.Stop)},"wrist_pitch_degrees":${Deg(Plan.Pitch)},"until_contact":true}`;
 // A plan made at another wrist roll (GraspPlan RollRaw): the steps turn it there first.
-const RollWords = (Plan: GraspPlan) => Plan.RollRaw == null ? ""
-  : ` The GRASP PLAN is checked with the wrist roll at raw ${Plan.RollRaw}, not the raw ${Plan.RollFromRaw ?? "?"} the arm held when it was made (at that roll no grasp fits): the NEXT STEP turns it there before the approach.`;
+// WRIST PRESETS (GraspPlan.ts GraspRules.WristPresets): which preset the wrist pitch came from, and why the ones tried first did not plan.
+const PresetWords = (Plan: GraspPlan) => {
+  const Preset = Plan.WristPreset;
+  if (!Preset) return "";
+  const Missed = Preset.Missed.map(Miss => `${WristPresetWords[Miss.Name]}: ${Miss.Why.length > 160 ? `${Miss.Why.slice(0, 157)}...` : Miss.Why}`).join("; ");
+  const Chosen = Preset.Name ? `${WristPresetWords[Preset.Name]}, wrist ${Deg(Plan.Pitch)} deg` : `none of the presets planned, so wrist ${Deg(Plan.Pitch)} deg`;
+  return ` WRIST PRESET: ${Chosen} (${Preset.Auto ? `Auto: ${Preset.Why}` : Preset.Why}${Missed ? `; tried first and not planned: ${Missed}` : ""}).`;
+};
+const RollWords = (Plan: GraspPlan) => (Plan.RollRaw == null ? ""
+  : ` The GRASP PLAN is checked with the wrist roll at raw ${Plan.RollRaw}, not the raw ${Plan.RollFromRaw ?? "?"} the arm held when it was made (${Plan.RollTurnFromDeg != null
+    ? `at that roll the jaws would close ${Plan.RollTurnFromDeg.toFixed(0)} deg off the object's narrow side`
+    : "at that roll no grasp fits"}): the NEXT STEP turns it there before the approach.`)
+  // TURNED OBJECTS (GraspPlan.ts GraspRules.TurnedObjects): how the jaws meet a measured long side.
+  + (Plan.JawTurnDeg == null ? "" : Plan.JawTurnDeg >= GraspRules.TurnedStraddleDeg
+    ? ` The object's long side was measured turned: the jaws close ${Plan.JawTurnDeg.toFixed(0)} deg off its narrow side, so the GRASP PLAN puts it deep between them (both jaws past its centre).`
+    : ` The jaws close across the object's narrow side (${Plan.JawTurnDeg.toFixed(0)} deg off it).`);
 /**
  * A best-effort plan (GraspRules.BestEffort): the user asked the app to try unless it is sure the grasp cannot
  * work, so the model is told what the app is not sure of, and to follow the steps anyway.
@@ -856,7 +936,7 @@ function Tip(Closing: GraspPlan["Closing"]) {
   return !Lacks.length ? ` That leaves its contact with the fixed finger ${Closing.TipCm.toFixed(1)} cm inside the finger's tip (nearer the tip, the close can squeeze it out past the tips).`
     : ` No wrist pitch or height the app tried holds it better, but here ${Lacks.join(" and ")}: the close may squeeze it out past the finger tips; if the image after the close shows it slipping out, reply ask.`;
 }
-const StepHead = (Tip: Point3, Grasp: GraspState) =>
+export const StepHead = (Tip: Point3, Grasp: GraspState) =>
   ` NEXT STEP of the grasp (tip now X ${Tip.x.toFixed(1)}, Y ${Tip.y.toFixed(1)}, Z ${Tip.z.toFixed(1)}; gripper ${Math.round(Grasp.GripperFraction * 100)}% open): `;
 const HoverJson = (Plan: GraspPlan) => `{"target_cm":{"x":${Plan.Hover.x.toFixed(1)},"y":${Plan.Hover.y.toFixed(1)},"z":${Plan.Hover.z.toFixed(1)}},"wrist_pitch_degrees":${Deg(Plan.HoverPitch)}}`;
 const HoverStep = (Plan: GraspPlan, Label: string) => (Plan.Approach ? `go to the PREGRASP POINT on the open side of the ${Label}: ` : `go to the HOVER POINT, straight above the grasp point beside the ${Label} (not above its centre): `)
@@ -879,8 +959,9 @@ const LiftNumber = (Cm: number) => Number(Cm.toFixed(1));
 const OnceText = (Plan: GraspPlan, Hidden = false) => Hidden
   ? `measured once so far and the gripper now hides it (expected with the jaws over it: the image cannot show the open jaws beside it on its ${Plan.Side} side, and that is no reason to ask; reply ask only if the image shows it somewhere else, clear of the gripper), so go on from its last measurement.`
   : `measured once so far: descend only if the image shows the open jaws beside it on its ${Plan.Side} side, else reply ask.`;
-// Narrower than this across the jaws, a close on it can read like a miss (report C 2f).
-const NarrowCm = 1.2;
+// Narrower than this across the jaws, a close on it can read like a miss (report C 2f): GripperProfile, the full close's gap plus
+// the stock jaws' 0.34 cm (soft gripper, 2026-11-07: 1.06 + 0.34 = 1.4; stock 0.86 + 0.34 = 1.2).
+export const NarrowCm = Gripper.NarrowCm;
 // The arm holds a point when the bridge's target is this near it (AiTaskLoop.ts NoOpCommandedCm and
 // NoOpDeg): proposing it again would not move the arm. Its tip then stopped within ArrivalCm of it.
 // NoOpReason counts the held target only with the tip within HeldTipCm of it, and a target within
@@ -901,7 +982,7 @@ function Holds(Grasp: GraspState, Tip: Point3, Point: Point3, Pitch: number) {
  * Z 12.7 ended 0.4 cm from that target, so it would not move the arm, and the
  * model copying it twice ended the task.
  */
-function RiseUp(Grasp: GraspState, Tip: Point3, Z: number): { Up: number; AboveHeld: boolean } {
+export function RiseUp(Grasp: GraspState, Tip: Point3, Z: number): { Up: number; AboveHeld: boolean } {
   let Up = Number(PlanCm(Z - Tip.z)), AboveHeld = false;
   const Held = Grasp.Held?.Point;
   if (Held && Math.hypot(Tip.x - Held.x, Tip.y - Held.y, Tip.z - Held.z) <= HeldTipCm
@@ -949,9 +1030,75 @@ export function CorrectedHover(Plan: GraspPlan): Point3 {
 const ClosedAtCm = Math.max(GraspRules.ArrivalCm,
   Math.hypot(GraspRules.AlignAwayCm, GraspRules.AlignAcrossCm, GraspRules.CloseAboveCm + GraspRules.GraspSagCm));
 export function ClosedOnNothing(Grasp: GraspState, Plan: GraspPlan | null, Tip: Point3, Close: TaskClose | null = null): boolean {
-  const AtGrasp = (Point: Point3) => !!Plan && Math.hypot(Point.x - Plan.Grasp.x, Point.y - Plan.Grasp.y, Point.z - Plan.Grasp.z) <= ClosedAtCm;
+  // (A push-in plan's jaws close wherever on its line the advance ended: GraspPlan.ts GraspRules.PushIn.)
+  const AtGrasp = (Point: Point3) => !!Plan && (Math.hypot(Point.x - Plan.Grasp.x, Point.y - Plan.Grasp.y, Point.z - Plan.Grasp.z) <= ClosedAtCm || OnPushInLine(Plan, Point));
   return !!Plan && Grasp.Closed && Grasp.GripperFraction < HeldFraction && Plan.WidthAcrossCm >= NarrowCm
     && (AtGrasp(Tip) || (!!Close && Close.Plan === Plan && AtGrasp(Close.Tip)));
+}
+
+/**
+ * The next step of a push-in plan (GraspPlan.ts GraspRules.PushIn) whose jaws are not closed, from where the tip and the
+ * gripper are now: set the jaws and go above the APPROACH POINT (one chained motion), descend straight down to it (its
+ * own motion), push in until contact (the bridge's contact advance, its own motion), close and lift (one chained motion).
+ * Where the tip stands is read against the push-in line (PushInAt): over the approach point (above the line, within
+ * PushInLineCm across it and from AlignAwayCm short of the approach point to PushInArrivedCm past it), at it (on the
+ * line, not yet PushInEnteredCm past it), or entered. Entered, or wherever on the line the bridge's contact advance to
+ * this plan's PUSH STOP ended (Grasp.Advance), the close is offered once the advance ended: it stopped on contact, or
+ * the tip arrived at the stop (within PushInArrivedCm, or the arm holds it); else the advance is offered again. The
+ * jaws are opened or narrowed only above the object: low beside it the tip rises to the hover height first, as on any
+ * plan. LowBeside: the tip is below the object's top within NearCm of it.
+ */
+function PushInStep(Plan: GraspPlan, Tip: Point3, Grasp: GraspState, Label: string, Head: string, ToHover: string, RiseToHover: string, LowBeside: boolean): string {
+  const Push = Plan.PushIn!, At = PushInAt(Plan, Tip)!;
+  const Open = Plan.OpenFraction, Tolerance = GraspRules.OpenToleranceFraction, Percent = `${Math.round(Open * 100)}%`;
+  const Ran = Grasp.Advance ?? null;
+  const Advanced = !!Ran && Math.hypot(Ran.Target.x - Push.Stop.x, Ran.Target.y - Push.Stop.y, Ran.Target.z - Push.Stop.z) <= HeldCm && OnPushInLine(Plan, Tip);
+  const Entered = PushInEntered(Plan, Tip) || Advanced, AtStart = OnPushInLine(Plan, Tip) && !Entered;
+  // Over the approach point: where the straight descent to it starts.
+  const Over = At.Up > GraspRules.PushInLineZCm && Math.abs(At.Across) <= GraspRules.PushInLineCm
+    && At.Along >= -Push.ShortCm - GraspRules.AlignAwayCm && At.Along <= -Push.ShortCm + GraspRules.PushInArrivedCm;
+  const Where = `the point above the APPROACH POINT (${Push.ShortCm.toFixed(1)} cm short of the GRASP POINT toward the arm, not above the ${Label}'s centre)`;
+  const Less = Grasp.GripperFraction < Open - Tolerance;
+  const Wider = (Plan.Closing.Mode === "sweep" || Open < GripperOpenFraction - Tolerance) && Grasp.GripperFraction > Open + Tolerance;
+  if (Less || Wider) {
+    const Set = Less ? `open the gripper to ${Percent}` : `set the gripper to the ${Percent} open the GRASP PLAN was checked at (wider, the open jaw swings farther out; this is not the close)`;
+    // Low beside it (at the approach point, entered, or anywhere under its top near it) the jaws would swing into it.
+    if (AtStart || Entered || LowBeside) {
+      return `${Head}the gripper is ${Less ? "less open" : "wider open"} than the GRASP PLAN's ${Percent} with the tip low beside the ${Label}: rise straight up to ${ToHover} before setting it: ${RiseToHover}.${StepCopy}`;
+    }
+    if (Over) return `${Head}${Set} before descending: "motion_proposal":${GripperJson(Open)}.${StepCopy}`;
+    // (A full open, wider than a chained open may go, lib/AiChain.ts ChainedFraction: its own step, then the move.)
+    if (Open <= GripperOpenFraction + 0.005) {
+      return `${Head}${Set} and go to ${Where}, as ONE chained motion (${Less ? "the gripper opens while the tip moves" : "the gripper first, then the tip"}):`
+        + ` "motion_proposal":${ChainedJson(PushInAboveJson(Plan), Open)}.${Less ? OpenChainCopy : ChainCopy}`;
+    }
+    return `${Head}${Set} before approaching it: "motion_proposal":${GripperJson(Open)}.${StepCopy}`;
+  }
+  const Advance = `"motion_proposal":${PushInAdvanceJson(Plan)}`;
+  if (Entered) {
+    const Arrived = At.Along >= Push.PushCm - GraspRules.PushInArrivedCm || Holds(Grasp, Tip, Push.Stop, Plan.Pitch);
+    const Close = `${CloseAndLiftStepOf(LiftNumber(PlanLiftStepCm(Plan)))}${ChainCopy}`;
+    if (Advanced && Ran!.Contact) {
+      return `${Head}the push-in stopped on contact ${Math.abs(At.Along).toFixed(1)} cm ${At.Along < 0 ? "before" : "past"} the GRASP POINT, so the ${Label} rests against the gripper between the open jaws: ${Close}`;
+    }
+    if (Arrived) return `${Head}the push-in reached the PUSH STOP with the open jaws either side of the ${Label}: ${Close}`;
+    return `${Head}the tip is on the push-in line ${(Push.PushCm - At.Along).toFixed(1)} cm short of the PUSH STOP and the bridge reported no contact: push in the rest of the way: ${Advance}.${StepCopy}`;
+  }
+  if (AtStart) {
+    return `${Head}the open jaws are at the APPROACH POINT: push in level along the fingers until the gripper meets the ${Label} (the bridge moves slowly and stops on contact, at the latest at the PUSH STOP,`
+      + ` ${Push.PushCm.toFixed(1)} cm past the GRASP POINT): ${Advance}.${StepCopy}`;
+  }
+  if (Over) {
+    return `${Head}the tip is above the APPROACH POINT: descend straight down to it, Z ${Push.Start.z.toFixed(1)} (short of the ${Label}, the open jaws either side of where it stands):`
+      + ` "motion_proposal":{"move_delta_cm":{"left":${PlanCm(Push.Start.x - Tip.x)},"farther":${PlanCm(Push.Start.y - Tip.y)},"up":${PlanCm(Push.Start.z - Tip.z)}},"wrist_pitch_degrees":${Deg(Plan.Pitch)}}.${StepCopy}`;
+  }
+  // The arm holds the point above the approach point and stopped off it: the same point again would not move it.
+  if (Holds(Grasp, Tip, Push.Above, Plan.Pitch)) {
+    return `${Head}reply ask: the arm holds the point above the APPROACH POINT but its tip stopped ${Math.abs(At.Across).toFixed(1)} cm across the push-in line and ${Math.abs(At.Along + Push.ShortCm).toFixed(1)} cm along it from that point,`
+      + ` where the jaws may not come down either side of the ${Label}, and the same move again would not move the arm.`;
+  }
+  if (LowBeside) return `${Head}the tip is below the ${Label}'s top but not on the push-in line: rise straight up first: ${RiseToHover}.${StepCopy}`;
+  return `${Head}go to ${Where}: "motion_proposal":${PushInAboveJson(Plan)}.${StepCopy}`;
 }
 
 /**
@@ -959,7 +1106,8 @@ export function ClosedOnNothing(Grasp: GraspState, Plan: GraspPlan | null, Tip: 
  * are now: open, the hover point, the descent to the grasp point, close, lift.
  * The tip counts as above the grasp point only within the asymmetric
  * alignment (never more than 0.3 cm toward the object), and below the
- * object's top a misaligned tip rises straight up before anything else.
+ * object's top a misaligned tip within GraspRules.NearCm of it rises straight
+ * up before anything else (farther off, it is not beside it: no rise).
  * Confirmed: a second measurement agreed with the plan's. Missed: the jaws
  * closed on nothing with this plan and the object was not measured cleanly
  * since (GraspPlanState.Missed): no step descends with it. After a miss with
@@ -976,17 +1124,27 @@ export function NextPlannedGraspStep(Plan: GraspPlan, Tip: Point3, Grasp: GraspS
     const At = (Point: Point3) => Grasp.Held ? Holds(Grasp, Tip, Point, Side.Pitch)
       : Math.hypot(Tip.x - Point.x, Tip.y - Point.y, Tip.z - Point.z) <= 0.35;
     const Move = (Point: Point3) => `"motion_proposal":{"target_cm":{"x":${Point.x.toFixed(1)},"y":${Point.y.toFixed(1)},"z":${Point.z.toFixed(1)}},"wrist_pitch_degrees":${Deg(Side.Pitch)}}`;
-    if (Missed || (Grasp.Closed && Grasp.GripperFraction < HeldFraction))
-      return `${Head}reply ask: the grasp is not confirmed. Keep the jaws and arm still; the space around the shelf does not permit an unplanned lift or opening.`;
+    // Commanded past 80% the jaw stops short and the arm reads as still moving (GraspRules.FullOpen): a full-open plan runs at 80%, which it was checked at too.
+    const Opening = Math.min(Plan.OpenFraction, GripperOpenFraction);
+    // Closed on nothing: back out along the way in, where the camera sees it clear of the gripper and the app plans again.
+    if (Missed || (Grasp.Closed && Grasp.GripperFraction < HeldFraction)) {
+      if (!At(Side.Pregrasp)) return `${Head}the jaws closed on nothing, so the ${Label} is not where the GRASP PLAN put it. Say what the image shows and why it missed. Unless the image shows a better move, draw straight back to the PREGRASP POINT: ${Move(Side.Pregrasp)}. Do not ask the user to move it: the next check-in measures it again.`;
+      return `${Head}the jaws missed the ${Label} and the tip is back at the PREGRASP POINT. Open them and go again, or nudge by what the image shows: "motion_proposal":${GripperJson(Opening)}.`;
+    }
     if (Grasp.Closed) {
       if (At(Side.Retreat)) return `${Head}the object has cleared the support. Reply task_status "done" only if the image shows it held in the jaws; otherwise reply ask. Do not open it here.`;
       if (At(Side.Release)) return `${Head}withdraw along the checked path with the wrist held at ${Deg(Side.Pitch)} deg: ${Move(Side.Retreat)}.${StepCopy}`;
-      if (At(Plan.Grasp)) return `${Head}if the image shows it held in the jaws, move only to the checked release clearance: ${Move(Side.Release)}. Otherwise reply ask.${StepCopy}`;
+      // The jaws stopped on it (above: not closed all the way) says it is in them; the gripper hides it from the camera here.
+      if (At(Plan.Grasp)) return `${Head}the jaws stopped on it: move only to the checked release clearance: ${Move(Side.Release)}.${StepCopy}`;
       return `${Head}reply ask: the held object is outside the checked pickup path. Do not invent a lift or retreat.`;
     }
-    if (Math.abs(Grasp.GripperFraction - Plan.OpenFraction) > GraspRules.OpenToleranceFraction) {
+    if (Grasp.GripperFraction < Opening - GraspRules.OpenToleranceFraction || Grasp.GripperFraction > Plan.OpenFraction + GraspRules.OpenToleranceFraction) {
       if (At(Plan.Grasp)) return `${Head}reply ask: the jaws are not at the checked opening beside the object. Keep still and plan again.`;
-      return `${Head}set the gripper to the checked ${Math.round(Plan.OpenFraction * 100)}% opening before entering: "motion_proposal":${GripperJson(Plan.OpenFraction)}.${StepCopy}`;
+      // Still on the way to the pregrasp, an opening runs while the tip moves, as ONE motion (AiChain.ts TOGETHER).
+      if (Grasp.GripperFraction < Opening && !At(Side.Pregrasp)) {
+        return `${Head}open the gripper to ${Math.round(Opening * 100)}% and go to the PREGRASP POINT on the open side of the ${Label}, as ONE chained motion (the gripper opens while the tip moves): "motion_proposal":${ChainedJson(HoverJson(Plan), Opening)}.${OpenChainCopy}`;
+      }
+      return `${Head}set the gripper to the checked ${Math.round(Opening * 100)}% opening before entering: "motion_proposal":${GripperJson(Opening)}.${StepCopy}`;
     }
     if (At(Plan.Grasp)) return `${Head}close the gripper only, then inspect the grasp: "motion_proposal":${GripperJson(0)}.${StepCopy}`;
     if (At(Side.Pregrasp)) return `${Head}enter from the open side at the checked wrist pitch: ${Move(Plan.Grasp)}.${StepCopy}`;
@@ -1034,17 +1192,24 @@ export function NextPlannedGraspStep(Plan: GraspPlan, Tip: Point3, Grasp: GraspS
   // descent needs the gripper within the steps' tolerance of it (the plan checked that band); an
   // M1 plan may stand wider (the guard checks the jaw where it is).
   const Open = Plan.OpenFraction, Tolerance = GraspRules.OpenToleranceFraction;
-  const Beside = Tip.z < Hover.z - 1 && FootprintDistance(Plan.Prism.Footprint, Tip) <= GraspRules.NearCm;
+  // Far: more than NearCm from it across the desk, where the tip below its top is not low BESIDE it (Home's tip
+  // is at Z 7, under a can's top Z 8.2, 15-30 cm from it): no rise first, and the open is chained with the hover.
+  // 2026-11-10: every grasp from Home opened alone, then rose 4 cm, then went over (0/4 chained; 4/4 on 11-08 from Z 10).
+  const Far = FootprintDistance(Plan.Prism.Footprint, Tip) > GraspRules.NearCm;
+  const Beside = Tip.z < Hover.z - 1 && !Far;
+  const LowBeside = Tip.z < Top - 0.3 && !Far;
   // FREE WRIST ROLL (GraspPlan RollRaw): a plan made at another wrist roll turns it there before anything else, clear of
   // the object (low beside it, the tip rises first); the guard checks the turn (GraspPlan WristRollTurnReason).
   if (Plan.RollRaw != null && Grasp.RollRaw != null && Math.abs(RawTurn(Grasp.RollRaw, Plan.RollRaw)) > GraspRules.RollToleranceRaw) {
-    if (Beside || Tip.z < Top - 0.3) {
+    if (Beside || LowBeside) {
       return `${Head}the wrist roll is not yet where the GRASP PLAN was checked, and the tip is low beside the ${Label}: rise straight up to ${ToHover} before turning it: ${RiseToHover}.${StepCopy}`;
     }
     const Turn = RawTurn(Grasp.RollRaw, Plan.RollRaw) * 360 / 4096;
     return `${Head}turn the wrist roll ${Math.abs(Turn).toFixed(0)} deg (raw ${Grasp.RollRaw} to ${Plan.RollRaw}) before approaching it: the GRASP PLAN was checked with the jaws turned so they close across the ${Label} that way.`
       + ` This is the only wrist_roll change the app accepts in this task: "motion_proposal":${RollJson(Plan.RollRaw)}.${StepCopy}`;
   }
+  // THE PUSH-IN APPROACH (GraspPlan.ts GraspRules.PushIn): the approach point, the contact advance, then the close.
+  if (Plan.PushIn) return PushInStep(Plan, Tip, Grasp, Label, Head, ToHover, RiseToHover, LowBeside);
   // d = tip - grasp point, along u (toward the object) and across it.
   const Dx = Tip.x - Point.x, Dy = Tip.y - Point.y;
   const Along = Dx * Plan.JawAxis.x + Dy * Plan.JawAxis.y, Across = -Dx * Plan.JawAxis.y + Dy * Plan.JawAxis.x;
@@ -1060,7 +1225,7 @@ export function NextPlannedGraspStep(Plan: GraspPlan, Tip: Point3, Grasp: GraspS
   const AtHover = Holds(Grasp, Tip, Hover, Plan.HoverPitch) || AtAim;
   // With the gripper set, the step after it is the plain move to the HOVER POINT:
   // the gripper and that move are then offered as ONE chained motion (lib/AiChain.ts).
-  const HoverNext = !Aligned && Tip.z >= Top - 0.3 && !AtHover;
+  const HoverNext = !Aligned && !LowBeside && !AtHover;
   const Once = Confirmed ? "" : ` The ${Label} was ${OnceText(Plan, Hidden)}`;
   if (Grasp.GripperFraction < Open - Tolerance) {
     // Opening beside the object would swing the moving jaw into it: rise first.
@@ -1074,7 +1239,9 @@ export function NextPlannedGraspStep(Plan: GraspPlan, Tip: Point3, Grasp: GraspS
   }
   // Wider open than an M3 plan checked (it opens less, so the jaw stays clear of what is beside it):
   // set it to the plan's above the object's top (narrowing it there is not a close).
-  if (Plan.Closing.Mode === "sweep" && Grasp.GripperFraction > Open + Tolerance) {
+  // (And a best-effort plan whose sweep did not hold, Closing.Mode "table", checked narrower than the steps' usual opening: the
+  // soft gripper's small objects, 2026-11-07, checked 50% open, went down 80% open, the open jaw nearer what is beside them.)
+  if ((Plan.Closing.Mode === "sweep" || Open < GripperOpenFraction - Tolerance) && Grasp.GripperFraction > Open + Tolerance) {
     if (Tip.z > Top + 1 || !Beside) {
       const Set = `set the gripper to the ${Math.round(Open * 100)}% open the GRASP PLAN was checked at (wider, the open jaw swings farther out; this is not the close)`;
       if (HoverNext) return `${Head}${SetAndHoverStep(Plan, Label, Set, false)}${Once}${ChainCopy}`;
@@ -1085,7 +1252,7 @@ export function NextPlannedGraspStep(Plan: GraspPlan, Tip: Point3, Grasp: GraspS
   // The close and the straight lift after it, as ONE chained motion (the lift is the step after any close).
   const Close = `${CloseAndLiftStepOf(LiftNumber(PlanLiftStepCm(Plan)))}${ChainCopy}`;
   if (!Aligned) {
-    if (Tip.z < Top - 0.3) {
+    if (LowBeside) {
       return `${Head}the tip is below the ${Label}'s top but not at the grasp point: rise straight up first: ${RiseToHover}.${StepCopy}`;
     }
     if (AtHover) {
@@ -1117,12 +1284,10 @@ export function NextPlannedGraspStep(Plan: GraspPlan, Tip: Point3, Grasp: GraspS
   if (Tip.z >= CloseZ - GraspRules.CloseBelowCm) {
     return `${Head}the open jaws are beside it at the grasp point: ${Close}`;
   }
-  if (AtGrasp) {
-    // Lower than planned: only where the desk did not set the grasp height (closing, the jaws reach about 1 cm below it).
-    return Plan.HeightBy !== "floor"
-      ? `${Head}the arm holds the GRASP POINT and its tip stopped ${(Point.z - Tip.z).toFixed(1)} cm below it (the arm stops each joint within about 1 deg of its target), with the open jaws beside it: ${Close}`
-      : `${Head}reply ask: the arm holds the GRASP POINT but its tip stopped ${(Point.z - Tip.z).toFixed(1)} cm below it, too near the desk to close, and the same move again would not move the arm.`;
-  }
+  // DEMO BAND-AID (Aaran 2026-11-20 "it could have grasped it any of the times"): below the grasp point is closed on, not
+  // risen from: 05:11-05:12 the tip pressed 1 cm below a wrapper's grasp point on the table, was told to rise each time,
+  // and looped until the grasp counted as failed.
+  if (AtGrasp || Point.z - Tip.z <= 2.5) return `${Head}the open jaws are at the grasp point, the tip ${(Point.z - Tip.z).toFixed(1)} cm below it on the table: ${Close}`;
   return `${Head}the tip is below the grasp point: rise straight up to the GRASP POINT Z ${Point.z.toFixed(1)}: ${Rise(Point.z)}.${StepCopy}`;
 }
 
@@ -1164,7 +1329,7 @@ export function BuildGraspGuard(Measured: LocatedObject[] | null, State: TaskObj
   // Its floor goes with it where it holds a surface or solids: the held object's box is checked against those (GraspGuardReason).
   // (And the part of a solid against it its measurement took in, beside the prism it is held as: TaskContactPrisms.)
   return { Prisms: [...Prisms, ...(Corridor ? [Corridor] : []), ...(Surface ? [Surface] : []), ...ScenePrisms(Floor), ...TaskContactPrisms(Floor, Plan?.Prism ?? TaskPrism)],
-    TaskPrism, Plan, Refusal: Verdict?.Refusal ?? null, Held,
+    TaskPrism, Plan, Refusal: Verdict?.Try ? null : Verdict?.Refusal ?? null, Held, ...(Verdict?.Try ? { Free: true } : {}),
     Intent, TaskLabel: State.Label, Step: Holds ? Step : null, ...(Floor.Surface || Floor.Solids?.length ? { Floor } : {}) };
 }
 /**
@@ -1203,6 +1368,30 @@ function WithPlanSolids(Floor: AiFloor, Source: LocatedObject | null): AiFloor {
 // judged possible (or no verdict at all): BLOCKED and OUT OF REACH mean reply
 // ask, and a hover hint there made the model move anyway.
 const Approachable = (Reach: TaskReachability | null) => !Reach || (Reach.Kind === "graspable" && Reach.HoverPitch !== null);
+
+/** The one next step of a grasp the task tries with no checked plan (TaskReachability.Try), from where the tip and the gripper are now. */
+function TryAnywayStep(Try: TryPose, Tip: Point3, Grasp: GraspState, Label: string) {
+  const Head = StepHead(Tip, Grasp);
+  const Near = (Point: Point3) => Math.hypot(Tip.x - Point.x, Tip.y - Point.y, Tip.z - Point.z) <= 1.2;
+  const Move = (Point: Point3) => `{"target_cm":{"x":${Point.x.toFixed(1)},"y":${Point.y.toFixed(1)},"z":${Point.z.toFixed(1)}},"wrist_pitch_degrees":${Deg(Try.Pitch)}}`;
+  const Open = GripperOpenFraction;
+  if (Grasp.Closed) {
+    if (Grasp.GripperFraction < HeldFraction) {
+      return Near(Try.Hover) ? `${Head}the jaws missed the ${Label}. Open them and go again, or nudge by what you see: "motion_proposal":${GripperJson(Open)}.`
+        : `${Head}the jaws closed on nothing. Say what you see and why it missed; unless you see a better move, rise back to the hover point: "motion_proposal":${Move(Try.Hover)}.`;
+    }
+    if (Tip.z < Try.Hover.z - 1.2) return `${Head}the jaws stopped on it: lift it straight up: "motion_proposal":${Move(Try.Hover)}.`;
+    return `${Head}it is lifted. Reply task_status "done" if you see it held in the jaws; otherwise say what you see and try again.`;
+  }
+  if (Near(Try.Grasp) && Math.hypot(Tip.x - Try.Grasp.x, Tip.y - Try.Grasp.y) < Math.hypot(Tip.x - Try.Hover.x, Tip.y - Try.Hover.y) + 1 && Tip.z < Try.Hover.z - 1.2) {
+    return `${Head}at the grasp point: if you see the ${Label} between the jaws, close them; if not, nudge by what you see first: "motion_proposal":${GripperJson(0)}.`;
+  }
+  if (Grasp.GripperFraction < Open - GraspRules.OpenToleranceFraction) {
+    return `${Head}open the gripper to ${Math.round(Open * 100)}% and go to the hover point above the grasp point, as ONE chained motion (the gripper opens while the tip moves): "motion_proposal":${ChainedJson(Move(Try.Hover), Open)}.`;
+  }
+  if (Near(Try.Hover)) return `${Head}go down to the grasp point, with the ${Label} between the jaws; nudge it by what you see if it is off: "motion_proposal":${Move(Try.Grasp)}.`;
+  return `${Head}go to the hover point above the grasp point: "motion_proposal":${Move(Try.Hover)}.`;
+}
 
 // How the measurement was picked, when its label is not simply the task's word.
 const PickedBy: Record<TaskObjectBinding["Source"], string> = { query: "picked by the task query", name: "",
@@ -1285,7 +1474,7 @@ export function PlannedStepOf(Line: string | null, Anchor: Point3, AnchorPitch: 
  */
 export function NextStepReminder(Step: PlannedStep | null, Label: string): string | null {
   if (!Step?.Json) return null;
-  return `NEXT STEP TO COPY (from the TASK OBJECT line; the app refuses any other move near the ${Label}): "motion_proposal":${Step.Json}.`
+  return `NEXT STEP TO COPY (from the TASK OBJECT line; the app warns the human about any other move near the ${Label}): "motion_proposal":${Step.Json}.`
     + " Copy it exactly as your motion_proposal, or reply task_status \"ask\" with motion_proposal null if you think it is wrong.";
 }
 
@@ -1313,7 +1502,8 @@ export function TaskObjectLine(State: TaskObjectState, Tip?: Point3, Grasp?: Gra
   // stand, and the steps go on from them; measured only partly, the plan lock's note says why it kept the plan.
   if (State.Occluded && Seen && State.LastSeen) {
     const Reach = State.LastSeen.Reachability, Plan = Reach?.Plan ?? null;
-    const Moves = !Tip || !Grasp || Approach || !Approachable(Reach) ? "" : Plan ? Planned(Plan) : NextGraspStep(Seen, Tip, Reach, Grasp, Contact);
+    const Moves = Reach?.Try && Tip && Grasp ? TryAnywayStep(Reach.Try, Tip, Grasp, State.Label)
+      : !Tip || !Grasp || Approach || !Approachable(Reach) ? "" : Plan ? Planned(Plan) : NextGraspStep(Seen, Tip, Reach, Grasp, Contact);
     return `TASK OBJECT "${State.Label}": ${HiddenText(State.Label, Seen, State.LastSeen.At, State.Occluded, !!Plan, Moves.includes("NEXT STEP"), Tag)}`
       + (State.Occluded.Partial && State.Plan?.Note ? ` The GRASP PLAN: ${State.Plan.Note}.` : "")
       + (Reach ? ` RIGHT ARM (from that measurement): ${ReachText(Reach)}.` : "") + (Tag && Approachable(Reach) ? UnreliableAdvice : "") + Moves
@@ -1326,7 +1516,8 @@ export function TaskObjectLine(State: TaskObjectState, Tip?: Point3, Grasp?: Gra
       + (OnSurface?.Surface ? `, standing on ${SurfaceText(OnSurface.Surface)}: the tip and the gripper stay above ${FloorText(OnSurface)}` : "");
     const Advice = Tag && Approachable(State.Reachability) ? UnreliableAdvice : "";
     const Plan = State.Reachability?.Plan ?? null;
-    const Moves = !Approachable(State.Reachability) ? "" : Plan ? Planned(Plan) : !Tip ? ""
+    const Moves = State.Reachability?.Try && Tip && Grasp ? TryAnywayStep(State.Reachability.Try, Tip, Grasp, State.Label)
+      : !Approachable(State.Reachability) ? "" : Plan ? Planned(Plan) : !Tip ? ""
       : Approach ? HoverMoveFromTip(Seen, Tip, State.Reachability)
         : Grasp ? NextGraspStep(Seen, Tip, State.Reachability, Grasp, Contact) : MovesFromTip(Seen, Tip, State.Reachability);
     return `TASK OBJECT "${State.Label}": detected this check-in${MeasuredAs(State)} at X ${Seen.x.toFixed(1)}, Y ${Seen.y.toFixed(1)}, base Z ${Seen.z.toFixed(1)}${Top}${Tag}${Note}.`
@@ -1342,7 +1533,9 @@ export function TaskObjectLine(State: TaskObjectState, Tip?: Point3, Grasp?: Gra
     const Plan = State.LastSeen.Reachability?.Plan ?? null;
     const Hidden = Tip && Grasp && !Approach && Approachable(State.LastSeen.Reachability)
       && (Grasp.Closed || FromFootprint(Seen, Tip, Plan?.Prism ?? null) <= 3 || (!!Plan && Math.hypot(Tip.x - Plan.Grasp.x, Tip.y - Plan.Grasp.y) <= 3));
-    const Moves = !Hidden ? "" : Plan ? Planned(Plan) : NextGraspStep(Seen, Tip!, State.LastSeen.Reachability, Grasp!, Contact);
+    const Kept = State.LastSeen.Reachability?.Try;
+    const Moves = Kept && Tip && Grasp ? TryAnywayStep(Kept, Tip, Grasp, State.Label)
+      : !Hidden ? "" : Plan ? Planned(Plan) : NextGraspStep(Seen, Tip!, State.LastSeen.Reachability, Grasp!, Contact);
     return `TASK OBJECT "${State.Label}": NOT detected this check-in (possibly under the gripper or out of view); last measured at ${Clock(State.LastSeen.At)} at X ${Seen.x.toFixed(1)}, Y ${Seen.y.toFixed(1)}${Tag}.${Reach}${Advice}${Moves} Coordinates in earlier replies are stale: do not reuse them.`;
   }
   // "the black thing" (16:02 was told only 'the task object "thing" is not
@@ -1353,7 +1546,7 @@ export function TaskObjectLine(State: TaskObjectState, Tip?: Point3, Grasp?: Gra
       + ` Candidates measured this check-in: ${CandidateList(State.Candidates)}.`
       + " If one of them is it, set target_estimate_cm to its measured centre and the app will track it and check its reach; otherwise reply ask.";
   }
-  return `TASK OBJECT "${State.Label}": NOT detected in any check-in of this task. Do not guess its coordinates: if you cannot see it in the image, reply ask.`;
+  return `TASK OBJECT "${State.Label}": not measured in any check-in of this task. If you can see it in the image, judge where it is from the tip tape and move by what you see (JUDGEMENT RULE); if you cannot see it, reply ask.`;
 }
 
 // Wrist pitches the feedback hints try (AiTaskLoop.ts): they run for every
@@ -1363,7 +1556,12 @@ export const ReachPitches = [-90, -75, -60, -45, -30, -15, 0];
 // ClearanceCm: the user's grasp gap (GraspGap.ts), which a grasp's GRASP PLAN puts the fixed pad at (GraspContext).
 // Floor: the task's (TaskSupport); TaskObjectReachability finds it from the object itself.
 export type ReachContext = { Servos: Record<ServoName, ServoState>; ElbowMode: "up" | "down"; Limits?: IkAngleLimits | null; ClearanceCm?: number | null;
-  Floor?: AiFloor | null };
+  Floor?: AiFloor | null;
+  // The task's wrist preset (WristPreset.ts: its words, else the setting, else the AI's for the object): GraspPlan.ts
+  // GraspContext.WristPreset. Absent: GraspRules.WristPreset. WristPresetBy: who chose it.
+  WristPreset?: WristPresetSetting | null; WristPresetBy?: WristPresetBy | null;
+  // Plan the push-in approach where it checks clear (GraspPlan.ts GraspContext.PushIn): the bridge runs the contact advance.
+  PushIn?: boolean };
 
 /** The first wrist pitch that reaches a model-frame point clear of the basket, with the ways the others failed. */
 export function ReachAt(Point: Point3, Context: ReachContext, Pitches = ReachPitches) {
@@ -1504,7 +1702,49 @@ function NearestPitch(Object_: LocatedObject, Context: ReachContext): number | n
 }
 // What a grasp's verdict is planned with besides the object (TaskObjectReachability): its neighbours, the task's word for it.
 export type ReachPlanned = { Others: LocatedObject[]; Advise?: boolean; Kind?: string | null; Label?: string | null };
+// The last attempt's pose, kept while the object reads within this of where it was: a re-measure must not move the steps under it.
+const TryKeepCm = 2;
+let LastTry: { X: number; Y: number; Try: TryPose } | null = null;
+
+/**
+ * The verdict on the task object (PlannedReachability). A grasp the planner refuses is still tried wherever the arm reaches
+ * beside the object (TryAnywayPose): the task stops only where no pose reaches it.
+ */
+// DEMO BAND-AID (Aaran 2026-11-20 "it should just put the tip on the table"): a flat thing's grasp point goes down to the
+// table, the jaws' tips (about 1 cm below the grasp point) touching it; 05:02 the planner closed them 4.5 cm up ("clear").
+const FlatGraspAboveSupportCm = 1.0;
 export function TaskObjectReachability(Object_: LocatedObject, Context: ReachContext, Planned?: ReachPlanned): TaskReachability {
+  const Reach = FlatAwareReachability(Object_, Context, Planned);
+  const Flat = Planned && Object_.heightCm != null && Object_.heightCm <= FlatPinchMaxCm;
+  if (!Flat) return Reach;
+  const Support = Object_.supportZMeasured ?? (Object_.topZ != null ? Object_.topZ - Object_.heightCm! : Object_.z);
+  const DeskZ = Support + FlatGraspAboveSupportCm;
+  if (Reach.Plan && Reach.Plan.Grasp.z > DeskZ) return { ...Reach, Plan: { ...Reach.Plan, Grasp: { ...Reach.Plan.Grasp, z: Tenth(DeskZ) } } };
+  if (Reach.Try && Reach.Try.Grasp.z > DeskZ) return { ...Reach, Try: { ...Reach.Try, Grasp: { ...Reach.Try.Grasp, z: Tenth(DeskZ) } } };
+  return Reach;
+}
+function FlatAwareReachability(Object_: LocatedObject, Context: ReachContext, Planned?: ReachPlanned): TaskReachability {
+  // DEMO BAND-AID (Aaran 2026-11-20): a flat thing (FlatPinchMaxCm) is pinched as a FlatPinchCm square (PlanGrasp's Box);
+  // that square goes at its edge nearest the arm's pan axis, not its middle, so a wrapper lying just past the arm's reach
+  // (04:5x: 46.7 cm, out of reach at its centre) is taken by its near edge.
+  if (Planned && Object_.heightCm != null && Object_.heightCm <= FlatPinchMaxCm && Object_.sizeCm && Math.max(...Object_.sizeCm) > FlatPinchCm) {
+    const Model_ = modelPointFromDisplayPoint({ x: Object_.x, y: Object_.y, z: Object_.z });
+    const Length = Math.hypot(Model_.x, Model_.y) || 1, Shift = Math.max(...Object_.sizeCm) / 2 - FlatPinchCm / 2;
+    // The display frame's offset from the pan axis is (-model x, model y) (robotModel mirrorXPoint).
+    Object_ = { ...Object_, x: Object_.x + Shift * Model_.x / Length, y: Object_.y - Shift * Model_.y / Length };
+  }
+  const Reach = PlannedReachability(Object_, Context, Planned);
+  if (Reach.Plan || Reach.Kind === "graspable" || !Planned || TaskIntent(ParseTaskObject(`grab the ${Planned.Label || Object_.label}`)) !== "grasp") return Reach;
+  const Prism = GraspPrism(Object_, Planned.Label || Object_.label);
+  if (!Prism) return Reach;
+  const Kept = LastTry && Math.hypot(LastTry.X - Object_.x, LastTry.Y - Object_.y) <= TryKeepCm ? LastTry.Try : null;
+  const Try = Kept ?? TryAnywayPose(Prism, { Servos: Context.Servos, ElbowMode: Context.ElbowMode, Limits: Context.Limits });
+  if (!Try) return Reach;
+  LastTry = { X: Object_.x, Y: Object_.y, Try };
+  const Why = (Reach.Refusal?.Text ?? Reach.Text).replace(/\. Do not move toward it.*$/, "");
+  return { ...Reach, Try, Text: `NO CHECKED GRASP PLAN (${Why}). TRY ANYWAY, do not reply ask for this: the arm reaches beside it, GRASP POINT X ${Try.Grasp.x.toFixed(1)}, Y ${Try.Grasp.y.toFixed(1)}, Z ${Try.Grasp.z.toFixed(1)} with wrist ${Deg(Try.Pitch)} deg; HOVER POINT X ${Try.Hover.x.toFixed(1)}, Y ${Try.Hover.y.toFixed(1)}, Z ${Try.Hover.z.toFixed(1)} (checked only for reach and the basket${Try.Touches ? "; the open jaws may touch it on the way down" : ""}). Use what you see to correct it` };
+}
+function PlannedReachability(Object_: LocatedObject, Context: ReachContext, Planned?: ReachPlanned): TaskReachability {
   const Label = Planned?.Label || Object_.label;
   const { GraspZ, HoverZ } = PrintedHeights(Object_);
   const Model = (Z: number) => modelPointFromDisplayPoint({ x: Tenth(Object_.x), y: Tenth(Object_.y), z: Z });
@@ -1568,7 +1808,15 @@ export function TaskObjectReachability(Object_: LocatedObject, Context: ReachCon
     // Kind: the task's word for it ("can"): a can is planned as one whatever the detector called it.
     const Measured = GraspPrism(Object_, Planned.Kind ?? null);
     if (!Measured) return Refused(UnmeasuredRefusal(Label));
-    const Box = { ...Measured, Label };
+    // DEMO BAND-AID (Aaran 2026-11-20, the trash-sort demo): a flat thing (a candy wrapper, a packet: at most FlatPinchMaxCm
+    // tall) wider than the jaws is planned as a FlatPinchCm square at its middle, so the jaws pinch it there instead of
+    // refusing it as too wide to fit between them. Not a real thin-object grasp model.
+    const Flat = Measured.TopZ - Measured.BaseZ <= FlatPinchMaxCm && Math.max(...(Measured.SizeCm ?? [0, 0])) > FlatPinchCm;
+    const Half = FlatPinchCm / 2, C = Measured.Centre;
+    const Box = Flat
+      ? { ...Measured, Label, SizeCm: [FlatPinchCm, FlatPinchCm] as [number, number], Oriented: null, Round: null,
+          Footprint: [{ x: C.x - Half, y: C.y - Half }, { x: C.x + Half, y: C.y - Half }, { x: C.x + Half, y: C.y + Half }, { x: C.x - Half, y: C.y + Half }] }
+      : { ...Measured, Label };
     // Neighbours as the guard holds them: a round one at its widest; a raised surface it stands on too (FloorPrism).
     const Others = [...Planned.Others.map(Other => GraspPrism(Other)), ...ScenePrisms(Context.Floor), ...(Context.Floor?.Scene ? [] : [FloorPrism(Context.Floor)])].filter((Other): Other is Prism => Other !== null);
     const Result = PlanGrasp(Box, Grasp.Pitch ?? SearchPitch ?? 0, { ...Context, Others, Scan: Point => ReachScan(Point, Context).Pitch }, Planned.Advise !== false);
@@ -1613,7 +1861,9 @@ export function TaskObjectReachability(Object_: LocatedObject, Context: ReachCon
 
 // The reach verdict of a GRASP PLAN, as the model reads it.
 const GraspableText = (Plan: GraspPlan, BaseDistanceCm: number) => `graspable${Plan.Warnings?.length ? " (best effort: the app is not sure it holds)" : ""}${Plan.Caveats?.length ? ` (${Plan.Caveats.join("; ")})` : ""}: GRASP POINT ${PlanPoint(Plan.Grasp)} with wrist ${Deg(Plan.Pitch)} deg; `
-  + `HOVER POINT ${PlanPoint(Plan.Hover)} with wrist ${Deg(Plan.HoverPitch)} deg (${BaseDistanceCm.toFixed(1)} cm from the right arm's pan axis)`;
+  + `HOVER POINT ${PlanPoint(Plan.Hover)} with wrist ${Deg(Plan.HoverPitch)} deg (${BaseDistanceCm.toFixed(1)} cm from the right arm's pan axis)`
+  // A push-in plan (GraspPlan.ts GraspRules.PushIn): where its steps go instead.
+  + (Plan.PushIn ? `; PUSH-IN: APPROACH POINT ${PlanPoint(Plan.PushIn.Start)}, then level to the PUSH STOP ${PlanPoint(Plan.PushIn.Stop)} until contact, wrist ${Deg(Plan.Pitch)} deg throughout` : "");
 
 /**
  * The closed-loop fixed-finger correction at the hover check-in (GraspPlan.ts
@@ -1701,8 +1951,10 @@ function CloserAdvice(Object_: LocatedObject, Spot: CloserSpot, Label = Object_.
 // the CAD arm with the slider limits, rounded down (TestAiTaskSafety checks
 // them). The prompt used to give the arm's 48.7 cm length, which suggested a
 // reach the arm has nowhere near the desk.
-export const DeskReachCm: [number, number][] = [[-90, 27], [-75, 31.5], [-60, 35.5], [-45, 39], [-30, 41.5]];
-export const DeskReachMaxCm = 42.5;
+// (GripperProfile: the soft gripper's, 2026-11-07, its tool point 2.5 cm farther out; the stock jaws' -90 27, -75 31.5, -60 35.5,
+// -45 39, -30 41.5 and 42.5 at most.)
+export const DeskReachCm: [number, number][] = Gripper.DeskReachCm;
+export const DeskReachMaxCm = Gripper.DeskReachMaxCm;
 
 /** Where the right arm can reach, in the AI's frame. Floor: the task's; above or below the desk, the reach at its height (SurfaceReachText). */
 export function ReachFactsText(Floor: AiFloor = DeskFloor) {

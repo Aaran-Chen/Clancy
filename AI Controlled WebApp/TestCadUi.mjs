@@ -53,7 +53,8 @@ try {
   await Page.locator(".cad-shell").screenshot({ path: Path.join(Output, "XLeRobotDetail.png") });
   const Tools = Page.getByLabel("CAD view controls", { exact: true });
   Assert.deepEqual(await Tools.getByRole("button").evaluateAll(Buttons => Buttons.map(Button => Button.getAttribute("aria-label"))),
-    ["CAD reference alignment", "Fit model in view", "Show axis spacing", "Full screen"]);
+    ["Fit model in view", "Full screen"]);
+  Assert.equal(await Page.locator(".cad-measurements, .cad-reference-card").count(), 0);
   Assert.equal(await Page.getByRole("button", { name: "Show whole robot", exact: true }).count(), 0);
   Assert.equal(await Page.getByRole("button", { name: "Focus on controlled arm", exact: true }).count(), 0);
   Assert.equal(await Page.locator(".view-cube-face").count(), 6);
@@ -67,9 +68,6 @@ try {
   Assert.ok(JSON.parse(await Canvas.getAttribute("data-workspace-origin")).every(Value => Math.abs(Value) < 1e-8));
   Assert.deepEqual(await PositionTiles.allTextContents(), PositionBefore);
   Assert.deepEqual(await ReadTargets(), TargetsBefore);
-  await Page.getByRole("button", { name: "Show axis spacing", exact: true }).click();
-  await Page.getByText("116.00 mm", { exact: false }).waitFor();
-  await Page.getByText("135.00 mm", { exact: false }).waitFor();
   await Page.screenshot({ path: Path.join(Output, "CadGui.png") });
   await Page.locator(".cad-shell").screenshot({ path: Path.join(Output, "CadDetail.png") });
   const Before = await Canvas.screenshot();
@@ -79,13 +77,29 @@ try {
   await Page.getByRole("button", { name: "View front", exact: true }).click();
   Assert.equal(await Canvas.getAttribute("data-view-scope"), "Robot");
   await Page.getByRole("button", { name: "Fit model in view", exact: true }).click();
-  await Page.locator(".cad-alignment").click();
-  await Page.getByText("Match this reference pose", { exact: true }).waitFor();
-  Assert.equal(await Page.getByRole("button", { name: "I've matched this pose, record alignment" }).isDisabled(), true);
-  await Page.locator(".cad-shell").screenshot({ path: Path.join(Output, "CadReference.png") });
-  await Page.getByRole("button", { name: "Return to live pose", exact: true }).click();
+  // CAD reference alignment lives in Settings, Calibration: the 3D view shows the reference pose while it is on.
+  // The floating live view stays above Settings by design: minimized, it is out of the way.
+  await Page.getByRole("button", { name: "Minimize Live Feed", exact: true }).click();
+  await Page.getByRole("button", { name: "Settings", exact: true }).click();
+  const Settings = Page.getByRole("dialog", { name: "Settings" });
+  // Whether an alignment is recorded (this checkout's CAD alignment decides which).
+  Assert.match(await Settings.locator(".settings-calibration-state").textContent(), /^(Recorded|Not recorded)$/);
+  await Page.screenshot({ path: Path.join(Output, "CadReferenceSettings.png") });
+  await Settings.getByRole("button", { name: "CAD reference alignment", exact: true }).click();
+  await Page.locator("canvas[data-view-scope=Reference]").waitFor();
+  await Settings.getByText("Match this reference pose", { exact: true }).waitFor();
+  Assert.equal(await Settings.getByRole("button", { name: "Return to live pose", exact: true }).getAttribute("aria-pressed"), "true");
+  Assert.equal(await Settings.getByRole("button", { name: "I've matched this pose, record alignment" }).isDisabled(), true);
+  await Settings.getByText("Connect the arm and switch to Coast to record.", { exact: true }).waitFor();
+  await Page.screenshot({ path: Path.join(Output, "CadReference.png") });
+  await Settings.getByRole("button", { name: "Return to live pose", exact: true }).click();
   await Page.locator("canvas[data-view-scope=Robot]").waitFor();
-  await Page.getByRole("button", { name: "Show axis spacing", exact: true }).click();
+  Assert.equal(await Settings.getByText("Match this reference pose", { exact: true }).count(), 0);
+  // Closing Settings leaves the reference pose, so the view never stays on it with nothing on screen to leave it by.
+  await Settings.getByRole("button", { name: "CAD reference alignment", exact: true }).click();
+  await Page.locator("canvas[data-view-scope=Reference]").waitFor();
+  await Page.getByRole("button", { name: "Close settings", exact: true }).click();
+  await Page.locator("canvas[data-view-scope=Robot]").waitFor();
   await Page.setViewportSize({ width: 1440, height: 1000 });
   await Page.screenshot({ path: Path.join(Output, "XLeRobotGui1440.png") });
   await Page.getByRole("button", { name: "Full screen", exact: true }).click();
@@ -95,6 +109,6 @@ try {
   await Page.waitForFunction(() => document.fullscreenElement === null);
   Assert.deepEqual(Errors, []);
   Assert.deepEqual(Commands, []);
-  WriteFile(Path.join(Output, "XLeRobotUiVerification.json"), JSON.stringify({ LoadedArmParts: 17, LoadedBodyParts: 32, BrowserErrors: Errors, HardwareCommands: Commands, Views: ["Whole robot", "View cube", "Reference", "Fullscreen"], RemovedToolbarButtons: ["Robot", "Arm", "ISO", "Top", "Front"], Viewports: [1920, 1440] }, null, 2));
-  console.log("XLeRobot UI: redundant toolbar buttons removed; view cube, full model, fullscreen and dimensions work; no motor commands.");
+  WriteFile(Path.join(Output, "XLeRobotUiVerification.json"), JSON.stringify({ LoadedArmParts: 17, LoadedBodyParts: 32, BrowserErrors: Errors, HardwareCommands: Commands, Views: ["Whole robot", "View cube", "Reference", "Fullscreen"], RemovedToolbarButtons: ["Robot", "Arm", "ISO", "Top", "Front", "CAD reference alignment", "Show axis spacing"], Viewports: [1920, 1440] }, null, 2));
+  console.log("XLeRobot UI: redundant toolbar buttons removed; view cube, full model and fullscreen work; CAD reference alignment runs from Settings; no motor commands.");
 } finally { clearInterval(Timer); await Browser.close(); await Server.Close(); }

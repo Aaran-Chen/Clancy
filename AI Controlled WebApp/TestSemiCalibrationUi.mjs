@@ -210,7 +210,9 @@ async function OpenCalibration(Page) {
   // The fake webcam must be streaming before a run can capture.
   await Page.waitForFunction(() => [...document.querySelectorAll("video")].some(Video => Video.dataset.captureReady === "true"), null, { timeout: 30000 });
   await Page.getByRole("button", { name: "Settings", exact: true }).click();
-  await Page.getByRole("button", { name: "Calibrate", exact: true }).click();
+  await Page.getByRole("button", { name: "Calibrate camera", exact: true }).click();
+  // One method at a time in the calibration panel: its Semi-automatic tab.
+  await Page.getByRole("tab", { name: "Semi-automatic", exact: true }).click();
 }
 const Stage = Page => Page.getByRole("dialog", { name: "Semi-automatic calibration" });
 const WaitingAt = async (Page, Ordinal) => Page.locator(".semical-phase.phase-waiting", { hasText: `Pose ${Ordinal} of` }).waitFor({ timeout: 30000 });

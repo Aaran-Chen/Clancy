@@ -1092,47 +1092,33 @@ def TapeCheck(ImageBgr: np.ndarray | None, DepthMm: np.ndarray | None, Intrinsic
 
 
 def CheckCapture(DepthMm, Intrinsics, Model, Seq=None, ImageBgr=None, Arm=None) -> dict[str, Any]:
-    """Desk check, then the tape check; one camera_check result.
+    """One camera_check result, from the robot's own witnesses only (RobotReference.Check: alignment_source
+    "robot", robot_check "verified", "assumed" or "moved"): the gripper tape through every joint and the
+    basket's front rim, both fixed to the cart.
 
-    When the desk passes, a tape off where the arm puts it blocks as before. When the desk fails
-    only because it disagrees with its baseline and the calibration has a tape offset, the tape
-    tells a cart moved against the desk from a moved camera (_DeskChanged): an accepted capture
-    carries desk_remeasured, desk_change (the desk against the old baseline) and, under
-    RemeasuredKey, the re-measured baseline for the caller to take (TakeRemeasuredReference).
-
-    That desk path runs first and decides whenever the calibrated desk is in view, unchanged. With
-    the calibrated desk out of view (no desk plane near it, or too few of its cells seen as desk) and
-    the desk path neither passing nor finding a moved camera, the desk is not required: the camera is
-    assumed where it was calibrated and the gripper tape checks it through every joint
-    (RobotReference.Check: alignment_source "robot", robot_check "verified", "assumed" or "moved"; the
-    desk path's own result under "desk_check"). Otherwise the robot's reading rides beside the desk
-    path's result under RobotReference.ShadowKey, logged and never deciding.
-
-    A desk in view that disagrees with the calibration's and that the cart-move path could not explain
-    (_DeskDiffers: the gripper tape agreeing, but the desk beyond a cart's tilt or shift, or too little of it
-    to re-measure, or the tape unable to judge) is no proof the camera moved either: the cart may stand at a
-    shelf, or anywhere else (2026-10-25 22:15:25). The robot's two witnesses decide it (RobotReference.Check,
-    DeskDiffers: robot_mode "desk_differs"), with nothing assumed: both within their limits verify the camera
-    (the old desk is then no support: the capture is measured as with no desk in view), either off past them
-    is camera_moved, and the rim unable to judge blocks with what lets it judge. Where the tape cannot judge
-    either, the desk path's own block stands, the robot's reading beside it.
-
-    A desk pass that verifies the camera in full (the desk on its own terms and the roll-aware tape within
-    RobotReference.RimRecordTapeMaxCm) carries its basket rim under RobotReference.RimRecordKey: /locate saves
-    it (RobotReference.RecordRim), so the rim can judge later captures without the calibration's own frames.
+    The desk in view is never compared with the calibration's (Aaran, 2026-10-31: grab from the old desk,
+    shelves and anywhere else the cart stands). The desk path (_DeskCapture, the cart-move re-measure) stopped
+    "grab the pill bottle" at the bookshelf cabinet at 2026-10-31 14:57:34, its floor and cabinet read as a
+    desk 11.9 deg off, while the basket rim read the camera where it was calibrated. A camera with no
+    check baseline, or a capture with no depth, still blocks as before.
     """
     import RobotReference  # local import: RobotReference imports this module
 
-    Result, Absent = _DeskCapture(DepthMm, Intrinsics, Model, Seq, ImageBgr, Arm)
-    if not Result["ok"] and not Absent and _DeskDiffers(Result) and DepthMm is not None and Intrinsics is not None:
-        Robot = RobotReference.Check(ImageBgr, DepthMm, Intrinsics, Model, Arm, Seq, DeskCheck=Result, Mode=RobotReference.DeskDiffers)
-        if Robot["ok"] or Robot.get("error_code") == "camera_moved" or Robot.get("tape_check") == "ok":
-            return Robot
-        return RobotReference.WithShadow(Result, ImageBgr, DepthMm, Intrinsics, Model, Arm, Seq,
-                                         Reading={Key: Value for Key, Value in Robot.items() if Key != "desk_check"})
-    if Result["ok"] or Result.get("error_code") == "camera_moved" or not Absent:
-        return RobotReference.WithShadow(Result, ImageBgr, DepthMm, Intrinsics, Model, Arm, Seq)
-    return RobotReference.Check(ImageBgr, DepthMm, Intrinsics, Model, Arm, Seq, DeskCheck=Result)
+    Reference, Why = VerifiedReference(Model)
+    Result: dict[str, Any] = {"ok": False, "angle_deg": None, "offset_cm": None, "reason": "",
+                              "reference_fitted_at": Reference.get("fitted_at") if Reference else None, "seq": Seq}
+    if Reference is None:
+        return {**Result, "error_code": "camera_not_verified", "reason": Why,
+                "error": f"Object positions are blocked: {Why}. Run Automatic calibration with the depth camera."}
+    if DepthMm is None or Intrinsics is None:
+        return {**Result, "error_code": "camera_check_failed", "reason": "no depth frame for this capture",
+                "error": "The camera position could not be checked: this capture has no depth frame. Try again."}
+    try:
+        return RobotReference.Check(ImageBgr, DepthMm, Intrinsics, Model, Arm, Seq)
+    except Exception as Exc:  # a fault in the check itself is no verdict on the camera: fail closed
+        return {**Result, "error_code": "camera_check_failed", "reason": f"the robot check failed ({type(Exc).__name__}: {Exc})",
+                "error": "The camera could not be checked against the robot: the check itself failed (the reason is in the "
+                         "bridge's camera check). Send the task again."}
 
 
 def _DeskDiffers(Result: dict[str, Any]) -> bool:

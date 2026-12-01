@@ -100,7 +100,7 @@ class GuideBusTests(unittest.TestCase):
         Self.assertEqual(len(Self.Device.SyncPackets) - Before, 1, "one SYNC_READ for all six")
         Self.assertEqual(Self.Device.SyncPackets[-1], (0x82, 56, 15, (1, 2, 3, 4, 5, 6)))
         Self.assertEqual({N: R["pos"] for N, R in Readings.items()}, {N: Positions[Ids[N]] for N in Names})
-        Self.assertEqual(Readings["shoulder_lift"]["load"], -420)
+        Self.assertEqual(Readings["shoulder_lift"]["load"], 420, "the servo reports the effort with the opposite sign")
         Self.assertEqual(Readings["gripper"]["volts"], 8.7)
         Self.assertEqual(Readings["elbow_flex"]["temp_c"], 47.0)
         Self.assertEqual(Readings["wrist_flex"]["status"], 32)

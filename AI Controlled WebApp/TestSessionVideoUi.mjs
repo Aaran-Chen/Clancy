@@ -67,6 +67,8 @@ async function Device(Human) {
     if (Url.pathname.endsWith("/ps")) return Route.fulfill({ json: { models: [{ name: "VideoTest", context_length: 32768 }] } });
     if (!Url.pathname.endsWith("/api/chat")) return Route.fulfill({ json: { data: [{ id: "VideoTest" }] } });
     const Body = Route.request().postDataJSON();
+    // The check-in prefix warm-up (App.tsx warmAiPromptPrefix): one token, its reply thrown away; not a model ask.
+    if (Body.options?.num_predict === 1 && Body.messages.at(-1)?.role === "assistant") return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "length" } });
     if (Body.messages.length === 0) return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "load" } });
     const Reply = D.Replies.shift() ?? { response_to_user: "Nothing to do.", task_status: "done", motion_proposal: null };
     return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: JSON.stringify(Reply) }, done: true, done_reason: "stop",

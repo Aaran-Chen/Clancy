@@ -1,0 +1,264 @@
+{
+ "Version": 1,
+ "HandGuideVersion": "guide-v1",
+ "CalibratedAt": "2026-11-04T01:22:15",
+ "VCal": 9.0,
+ "Model": [
+  -0.044667,
+  -0.209073,
+  -0.17446,
+  -0.00644,
+  -0.060846,
+  -0.001279
+ ],
+ "Alpha": 0.95,
+ "Joints": {
+  "wrist_flex": {
+   "k_v": 246.4,
+   "f_kin0": 37.0,
+   "f_kin_load": 0.0,
+   "c_lead": 0.8,
+   "k_f": 0.7
+  },
+  "elbow_flex": {
+   "k_v": 232.1,
+   "f_kin0": 65.99,
+   "f_kin_load": 0.0,
+   "c_lead": 0.8,
+   "k_f": 0.7
+  },
+  "shoulder_lift": {
+   "k_v": 240.0,
+   "f_kin0": 30.24,
+   "f_kin_load": 0.0,
+   "c_lead": 0.8,
+   "k_f": 0.7
+  },
+  "shoulder_pan": {
+   "k_v": 245.7,
+   "f_kin": 26.87,
+   "c_lead": 0.9,
+   "k_f": 0.7,
+   "v_hi_deg_s": 60
+  },
+  "wrist_roll": {
+   "k_v": 262.0,
+   "f_kin": 0.0,
+   "c_lead": 0.9,
+   "k_f": 0.7,
+   "v_hi_deg_s": 90
+  },
+  "gripper": {
+   "k_v": 262.0,
+   "f_kin": 0.0,
+   "c_lead": 0.9,
+   "k_f": 0.7,
+   "v_hi_deg_s": 90
+  }
+ },
+ "CoastBrakes": false,
+ "Fingerprint": {
+  "CadAlignmentVersion": 4,
+  "ReferenceRaw": {
+   "shoulder_pan": 3453,
+   "shoulder_lift": 256,
+   "elbow_flex": 1671,
+   "wrist_flex": 605,
+   "wrist_roll": 2588,
+   "gripper": 700
+  },
+  "Servos": {
+   "shoulder_pan": {
+    "firmware": [
+     3,
+     10
+    ],
+    "model": 777,
+    "p": 16,
+    "d": 32,
+    "i": 0,
+    "punch": 16,
+    "dead_zone": [
+     1,
+     1
+    ],
+    "offset": 0,
+    "mode": 0
+   },
+   "shoulder_lift": {
+    "firmware": [
+     3,
+     10
+    ],
+    "model": 777,
+    "p": 32,
+    "d": 32,
+    "i": 0,
+    "punch": 16,
+    "dead_zone": [
+     1,
+     1
+    ],
+    "offset": 0,
+    "mode": 0
+   },
+   "elbow_flex": {
+    "firmware": [
+     3,
+     10
+    ],
+    "model": 777,
+    "p": 32,
+    "d": 32,
+    "i": 0,
+    "punch": 16,
+    "dead_zone": [
+     1,
+     1
+    ],
+    "offset": 0,
+    "mode": 0
+   },
+   "wrist_flex": {
+    "firmware": [
+     3,
+     10
+    ],
+    "model": 777,
+    "p": 32,
+    "d": 32,
+    "i": 0,
+    "punch": 16,
+    "dead_zone": [
+     1,
+     1
+    ],
+    "offset": 0,
+    "mode": 0
+   },
+   "wrist_roll": {
+    "firmware": [
+     3,
+     10
+    ],
+    "model": 777,
+    "p": 32,
+    "d": 32,
+    "i": 0,
+    "punch": 16,
+    "dead_zone": [
+     1,
+     1
+    ],
+    "offset": 0,
+    "mode": 0
+   },
+   "gripper": {
+    "firmware": [
+     3,
+     10
+    ],
+    "model": 777,
+    "p": 32,
+    "d": 32,
+    "i": 0,
+    "punch": 16,
+    "dead_zone": [
+     1,
+     1
+    ],
+    "offset": 0,
+    "mode": 0
+   }
+  }
+ },
+ "Report": {
+  "source": "the refused run's report with Present_Load's sign corrected; its samples were not kept, so f_kin_load is 0. Model: 0.52 x the URDF, the scale the run's own band centres give with the sign corrected (HandGuidePlant.SignCorrectedModel: lift and elbow links 0.52, wrist 0.49; elbow 96-115 units at the start pose where the URDF says 202). With the URDF the elbow was held about 80 units above its weight, so it crept up at every start and the probe took its friction assist away (2026-11-03)",
+  "refused_run": {
+   "joints": {
+    "wrist_flex": {
+     "half_band_slow": {
+      "A": -80.0,
+      "B": -80.0
+     },
+     "half_band_fast": {
+      "A": -166.0,
+      "B": -166.0
+     },
+     "k_v_runs": {
+      "A": -246.4,
+      "B": -246.4
+     },
+     "k_v": -246.4,
+     "f_kin0": 0.0,
+     "f_kin_load": -1.48
+    },
+    "elbow_flex": {
+     "half_band_slow": {
+      "A": -107.0,
+      "B": -106.0
+     },
+     "half_band_fast": {
+      "A": -188.0,
+      "B": -187.0
+     },
+     "k_v_runs": {
+      "A": -232.1,
+      "B": -232.1
+     },
+     "k_v": -232.1,
+     "f_kin0": 0.0,
+     "f_kin_load": -0.691
+    },
+    "shoulder_lift": {
+     "half_band_slow": {
+      "A": -63.5,
+      "B": -64.0
+     },
+     "half_band_fast": {
+      "A": -114.0,
+      "B": -114.0
+     },
+     "k_v_runs": {
+      "A": -241.2,
+      "B": -238.8
+     },
+     "k_v": -240.0,
+     "f_kin0": 0.0,
+     "f_kin_load": -3.142
+    },
+    "shoulder_pan": {
+     "half_band_slow": {
+      "A": -70.0,
+      "B": -69.5
+     },
+     "half_band_fast": {
+      "A": -155.0,
+      "B": -156.0
+     },
+     "k_v_runs": {
+      "A": -243.6,
+      "B": -247.8
+     },
+     "k_v": -245.7,
+     "f_kin": -26.9
+    }
+   },
+   "v_cal": 9.0,
+   "supply_spread_v": 1.4,
+   "model": [
+    -0.078082,
+    0.248335,
+    0.216864,
+    0.099978,
+    0.057244,
+    0.000573
+   ],
+   "residual_units": 6.2,
+   "kept": {
+    "wrist_roll": "built-in values",
+    "gripper": "built-in values"
+   }
+  }
+ }
+}

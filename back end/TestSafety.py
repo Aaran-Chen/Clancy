@@ -17,6 +17,8 @@ def MakeController():
     Controller = Bridge.BridgeController()
     Bus = FakeBus()
     Controller.bus, Controller.port, Controller.torque_enabled = Bus, "FAKE", True
+    # A route held after a joint left it is carried on by the test itself (Controller.ResumeRoute), not by a thread.
+    Controller.RouteResumeThreaded = False
     Bus.torque_enabled = True
     for Name, Servo in Controller.servos.items():
         Bus.position[Name] = Servo.present_raw

@@ -58,7 +58,7 @@ function Clock(Milliseconds: number) {
 export function SemiCalReopenButton() {
   const State = useSyncExternalStore(SemiCal.Subscribe, SemiCal.Snapshot);
   if (State.Open || !State.Frames.length) return null;
-  return <button type="button" onClick={() => SemiCal.Reopen()} title="Click, re-click or fit the last semi-automatic run's frames">
+  return <button type="button" onClick={() => SemiCal.Reopen()} data-tip="Opens the last semi-automatic run's frozen frames again to click, re-click or fit them.">
     Show the frozen frames ({CountsOf(State.Frames).Clicked} clicked)</button>;
 }
 
@@ -218,7 +218,7 @@ export default function SemiCalibrationStage({ ApiUrl, Running, OnStop, OnEmerge
           </span>
         </div>
         <span className={`semical-phase phase-${State.Phase}`} role="status">{State.Message}</span>
-        {!Running ? <button type="button" className="semical-icon" title="Close" aria-label="Close semi-automatic calibration"
+        {!Running ? <button type="button" className="semical-icon" data-tip="Closes semi-automatic calibration. Its frames can be opened again from camera calibration." aria-label="Close semi-automatic calibration"
           onClick={() => SemiCal.Close()}><X size={16} /></button> : null}
       </header>
       <div className="semical-body">
@@ -235,7 +235,7 @@ export default function SemiCalibrationStage({ ApiUrl, Running, OnStop, OnEmerge
           {State.Frames.length ? <div className="semical-strip" role="list" aria-label="Captured poses">
             {State.Frames.map(Item => <button type="button" role="listitem" key={Item.PoseIndex}
               className={`semical-chip status-${Item.Status}${Item.Result?.flagged ? " flagged" : ""}${Item.PoseIndex === State.Active ? " active" : ""}${Item.PoseIndex === State.Waiting ? " waiting" : ""}`}
-              title={`Pose ${Item.Ordinal}: ${Item.Status}${Item.Result ? `, ${Item.Result.residual_px.toFixed(1)} px off${Item.Result.reason ? ` (${Item.Result.reason})` : ""}` : ""}`}
+              data-tip={`Pose ${Item.Ordinal}: ${Item.Status}${Item.Result ? `, ${Item.Result.residual_px.toFixed(1)} px off${Item.Result.reason ? ` (${Item.Result.reason})` : ""}` : ""}. Click to show its frame.`}
               aria-label={`Pose ${Item.Ordinal} ${Item.Status}${Item.Result?.flagged ? " flagged" : ""}`}
               onClick={() => SemiCal.SetActive(Item.PoseIndex)}>
               {Item.Ordinal}
@@ -255,7 +255,7 @@ export default function SemiCalibrationStage({ ApiUrl, Running, OnStop, OnEmerge
             <span>Captured {new Date(Frame.CapturedAt).toLocaleTimeString()} · frame {Frame.FrameIndex + 1}</span>
             {Frame.Click ? <span className="semical-ok">Clicked{Frame.DepthCm !== null ? ` · depth ${Frame.DepthCm.toFixed(1)} cm` : " · no depth here"}</span>
               : Frame.Status === "skipped" ? <span>Skipped</span> : <span>{IsWaitingFrame ? "Waiting for your click" : "Not clicked"}</span>}
-            {State.Waiting !== null && !IsWaitingFrame ? <button type="button" className="semical-link"
+            {State.Waiting !== null && !IsWaitingFrame ? <button type="button" className="semical-link" data-tip="Shows the frame of the pose the arm is holding now, to click it."
               onClick={() => SemiCal.SetActive(State.Waiting)}>The arm holds pose {State.Ordinal}: show its frame</button> : null}
             {Frame.Result ? <span className={Frame.Result.flagged ? "semical-bad" : ""}>
               Fit: {Frame.Result.residual_px.toFixed(1)} px ({Frame.Result.residual_cm.toFixed(2)} cm){Frame.Result.flagged ? ` · flagged: ${Frame.Result.reason}. Re-click it or skip it, then fit again.` : ""}
@@ -267,17 +267,17 @@ export default function SemiCalibrationStage({ ApiUrl, Running, OnStop, OnEmerge
           {State.Notice ? <div className="semical-note" role="alert">{State.Notice}</div> : null}
           {Note ? <div className="semical-note" role="alert">{Note}</div> : null}
           <div className="semical-actions">
-            <button type="button" onClick={() => void Undo()} disabled={Busy || Counts.Clicked === 0 || State.Phase === "fitting"} title="Remove the newest click">
+            <button type="button" onClick={() => void Undo()} disabled={Busy || Counts.Clicked === 0 || State.Phase === "fitting"} data-tip="Removes the newest click.">
               <CornerUpLeft size={15} />Undo</button>
             <button type="button" onClick={() => void Skip()} disabled={Busy || !Clickable || !Frame || Frame.Status === "skipped"}
-              title="No click for this pose"><SkipForward size={15} />Skip pose</button>
+              data-tip="Moves on without a click for this pose."><SkipForward size={15} />Skip pose</button>
             <button type="button" onClick={() => SemiCal.Decide("retake")} disabled={Busy || !Running || !IsWaitingFrame || State.Phase !== "waiting" || Frame?.Status !== "pending"}
-              title="Wait a moment and capture this pose again"><RotateCcw size={15} />Retake</button>
+              data-tip="Waits a moment and captures this pose again."><RotateCcw size={15} />Retake</button>
             {Running ? <button type="button" className="semical-primary" onClick={() => SemiCal.RequestDone()}
               disabled={Counts.Clicked < SemiCalMinClicks || State.DoneRequested || State.Phase === "fitting" || State.Phase === "review"}
-              title={`End the run now and fit the clicks (${ClickNeed})`}><Check size={15} />Done early</button>
+              data-tip={`Ends the run now and fits the camera to the clicks (${ClickNeed}).`}><Check size={15} />Done early</button>
               : <button type="button" className="semical-primary" onClick={() => void Fit()} disabled={!CanFit}
-                title={`Fit the camera to the clicks again (${ClickNeed})`}><Check size={15} />{Report ? "Fit again" : "Fit now"}</button>}
+                data-tip={`Fits the camera to the clicks and saves it (${ClickNeed}).`}><Check size={15} />{Report ? "Fit again" : "Fit now"}</button>}
           </div>
           {Report && Outcome ? <div className={`semical-report ${Outcome.Kind === "saved" ? "ok" : Outcome.Kind === "saved_with_warnings" || Outcome.Kind === "rejected" ? "warn" : "bad"}`}>
             <strong>{Outcome.Title}</strong>
@@ -289,13 +289,14 @@ export default function SemiCalibrationStage({ ApiUrl, Running, OnStop, OnEmerge
             {Outcome.Kind === "saved_with_warnings" && Outcome.Detail ? <span>{Outcome.Detail}</span> : null}
             {Report.warnings?.length ? <span className="semical-warn">{Report.warnings.join(" · ")}</span> : null}
             {Report.saved && !Report.rejected ? <button type="button" className="semical-reject" onClick={() => void Reject()}
-              disabled={Busy || Running || State.Phase === "fitting"} title="Restore the calibration this fit replaced">
+              disabled={Busy || Running || State.Phase === "fitting"} data-tip="Throws this calibration away and restores the one it replaced.">
               <X size={14} />Reject calibration</button> : null}
           </div> : null}
           <div className="semical-actions stop">
-            {Running ? <button type="button" onClick={OnStop} title="Stop moving to poses and hold; the clicks are kept">
+            {Running ? <button type="button" onClick={OnStop} data-tip="Stops moving to poses and holds the arm where it is; the clicks are kept.">
               <Square size={14} />Stop</button> : null}
-            <button type="button" className="emergency-button semical-emergency" onClick={OnEmergencyStop}>
+            <button type="button" className="emergency-button semical-emergency" onClick={OnEmergencyStop}
+              data-tip="Turns torque off on every joint at once and ends the calibration. The arm goes limp and drops.">
               <OctagonAlert size={15} />Emergency stop</button>
           </div>
         </aside>

@@ -59,6 +59,40 @@ export function BuildOllamaPreloadBody(Model: string) {
     options: { num_ctx: OllamaOptions.NumCtx, num_batch: OllamaOptions.NumBatch } };
 }
 
+// The PREFIX WARM-UP: the next check-in's system prompt and history, ending on the
+// last stored reply, sent right after a step's reply while the arm is still being
+// approved and moved. Its answer is thrown away (one token). It only makes Ollama's
+// prompt cache hold a resumable state where the next check-in's new message starts.
+// Why (measured 2026-11-10 on Ollama 0.40.3, whose llama-server runs qwen3.8:27b with
+// one slot, a prompt cache in RAM and context checkpoints): qwen3.8 is a hybrid
+// (recurrent) model, so a cached prompt can only be resumed from a checkpoint, and
+// llama-server makes one 4 tokens before the END of each prompt. A check-in shares
+// the system prompt and history with the step before it, then differs (its own
+// state, images), so the previous step's checkpoint lies past the shared part and
+// every check-in re-evaluated all ~9000 tokens (3.0-3.5 s; /locate in between makes
+// no difference: the RAM cache restores the main prompt either way). Ending this
+// request on an assistant message makes it a prefill, so its checkpoint lands inside
+// the next check-in's prefix and only the new message and images are evaluated.
+// The same num_ctx and num_batch as every call, or it would reload the model.
+// Ollama refuses a request without a user message ("no user query found in
+// messages"), so a first step (system prompt, then the task) cannot be warmed this way.
+export function BuildOllamaPrefixWarmBody(Messages: ChatMessage[], Model: string) {
+  return {
+    model: Model,
+    messages: ToOllamaMessages(Messages),
+    stream: false,
+    think: false,
+    keep_alive: OllamaOptions.KeepAlive,
+    options: { num_ctx: OllamaOptions.NumCtx, num_batch: OllamaOptions.NumBatch, temperature: AiTemperature, num_predict: 1 },
+  };
+}
+
+// Whether a prefix can be warmed: a user message somewhere (Ollama's rule) and an
+// assistant reply last (the prefill that puts the checkpoint inside the next prompt).
+export function CanWarmPrefix(Messages: ChatMessage[]): boolean {
+  return Messages.some(Message => Message.role === "user") && Messages[Messages.length - 1]?.role === "assistant";
+}
+
 // The reply's text. A reply cut off by the budget is an error, not a reply: its
 // JSON is incomplete, and nothing read from it may become a motion.
 export function ReadOllamaChatReply(Data: unknown, MaxTokens = AiMaxOutputTokens): string {

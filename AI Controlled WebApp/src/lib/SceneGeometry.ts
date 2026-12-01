@@ -167,6 +167,15 @@ export function DeskSolids(scene: MeasuredScene): SceneSolid[] {
 export function SceneCommandFields(scene: SceneIdentity | null | undefined, carry = false): Record<string, unknown> {
   return scene ? { scene_id: scene.id, scene_required: true, scene_carry: carry } : {};
 }
+/**
+ * The scene an approved move is sent with: its own while it is the latest, else the latest (the bridge then routes around
+ * the newest measurements), or none when there is no scene now (the bridge checks only the robot body, the basket and the
+ * floor). A newer scene is no collision, so it never stops the move (Aaran, 2026-11-08: refuse only sure collisions).
+ */
+export function SceneToSend(proposal: SceneIdentity | null | undefined, latest: SceneIdentity | null | undefined): SceneIdentity | null {
+  if (!proposal) return null;
+  return SceneFreshnessIssue(proposal, latest) ? latest ?? null : proposal;
+}
 export function SceneFreshnessIssue(proposal: SceneIdentity | null | undefined, latest: SceneIdentity | null | undefined): string | null {
   if (!proposal) return null;
   return !latest || proposal.id !== latest.id || proposal.revision !== latest.revision

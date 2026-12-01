@@ -14,7 +14,10 @@ service just reports itself unavailable; nothing else in the bridge changes.
 from __future__ import annotations
 
 import collections
+import json
 import os
+import subprocess
+import sys
 import threading
 import time
 import warnings
@@ -37,9 +40,31 @@ ReconnectDelayS = 2.0
 # every 4 (2026-10-10). Failed opens back off to this, and none is tried while Quiet() says the arm needs the loop.
 ReconnectMaxDelayS = 30.0
 QuietPollS = 0.5
+# Even backed off, an absent camera froze the loop: 706 control stalls on 2026-11-09, one every 32.07 s (the 30 s back-off
+# plus the ~2 s open), all with torque on. So the device is first looked for in a short-lived child process
+# (ProbeOrbbecDevices), which holds no lock of this one; only a camera it found is opened here, as before. The child's
+# Python start, SDK import and device query take about 1-3 s; past ProbeTimeoutS it is killed and the open goes ahead
+# in process as it did before (an unknown answer must not keep a present camera closed).
+ProbeTimeoutS = 15.0
+ProbeMarker = "SO101-ORBBEC-PROBE "
+ProbeCode = """
+import json, sys
+Marker, LogDirectory = sys.argv[1], sys.argv[2]
+try:
+    import pyorbbecsdk as Ob
+except Exception as Exc:
+    print(Marker + json.dumps({"error": f"{type(Exc).__name__}: {Exc}"}), flush=True)
+    raise SystemExit(0)
+try:
+    Ob.Context.set_logger_to_console(Ob.OBLogLevel.ERROR)
+    Ob.Context.set_logger_to_file(Ob.OBLogLevel.ERROR, LogDirectory)
+except (AttributeError, RuntimeError):
+    pass
+print(Marker + json.dumps({"devices": int(Ob.Context().query_devices().get_count())}), flush=True)
+"""
 ColorSize = (1280, 720)
 DepthSizes = ((848, 480), (640, 480), (640, 400))
-# The SDK's own log (Log/OrbbecSDK.log.txt), errors only since 2026-10-03: cut to 10 MB, the last 3 kept, once per
+# The SDK's own log (Log/OrbbecSDK.log.txt), errors only since 2026-10-03: rolled over past 10 MB, every old one kept (LogRotation, 2026-11-17), once per
 # bridge before the SDK opens it (2026-10-07 audit 2 M4: 102 MB were left from before; the SDK's own cap is 3 x 100 MB).
 SdkLogDirectory = Path(__file__).resolve().parent / "Log"
 SdkLogCapBytes = 10_000_000
@@ -54,6 +79,39 @@ def RotateSdkLog(Directory: Path = SdkLogDirectory) -> str:
         return "done before"
     _SdkLogRotated = True
     return LogRotation.RotateLog(Directory / "OrbbecSDK.log.txt", SdkLogCapBytes, SdkLogKeep)
+
+
+def ProbeOrbbecDevices(TimeoutS: float | None = None, Code: str | None = None) -> tuple[int | None, str | None]:
+    """How many Orbbec devices are connected, asked in a short-lived child process: (count, None), or (None, why) when
+    the child gave no answer (no SDK, a crash, past TimeoutS: then it is killed). Waiting on the child holds no lock of
+    this process, so the 30 Hz control loop runs on; the SDK's Context and device query hold this interpreter's lock for
+    1-2 s when called in process, camera or not. The child gets this process's module path, and below-normal priority
+    on Windows so it never competes with the bridge (which runs at high priority)."""
+    Environment = dict(os.environ)
+    Environment["PYTHONPATH"] = os.pathsep.join(Each or os.getcwd() for Each in sys.path)
+    Flags = 0
+    if sys.platform == "win32":
+        Flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS
+    try:
+        Done = subprocess.run([sys.executable, "-c", ProbeCode if Code is None else Code, ProbeMarker, str(SdkLogDirectory)],
+                              capture_output=True, text=True, timeout=ProbeTimeoutS if TimeoutS is None else TimeoutS,
+                              env=Environment, cwd=str(SdkLogDirectory.parent), creationflags=Flags,
+                              stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return None, f"camera probe gave no answer within {ProbeTimeoutS if TimeoutS is None else TimeoutS:g} s"
+    except OSError as Exc:
+        return None, f"camera probe did not start ({type(Exc).__name__}: {Exc})"
+    Line = next((Each for Each in reversed(Done.stdout.splitlines()) if Each.startswith(ProbeMarker)), None)
+    if Line is None:
+        Tail = (Done.stderr or Done.stdout or "").strip().splitlines()[-1:]
+        return None, f"camera probe exited {Done.returncode} without an answer" + (f" ({Tail[0][:200]})" if Tail else "")
+    try:
+        Answer = json.loads(Line[len(ProbeMarker):])
+    except ValueError:
+        return None, "camera probe answered garbled"
+    if "devices" in Answer:
+        return int(Answer["devices"]), None
+    return None, f"camera probe: {Answer.get('error', 'no answer')}"
 
 
 class Frame:
@@ -187,6 +245,11 @@ class DepthCamera:
         # Set once the first open ended, however it ended, or at once when the camera is off: the bridge's startup
         # warm-up waits for it (no motion before), since that first open is the longest freeze (6-7 s, 2026-10-25).
         Self.FirstOpenDone = threading.Event()
+        # Looks for the device before each open, off this process's interpreter lock: () -> (count, None) or (None, why)
+        # (ProbeOrbbecDevices). None means: ProbeOrbbecDevices for the real camera (Opener OrbbecSource), none for any
+        # other opener (a test's), whose open is never the SDK's.
+        Self.Probe: Callable[[], tuple[int | None, str | None]] | None = None
+        Self.LastProbe: str | None = None
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -223,8 +286,30 @@ class DepthCamera:
             Self.Opening = True
             return True
 
+    def _ProbeSaysAbsent(Self) -> bool:
+        """Whether the device probe found no camera, so no open is tried. A probe with no answer lets the open go ahead
+        as before (its reason kept in LastProbe); so does a found camera."""
+        Probe = Self.Probe if Self.Probe is not None else (ProbeOrbbecDevices if Self.Opener is OrbbecSource else None)
+        if Probe is None:
+            return False
+        try:
+            Count, Why = Probe()
+        except Exception as Exc:
+            Count, Why = None, f"camera probe failed ({type(Exc).__name__}: {Exc})"
+        Self.LastProbe = Why if Count is None else f"{Count} device(s)"
+        return Count == 0
+
     def _Run(Self) -> None:
         while Self.Running:
+            if Self._ProbeSaysAbsent():
+                # The very message the in-process open raised, without its 1-2 s freeze of every thread.
+                Self.Error = "RuntimeError: no Orbbec camera connected"
+                Self.FirstOpenDone.set()
+                Self.FailedOpens += 1
+                Self._Sleep(min(ReconnectMaxDelayS, ReconnectDelayS * 2 ** (Self.FailedOpens - 1)))
+                continue
+            if not Self.Running:
+                break
             while Self.Running and not Self._BeginOpen():
                 Self._Sleep(QuietPollS)
             if not Self.Running:
@@ -346,6 +431,11 @@ class DepthCamera:
             while len(Self.Pinned) > PinnedFrames:
                 Self.Pinned.popitem(last=False)
         return Pin
+
+    def FrameTime(Self, Seq: int) -> float | None:
+        """When frame Seq arrived (time.time()), or None once it has left the history."""
+        with Self.Condition:
+            return next((F.Time for F in Self.History if F.Seq == Seq), None)
 
     def Jpeg(Self, Seq: int) -> bytes | None:
         with Self.Condition:

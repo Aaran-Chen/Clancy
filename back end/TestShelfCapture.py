@@ -1,5 +1,10 @@
-"""Grab from anywhere: a desk in view that disagrees is decided by the robot's two witnesses, and the basket rim they need
-is recorded from verified captures (CameraDrift.CheckCapture, RobotReference). No hardware.
+"""Grab from anywhere: the robot's two witnesses decide every capture, the desk in view never compared (Aaran, 2026-10-31;
+CameraDrift.CheckCapture, RobotReference). No hardware.
+
+Since 2026-10-31 the desk path (CD._DeskCapture) is out of the gate: no capture is refused for the desk it sees, and
+no live capture records the basket rim any more (RobotReference.RimRecordCandidate needs a desk-path pass). Where these
+tests need a recorded rim they make it through the desk path directly (DeskPathRecord); RecordRim and the record rule
+are still tested on their own (RimRecordTests). The history below is as it was.
 
 On 2026-10-25 at 22:15:25Z "grab the pille bottle of the shelf" was refused at the bookshelf cabinet as camera_check_failed
 ("much of the desk looks different from calibration ... lock the camera head and recalibrate"): the plane the desk search
@@ -54,6 +59,8 @@ import object_locator  # noqa: E402
 import RecordedCaptures as RC  # noqa: E402
 import RobotReference as RR  # noqa: E402
 import SelfCalibration as SC  # noqa: E402
+import RecordedAlignment  # noqa: E402
+import StockGripperGeometry  # noqa: E402
 
 Fixture = json.loads(RC.Fixture("ShelfCapture-2026-10-25", "Capture.json").read_text(encoding="utf-8"))
 Folder = RC.Fixture("ShelfCapture-2026-10-25")
@@ -67,6 +74,12 @@ Cabinet = RC.Day("2026-10-06")
 Cabinet1501 = {"depth": Cabinet / "recording" / "depth" / "c1e55020492ffe59b3a27f09a5f24af9e3b1491e.png", "image": Cabinet / "080101_173_vision.jpg",
                "raws": {"shoulder_pan": 3487, "shoulder_lift": 3173, "elbow_flex": 2686, "wrist_flex": 864, "wrist_roll": 1420, "gripper": 699}}
 
+
+
+def setUpModule():
+    """Every test here replays captures and calibrations recorded with the stock gripper: judged on its geometry."""
+    unittest.enterModuleContext(StockGripperGeometry.Active())
+    unittest.enterModuleContext(RecordedAlignment.Active(4))  # and with CAD alignment v4 (RecordedAlignment.py)
 
 def Load(Capture):
     return (cv2.imread(str(Folder / Capture["depth"]), cv2.IMREAD_UNCHANGED), cv2.imread(str(Folder / Capture["image"])),
@@ -127,6 +140,12 @@ class RimFolder(unittest.TestCase):
         Result = CD.CheckCapture(Depth, Camera, Model_ or Model, Seq, Image, Arm)
         return Result, CD.TakeRemeasuredReference(Result), RR.TakeRimRecord(Result)
 
+    def DeskPathRecord(Self, Depth, Image, Arm, Seq=1, Model_=None):
+        """The desk path as it ran in the gate until 2026-10-31 (the desk, the robot's reading beside it): its result and
+        the rim record a full desk pass made."""
+        Result = RR.WithShadow(CD._DeskCapture(Depth, Camera, Model_ or Model, Seq, Image, Arm)[0], Image, Depth, Camera, Model_ or Model, Arm, Seq)
+        return Result, CD.TakeRemeasuredReference(Result), RR.TakeRimRecord(Result)
+
 
 class ShelfReplayTests(RimFolder):
     """The 22:15:25 shelf capture, and the 22:08:09 desk capture before it."""
@@ -136,8 +155,11 @@ class ShelfReplayTests(RimFolder):
         Class.Shelf, Class.Desk = Load(Fixture["shelf"]), Load(Fixture["desk_view"])
 
     def RecordTheDeskView(Self):
-        """The 22:08 capture through CheckCapture as live: the desk verifies it, the roll-aware tape too; its rim is recorded."""
-        Result, New, Record = Self.Check(*Self.Desk, Seq=Fixture["desk_view"]["seq"])
+        """The 22:08 capture through the desk path as live then: the desk verifies it, the roll-aware tape too; its rim is
+        recorded. Through today's gate it is verified by the robot and records nothing."""
+        Gate, _, Nothing = Self.Check(*Self.Desk, Seq=Fixture["desk_view"]["seq"])
+        Self.assertEqual((Gate["ok"], Gate["alignment_source"], Gate["robot_check"], Nothing), (True, "robot", "verified", None), Gate)
+        Result, New, Record = Self.DeskPathRecord(*Self.Desk, Seq=Fixture["desk_view"]["seq"])
         Self.assertEqual((Result["ok"], Result.get("error_code"), Result.get("alignment_source")), (True, None, None), Result)
         Self.assertIsNone(New)
         Self.assertEqual(Result["reason"], Fixture["desk_view"]["recorded_camera_check"]["reason"])
@@ -165,36 +187,32 @@ class ShelfReplayTests(RimFolder):
         Self.assertAlmostEqual(Desk["tape_error_cm"], Recorded["tape_error_cm"], delta=0.03)
         Self.assertTrue(CD._DeskDiffers(Desk))
 
-    def TestWithNoRimKnownItSaysHowToRecordItNotRecalibrate(Self):
+    def TestWithNoRimKnownTheTapeVerifiesAlone(Self):
+        # The desk is not asked: with no rim known the gripper tape (0.58 cm) verifies the shelf capture alone.
         with patch.object(RR, "CalibrationRim", return_value=None):
             Result, New, Record = Self.Check(*Self.Shelf, Seq=Fixture["shelf"]["seq"])
-        Self.assertEqual((Result["ok"], Result["error_code"], Result["robot_check"], Result["robot_mode"]),
-                         (False, "camera_check_failed", "unverified", RR.DeskDiffers), Result)
+        Self.assertEqual((Result["ok"], Result.get("error_code"), Result["robot_check"], Result["robot_mode"], Result["robot_witnesses"]),
+                         (True, None, "verified", RR.DeskAbsent, ["tape"]), Result)
         Self.assertEqual((Result["tape_check"], Result["rim_check"], Result["rim_reason"]), ("ok", "unavailable", RR.NoRimReason))
+        Self.assertAlmostEqual(Result["tape_error_cm"], 0.58, delta=0.05)
         Self.assertIsNone(New)
         Self.assertIsNone(Record)
-        Self.assertIn("the gripper tape agrees (0.59 cm)", Result["error"])
-        Self.assertIn("the basket's front rim has not been recorded for this calibration yet", Result["error"])
-        Self.assertIn("Send one task with the cart back at the calibrated desk", Result["error"])
-        Self.assertTrue(Result["error"].endswith("No recalibration is needed."), Result["error"])
-        Self.assertNotIn("Automatic calibration", Result["error"])
-        Self.assertEqual(Result["desk_check"]["error_code"], "camera_check_failed", "the desk path's own result rides along")
+        Self.assertNotIn("desk_check", Result)
 
     def TestTheDeskViewsRimJudgesTheShelfCapture(Self):
         # The fixture alone, the calibration's frames left out: the 22:08 capture recorded 20 cm of the rim (a cup on its left,
-        # a gap in its depth), the shelf capture shows 22, 19 of them the same: too little to judge, and it says to record more.
+        # a gap in its depth), the shelf capture shows 22, 19 of them the same: too little for the rim to judge, so the tape
+        # (0.58 cm) verifies it alone.
         with patch.object(RR, "CalibrationRim", return_value=None):
             Self.RecordTheDeskView()
             Short, _, _ = Self.Check(*Self.Shelf, Seq=Fixture["shelf"]["seq"])
-        Self.assertEqual((Short["ok"], Short["error_code"], Short["robot_check"], Short["rim_check"], Short["rim_reference_short"]),
-                         (False, "camera_check_failed", "unverified", "not_judgeable", True), Short)
-        Self.assertIn("too little of the basket's front rim has been recorded yet", Short["error"])
-        Self.assertIn("that capture records the rim. No recalibration is needed.", Short["error"])
+        Self.assertEqual((Short["ok"], Short.get("error_code"), Short["robot_check"], Short["rim_check"], Short["robot_witnesses"]),
+                         (True, None, "verified", "not_judgeable", ["tape"]), Short)
         # With the calibration's own frames as well (as live): verified by tape and rim, the 22:08 rim merged in.
         RC.Need(CalibrationRun, What="the 2026-10-14 09:33 calibration run (its frames of the basket rim)")
         Result, New, Record = Self.Check(*Self.Shelf, Seq=Fixture["shelf"]["seq"])
         Self.assertEqual((Result["ok"], Result.get("error_code"), Result["alignment_source"], Result["robot_mode"], Result["robot_check"]),
-                         (True, None, "robot", RR.DeskDiffers, "verified"), Result)
+                         (True, None, "robot", RR.DeskAbsent, "verified"), Result)
         Self.assertEqual(Result["robot_witnesses"], ["tape", "rim"])
         Self.assertAlmostEqual(Result["tape_error_cm"], 0.58, delta=0.05)
         Self.assertEqual((Result["rim_check"], Result["rim_baseline"]), ("ok", {"calibration": True, "recorded": 1}))
@@ -202,9 +220,8 @@ class ShelfReplayTests(RimFolder):
         Self.assertLess(max(map(abs, Result["rim_shift_cm"])), 0.3)
         Self.assertIsNone(New, "a desk that is not the calibrated desk is not re-measured")
         Self.assertIsNone(Record, "a robot-verified capture records no rim")
-        Self.assertEqual(Result["desk_check"]["error_code"], "camera_check_failed")
-        Self.assertEqual(Result["desk_check"]["desk_change"]["plane_angle_deg"], 4.17)
-        Self.assertIn("the desk in view does not match the calibrated desk (it moved 4.17 deg / +3.77 cm", Result["reason"])
+        Self.assertNotIn("desk_check", Result)
+        Self.assertTrue(Result["reason"].startswith("the desk is not checked; "), Result["reason"])
         Self.assertEqual(CD.Verdict(Result), "verified")
         print(f"  22:15:25 on the calibration's frames and the 22:08 rim: tape {Result['tape_error_cm']} cm, "
               f"rim {Result['rim_yaw_deg']} deg / {Result['rim_shift_cm']} cm")
@@ -219,13 +236,13 @@ class ShelfReplayTests(RimFolder):
         Self.assertEqual((Result["ok"], Result["robot_check"], Result["rim_check"], Result["rim_baseline"]),
                          (True, "verified", "ok", {"calibration": True, "recorded": 0}), Result)
         Self.assertLess(abs(Result["rim_yaw_deg"]), 0.6)
-        # The desk view agrees with them (that is how it may record): within the closer limits.
+        # The desk view agrees with them, within the closer limits; through the gate it records nothing now.
         Desk, _, Record = Self.Check(*Self.Desk)
-        Self.assertEqual(Desk[RR.ShadowKey]["rim_check"], "ok")
-        Self.assertLessEqual(abs(Desk[RR.ShadowKey]["rim_yaw_deg"]), RR.RimDiffersMaxYawDeg)
-        Self.assertIsNotNone(Record)
+        Self.assertEqual((Desk["ok"], Desk["robot_check"], Desk["rim_check"]), (True, "verified", "ok"), Desk)
+        Self.assertLessEqual(abs(Desk["rim_yaw_deg"]), RR.RimDiffersMaxYawDeg)
+        Self.assertIsNone(Record)
         print(f"  22:15:25 on the calibration's frames: rim {Result['rim_yaw_deg']} deg / {Result['rim_shift_cm']} cm; "
-              f"22:08 against them {Desk[RR.ShadowKey]['rim_yaw_deg']} deg")
+              f"22:08 against them {Desk['rim_yaw_deg']} deg")
 
     def Locate(Self, Capture, Arm, Boxes, Task):
         Depth, Image = cv2.imread(str(Folder / Capture["depth"]), cv2.IMREAD_UNCHANGED), cv2.imread(str(Folder / Capture["image"]))
@@ -242,12 +259,13 @@ class ShelfReplayTests(RimFolder):
 
     def TestEndToEndThroughLocate(Self):
         RC.Need(CalibrationRun, What="the 2026-10-14 09:33 calibration run (its frames of the basket rim)")
-        # 22:08, the desk view: /locate records its rim (no object asked for).
+        # 22:08, the desk view: verified by the robot; /locate records no rim from it any more (2026-10-31).
         Desk, _ = Self.Locate(Fixture["desk_view"], Self.Desk[2], [], None)
         Self.assertTrue(Desk["ok"], Desk)
-        Self.assertTrue(Desk["camera_check"]["rim_recorded"], Desk["camera_check"])
+        Self.assertEqual(Desk["camera_check"]["robot_check"], "verified", Desk["camera_check"])
+        Self.assertNotIn("rim_recorded", Desk["camera_check"])
         Self.assertNotIn(RR.RimRecordKey, Desk["camera_check"])
-        Self.assertEqual(len(RR.RecordedRims(Model)), 1)
+        Self.assertEqual(len(RR.RecordedRims(Model)), 0)
         # 22:15, the shelf: the camera checked against the robot, then the pill bottle measured on the cabinet top.
         U0, V0, U1, V1 = Fixture["shelf"]["bottle_box_native_px"]
         Box = [U0 / Width, V0 / Height, U1 / Width, V1 / Height]
@@ -256,8 +274,8 @@ class ShelfReplayTests(RimFolder):
         Detect.assert_called()
         Check = Result["camera_check"]
         Self.assertEqual((Check["alignment_source"], Check["robot_mode"], Check["robot_check"], Check["robot_witnesses"]),
-                         ("robot", RR.DeskDiffers, "verified", ["tape", "rim"]))
-        Self.assertEqual(Check["rim_baseline"], {"calibration": True, "recorded": 1})
+                         ("robot", RR.DeskAbsent, "verified", ["tape", "rim"]))
+        Self.assertEqual(Check["rim_baseline"], {"calibration": True, "recorded": 0})
         Self.assertNotIn("rim_recorded", Check)
         Self.assertEqual(Result["no_desk"], {"robot_check": "verified", "supports": "measured"})
         Artifacts.mkdir(parents=True, exist_ok=True)
@@ -281,11 +299,14 @@ def AssertShelfBottle(Self, Result, Where, Labels):
     Self.assertAlmostEqual(Bottle["z"], 3.3, delta=0.2)
     Self.assertAlmostEqual(Bottle["height_cm"], 8.0, delta=0.3)
     Self.assertLess(Bottle["size_cm"][0], 5.0, Bottle)
-    Self.assertEqual((Bottle["support_branch"], Bottle["support_surface"]), ("surface", "measured support at Z 3.3"))
+    # Its level read along the calibrated slope (DepthGeometry._SupportCandidates) since 2026-11-01: 3.4, not 3.3.
+    Self.assertEqual((Bottle["support_branch"], Bottle["support_surface"]), ("surface", "measured support at Z 3.4"))
     Support = Bottle["support_geometry"]
     Self.assertEqual((Support["Source"], Support["ObservedOnly"]), ("depth", True))
-    Self.assertGreaterEqual(len(Support["Evidence"]["sides"]), DG.SupportMinSides)
-    Self.assertNotIn("+y", Support["Evidence"]["sides"], "the books stand behind it")
+    # Read along the calibrated slope the patch may lie all round it, and then no side needs counting.
+    if "sides" in Support["Evidence"]:
+        Self.assertGreaterEqual(len(Support["Evidence"]["sides"]), DG.SupportMinSides)
+    Self.assertNotIn("+y", Support["Evidence"].get("sides", []), "the books stand behind it")
     Self.assertLess(Support["Evidence"]["height_spread_cm"], 0.7)
     Self.assertEqual(Result["scene"]["task_object"]["label"], Bottle["label"])
     for Label in Labels:
@@ -298,7 +319,7 @@ def Describe(Result):
     Support, Contact = Bottle["support_geometry"], Result["scene"].get("task_contact")
     return (f"{Bottle['label']}: X {Bottle['x']} Y {Bottle['y']} base Z {Bottle['z']} top {Bottle['top_z']} "
             f"(height {Bottle['height_cm']}, footprint {Bottle['size_cm']} cm) on '{Bottle['support_surface']}' "
-            f"(X {Support['XRangeCm']}, Y {Support['YRangeCm']}, sides {Support['Evidence']['sides']}); "
+            f"(X {Support['XRangeCm']}, Y {Support['YRangeCm']}, sides {Support['Evidence'].get('sides')}); "
             + "against it: " + ("none" if not Contact else f"{Contact['points']} points"))
 
 
@@ -330,13 +351,17 @@ class ShelfRefusal0210Tests(RimFolder):
         Self.assertEqual(Result["no_desk"], {"robot_check": "verified", "supports": "measured"})
         Bottle = AssertShelfBottle(Self, Result, (-25.8, 41.66), ("pill bottle",))
         # Its outline takes in the foot of the book leaning against its back left (Y to 54 cm, rising 0.6-3.5 cm off the top):
-        # its footprint is long in Y (9.3 cm), its width across X the bottle's (3.6 cm).
-        Self.assertGreater(Bottle["size_cm"][1], 8.0)
+        # its footprint was long in Y (9.3 cm) until the book was left out (DepthGeometry._OwnPoints, 2026-11-01).
+        Self.assertLess(Bottle["size_cm"][1], 5.0)
         # The other objects as recorded (the cardboard box has no depth, as then).
         Recorded = {Item["label"]: Item for Item in Capture["recorded_objects"]}
         for Item in Result["objects"]:
             if Item["label"] in Recorded:
-                Self.assertEqual({Key: Item.get(Key) for Key in Recorded[Item["label"]]}, Recorded[Item["label"]])
+                # Where it stands as recorded; on a surface it is measured the no-desk way since 2026-11-01, a little differently.
+                Old = Recorded[Item["label"]]
+                Self.assertEqual(Item.get("support_branch"), Old.get("support_branch"), Item)
+                Self.assertLess(math.hypot(Item["x"] - Old["x"], Item["y"] - Old["y"]), 3.0, Item)
+                Self.assertAlmostEqual(Item["z"], Old["z"], delta=1.0)
         Self.assertEqual(sorted(Recorded), sorted(Item["label"] for Item in Result["objects"] if not Item.get("task_match")))
         Self.assertEqual([Item["label"] for Item in Result["withheld"]], ["cardboard box"])
         Artifacts.mkdir(parents=True, exist_ok=True)
@@ -347,43 +372,48 @@ class ShelfRefusal0210Tests(RimFolder):
 
 
 class RealMoveTests(RimFolder):
-    """Camera moves on the robot still block where the robot decides: the desk in view but disagreeing, and no desk."""
+    """Camera moves on the robot still block, the robot deciding every capture: at the shelf, and with no desk."""
 
-    def AssertEveryMoveBlocks(Self, Depth, Image, Arm, Model_, Mode, Seq, Pans=(1.5, -1.5, 2.0, -2.0)):
+    def AssertEveryMoveIsTheRims(Self, Depth, Image, Arm, Model_, Mode, Seq, Pans=(1.5, -1.5, 2.0, -2.0)):
+        # 2026-11-01: the rim's limits widened to 3 deg / 2 cm and a rim within them overrules the tape, so most of these moves
+        # now run: each is decided by the rim, and runs only on its word. Rim not judging, the tape still blocks the real head turn.
         Still, _, _ = Self.Check(*MovedFrame(Depth, Image, Camera, np.eye(3)), Arm, Seq, Model_)
         Self.assertEqual((Still["ok"], Still.get("robot_mode"), Still.get("robot_check")), (True, Mode, "verified"),
                          f"the frame re-rendered unmoved passes: {Still}")
-        Verdicts = {}
+        Ran, Blocked = [], []
         for Name, Rotation, Shift in Moves(Model_, Pans):
             with Self.subTest(Name):
-                Result, New, Record = Self.Check(*MovedFrame(Depth, Image, Camera, Rotation, Shift), Arm, Seq, Model_)
-                Verdicts[Name] = (Result.get("error_code"), Result.get("tape_error_cm"), Result.get("rim_yaw_deg"), Result.get("rim_shift_cm"))
-                Self.assertFalse(Result["ok"], Result)
-                Self.assertIn(Result["error_code"], ("camera_moved", "camera_check_failed"), Result)
+                Frame = MovedFrame(Depth, Image, Camera, Rotation, Shift)
+                Result, New, Record = Self.Check(*Frame, Arm, Seq, Model_)
                 Self.assertIsNone(New)
                 Self.assertIsNone(Record)
-        Moved = sum(Code == "camera_moved" for Code, *_ in Verdicts.values())
-        print(f"  {Mode}: {len(Verdicts)} moves, {Moved} camera_moved, the rest not checked")
-        return Verdicts
+                if Result["ok"]:
+                    Self.assertEqual((Result["robot_check"], Result["rim_check"]), ("verified", "ok"), Result)
+                    Self.assertIn("rim", Result["robot_witnesses"])
+                    Self.assertLessEqual(abs(Result["rim_yaw_deg"]), RR.RimMaxYawDeg)
+                    Ran.append(Name)
+                else:
+                    Self.assertIn(Result["error_code"], ("camera_moved", "camera_check_failed"), Result)
+                    Blocked.append(Name)
+                if Name.startswith("head turn"):
+                    with patch.object(RR, "RimCheck", return_value={"rim_check": "not_judgeable", "rim_reason": "only 12 of 28 cm"}):
+                        Alone, _, _ = Self.Check(*Frame, Arm, Seq, Model_)
+                    Self.assertEqual((Alone["ok"], Alone["error_code"], Alone["tape_check"]), (False, "camera_moved", "moved"), Alone)
+        print(f"  {Mode}: {len(Blocked)} moves blocked ({', '.join(Blocked)}), {len(Ran)} run on the rim's word")
 
     def TestTheShelfFrameMovedOnTheRobotBlocks(Self):
         RC.Need(CalibrationRun, What="the 2026-10-14 09:33 calibration run (its frames of the basket rim)")
         Depth, Image, Arm = Load(Fixture["shelf"])
-        Verdicts = Self.AssertEveryMoveBlocks(Depth, Image, Arm, Model, RR.DeskDiffers, Fixture["shelf"]["seq"])
-        # The real head turn of 2026-10-06 15:02 (4.16 deg) moves the tape past its limit either way.
-        for Name in ("head turn +4.16 deg about the camera's y", "head turn -4.16 deg about the camera's y"):
-            Self.assertEqual(Verdicts[Name][0], "camera_moved")
+        # (The real head turn of 2026-10-06 15:02, 4.16 deg, moves the tape past its limit either way.)
+        Self.AssertEveryMoveIsTheRims(Depth, Image, Arm, Model, RR.DeskAbsent, Fixture["shelf"]["seq"])
 
     def TestTheCabinetFrameWithNoDeskMovedOnTheRobotBlocks(Self):
         RC.Need(Cabinet1501["depth"], Cabinet1501["image"], What="the 2026-10-06 15:01 cabinet capture")
         Model1002 = RC.CalibrationOf20261002()
         RC.Need(Path(Model1002["drift_reference"]["keyframe"]).parent, What="the 2026-10-02 21:09 calibration run")
         Depth, Image = cv2.imread(str(Cabinet1501["depth"]), cv2.IMREAD_UNCHANGED), cv2.imread(str(Cabinet1501["image"]))
-        # Pans of 2 deg here: this frame already reads 0.4 deg and 0.4-0.6 cm off the 2026-10-02 calibration on the rim (the
-        # camera kept about 0.7 deg of the 2026-10-03 pan, .claude/NoDeskDesign.md 11.4), so a 1.5 deg pan the other way is
-        # about 1.1 deg from where it was calibrated: tape 0.48 cm, rim 1.00 deg, both within their limits.
-        Self.AssertEveryMoveBlocks(Depth, Image, ArmFromRaw(Cabinet1501["raws"], RR.ReferenceRaw(Model1002)), Model1002, RR.DeskAbsent, 516698,
-                                   Pans=(2.0, -2.0))
+        Self.AssertEveryMoveIsTheRims(Depth, Image, ArmFromRaw(Cabinet1501["raws"], RR.ReferenceRaw(Model1002)), Model1002, RR.DeskAbsent, 516698,
+                                      Pans=(2.0, -2.0))
 
 
 class RimRecordTests(RimFolder):
@@ -394,27 +424,29 @@ class RimRecordTests(RimFolder):
         Class.Desk, Class.Shelf = Load(Fixture["desk_view"]), Load(Fixture["shelf"])
 
     def TestOnlyAFullyVerifiedDeskPassRecords(Self):
+        # Through today's gate nothing records the rim; through the desk path (no longer in the gate) the rule stands.
         Depth, Image, Arm = Self.Desk
         with patch.object(RR, "CalibrationRim", return_value=None):
-            _, _, Record = Self.Check(Depth, Image, Arm)
+            Self.assertIsNone(Self.Check(Depth, Image, Arm)[2], "the gate records no rim")
+            _, _, Record = Self.DeskPathRecord(Depth, Image, Arm)
             Self.assertIsNotNone(Record)
             # The arm not still (no pose to trust): the tape cannot verify it, nothing is recorded.
-            Result, _, Record = Self.Check(Depth, Image, {"ok": False, "reason": "arm moving"})
+            Result, _, Record = Self.DeskPathRecord(Depth, Image, {"ok": False, "reason": "arm moving"})
             Self.assertEqual((Result["ok"], Record), (True, None))
             # The jaw open: the tape does not judge, nothing is recorded.
             Open = dict(Arm, servos_raw=dict(Arm["servos_raw"], gripper=1900))
-            Result, _, Record = Self.Check(Depth, Image, Open)
+            Result, _, Record = Self.DeskPathRecord(Depth, Image, Open)
             Self.assertEqual((Result["ok"], Result[RR.ShadowKey]["tape_check"], Record), (True, "pose_differs", None))
             # The camera panned 1.5 deg at the desk (which cannot see a pan): the desk still passes, the tape is off.
             Rotation, _, _ = DG.PoseFromModel(Model)
             Panned = MovedFrame(Depth, Image, Camera, cv2.Rodrigues(Rotation[:, 2] / np.linalg.norm(Rotation[:, 2]) * math.radians(1.5))[0])
-            Result, _, Record = Self.Check(*Panned, Arm)
+            Result, _, Record = Self.DeskPathRecord(*Panned, Arm)
             Self.assertTrue(Result["ok"], Result)
             Self.assertIsNone(Record, Result.get(RR.ShadowKey))
             Shadow = Result[RR.ShadowKey]
             Self.assertTrue(Shadow.get("tape_check") != "ok" or Shadow["tape_error_cm"] > RR.RimRecordTapeMaxCm, Shadow)
             # Nor does the shelf capture, which the robot verified, or a blocked one.
-            Shelf, _, Record = Self.Check(*Self.Shelf)
+            Shelf, _, Record = Self.DeskPathRecord(*Self.Shelf)
             Self.assertEqual((Shelf["ok"], Record), (False, None))
         Self.assertEqual(RR.RecordedRims(Model), [])
 

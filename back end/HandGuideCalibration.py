@@ -1,21 +1,23 @@
 """Hand-guiding calibration (docs/HandGuide.md 5): the sweeps, the fit, the acceptance checks, the file, and building
 the law the bridge runs from it. Pure logic: no serial port, no bridge, no clock of its own.
 
-The calibration ("Calibrate hand guiding") sweeps each joint slowly through a stretch of its range in position mode, a
-goal ramp at 10 and then 30 deg/s (the lift 8 and 20), twice each, while the bridge's 100 Hz guide loop records Present_Load (sign bit 10),
-the pose and the supply. Then the roll and the gripper are spun at 45 and 90 deg/s and let go (Torque_Enable 0) for
-0.4 s: how far they run on tells whether a servo with its torque off floats (the run-on grows with the speed squared)
-or brakes (it grows with the speed).
+The calibration ("Calibrate hand guiding") sweeps the lift, elbow, wrist and pan slowly through a stretch of their range
+in position mode, a goal ramp at 10 and then 30 deg/s (the lift 8 and 20), twice each, while the bridge's 100 Hz guide loop
+records Present_Load (sign bit 10), the pose and the supply. The roll and the gripper stay where they are and keep what the
+last saved calibration has for them, or built-in values (KeptEntry) if it has none (Aaran 2026-11-03: they do not need
+calibrating, and the roll's sweep is what stopped the calibration). Measuring them is still possible (PlanSweeps' Joints
+and Spin, Fit's Joints): spun at 45 and 90 deg/s and let go (Torque_Enable 0) for 0.4 s, how far they run on tells whether
+a servo with its torque off floats (the run-on grows with the speed squared) or brakes (it grows with the speed).
   * lift, elbow, wrist: the band centre (L_up + L_down) / 2 is the holding effort: fitted by MAP regression to the
     closed form with the URDF as the prior (25 %, at least 20 units). The half-band (L_up - L_down) / 2 is friction plus
     the velocity slope: its growth from the slow to the fast speed gives k_v, and what is left at the slow one the kinetic friction,
     F(q) = f_kin0 + f_kin_load |G(q)|.
-  * pan, roll, gripper: the half-band in the middle of each pass gives k_v (growth) and f_kin.
+  * pan (and the roll and gripper when measured): the half-band in the middle of each pass gives k_v (growth) and f_kin.
 Accepted only if: the fitted model agrees in sign with the URDF wherever the prior exceeds 40 units and lies within
-0.6-1.6 of it (tighter than the runtime 0.5-1.8); the fit residual is at most 25 units RMS; every friction is positive;
+0.5-1.8 of it (the runtime band); the fit residual is at most 25 units RMS; every friction is positive;
 every k_v is within 0.75-1.10 of the motor's back-EMF prior; the two runs agree (half-bands within 25 % on the comp
-joints and 20 % on the free ones, k_v within 10 %); the supply held within 0.3 V; the spin-down verdict is the same on
-the roll and the gripper. Otherwise nothing is saved and the result says what failed.
+joints and 20 % on the free ones, k_v within 10 %); the spin-down verdict is the same on
+the roll and the gripper when they are measured. Otherwise nothing is saved and the result says what failed.
 
 Safety (2026-10-10 review): every goal is written with a Torque_Limit of what that joint is expected to need plus a
 margin (CalibrationRun.Limit; the gripper's opening and closing at most GripperSweepUnits), never 1000; every energised
@@ -51,9 +53,11 @@ SweepSpeeds = (10.0, 30.0)                        # deg/s (5 and 20 until 2026-1
 SweepSpeedsByJoint = {"shoulder_lift": (8.0, 20.0)}
 Runs = ("A", "B")
 # Half the stretch each joint sweeps (deg either side of where it holds), within its slider arc less ArcMarginDeg
+# (the roll's and the gripper's are for measuring them: PlanSweeps' Joints)
 SweepHalfSpanDeg = {"wrist_flex": 30.0, "elbow_flex": 25.0, "shoulder_lift": 20.0, "shoulder_pan": 20.0,
                     "wrist_roll": 30.0, "gripper": 30.0}
-SweepOrder = ("wrist_flex", "elbow_flex", "shoulder_lift", "shoulder_pan", "wrist_roll", "gripper")
+SweepOrder = ("wrist_flex", "elbow_flex", "shoulder_lift", "shoulder_pan")
+KeptJoints = ("wrist_roll", "gripper")            # not swept: they keep the last calibration's values (KeptEntry)
 MinimumSweepDeg = 15.0                            # a joint with less room than this in total is refused
 ArcMarginDeg = 3.0
 SettleS = 0.5                                     # a pause at each turn
@@ -78,15 +82,18 @@ SpinJoints = ("wrist_roll", "gripper")
 FloatRatio, FloatRunOnDeg = 2.2, 3.0              # floats if run-on(90) / run-on(45) >= 2.2 and run-on(90) >= 3 deg
 BinDeg = 2.0
 PriorShare, PriorFloorUnits, SampleSdUnits = 0.25, 20.0, 8.0
-AcceptRatio, AcceptFloorUnits, AcceptAbsUnits = (0.6, 1.6), 40.0, 60.0
+# As wide as the check that runs while guiding (GuideParams prior_ratio): a measured elbow near 0.56 of the URDF was refused.
+AcceptRatio, AcceptFloorUnits, AcceptAbsUnits = (0.5, 1.8), 40.0, 60.0
 ResidualMaxUnits = 25.0
 RunsAgreeComp, RunsAgreeFree, KvRunsAgree = 0.25, 0.20, 0.10
 SupplyHeldV = 0.3
 CompDefaults = {"shoulder_lift": dict(cap_min=150.0, cap_max=650.0, v_cap=45 * DEG),
                 "elbow_flex": dict(cap_min=120.0, cap_max=450.0, v_cap=50 * DEG),
                 "wrist_flex": dict(cap_min=100.0, cap_max=250.0, v_cap=80 * DEG)}
-LeadDefault = {"comp": 0.6, "free": 0.9}
-FrictionAssistDefault = 0.5
+# At the validated maximum (GuideParams c_comp_max, c_free_max, k_f_max): 2026-11-03, the real arm pushed back too hard at
+# 0.6 and 0.5; on the plant 0.8 and 0.7 take 15-45 % less hand force on the lift, elbow and wrist.
+LeadDefault = {"comp": 0.8, "free": 0.9}
+FrictionAssistDefault = 0.7
 AlphaDefault = 0.95
 
 
@@ -185,7 +192,7 @@ def JointRoom(Joint: str, PresentRad: float, Limits: dict[str, tuple[float, floa
 
 def PlanSweeps(PresentRad: dict[str, float], Limits: dict[str, tuple[float, float]], Joints=SweepOrder,
                HalfSpan: dict[str, float] | None = None, Speeds: tuple | None = None, RunNames=Runs,
-               Spin=SpinJoints) -> tuple[list[Segment], list[str]]:
+               Spin=()) -> tuple[list[Segment], list[str]]:
     """The calibration's segments from where the arm holds, and the joints refused for want of room (plain words).
     Speeds: every joint's sweep speeds (default: each joint's JointSpeeds)."""
     HalfSpan = {**SweepHalfSpanDeg, **(HalfSpan or {})}
@@ -521,9 +528,21 @@ def Bands(Samples: list[Sample], Joint: str, VCal: float, ReferenceRaw: dict[str
     return Out
 
 
+def KeptEntry(Joint: str, Old: dict | None, VCal: float) -> tuple[dict, str]:
+    """What a joint the calibration did not sweep keeps, and where it came from: the last saved calibration's values
+    (its k_v, a back-EMF, scaled to this supply), or the motor's back-EMF prior with no friction assist, where the joint
+    just floats under the hand (HandGuideLaw.band_top)."""
+    Was = ((Old or {}).get("Joints") or {}).get(Joint) if (Old or {}).get("Version") == CalibrationVersion else None
+    if isinstance(Was, dict) and "k_v" in Was and "f_kin" in Was and Old.get("VCal"):
+        return {**Was, "k_v": round(float(Was["k_v"]) * float(Old["VCal"]) / VCal, 1)}, "the last calibration"
+    return ({"k_v": round(L.kv_prior(VCal), 1), "f_kin": 0.0, "c_lead": LeadDefault["free"], "k_f": FrictionAssistDefault,
+             "v_hi_deg_s": round(math.degrees(L.FREE_DEFAULTS[Joint]["v_hi"]))}, "built-in values")
+
+
 def Fit(Samples: list[Sample], SpinDowns: dict[str, dict[float, float]], Volts: list[float], Fingerprint: dict,
-        ReferenceRaw: dict[str, int], Joints=SweepOrder) -> tuple[dict | None, list[str], dict]:
-    """(the calibration data to save, or None; the reasons it was not accepted; the measurements, for the report)."""
+        ReferenceRaw: dict[str, int], Joints=SweepOrder, Old: dict | None = None) -> tuple[dict | None, list[str], dict]:
+    """(the calibration data to save, or None; the reasons it was not accepted; the measurements, for the report).
+    Old: the calibration saved so far, for what the joints not swept keep (KeptEntry)."""
     Problems: list[str] = []
     Report: dict[str, Any] = {"joints": {}}
     if not Samples:
@@ -534,9 +553,8 @@ def Fit(Samples: list[Sample], SpinDowns: dict[str, dict[float, float]], Volts: 
     Report["v_cal"] = round(VCal, 2)
     Spread = (max(Volts) - min(Volts)) if Volts else 0.0
     Report["supply_spread_v"] = round(Spread, 2)
-    if Spread > SupplyHeldV:
-        Problems.append(f"the servo supply moved {Spread:.1f} V during the calibration (at most {SupplyHeldV:.1f} V): "
-                        "check the 12 V supply and its cable, then calibrate again")
+    # Only reported (Aaran 2026-11-03: it read 1.4 V on a run whose measurements were clean; loads are scaled to VCal).
+    Report["supply_moved"] = Spread > SupplyHeldV
     Joints_: dict[str, dict] = {}
     Rows, Ys, RowPose = [], [], []
     BandsBy: dict[str, dict] = {}
@@ -656,12 +674,15 @@ def Fit(Samples: list[Sample], SpinDowns: dict[str, dict[float, float]], Volts: 
                         f"({Verdicts}): calibrate again")
     if any(J in Joints for J in SpinJoints) and not Verdicts:
         Problems.append("the spin-down was not measured")
+    for Joint in KeptJoints:
+        if Joint not in Joints_:
+            Joints_[Joint], Report.setdefault("kept", {})[Joint] = KeptEntry(Joint, Old, VCal)
     Report = Finite(Report)
     if Problems or P is None:
         return None, Problems, Report
     Data = {"Version": CalibrationVersion, "HandGuideVersion": "guide-v1",
             "CalibratedAt": time.strftime("%Y-%m-%dT%H:%M:%S"), "VCal": round(VCal, 3),
             "Model": [float(V) for V in P], "Alpha": AlphaDefault, "Joints": Joints_,
-            "CoastBrakes": next(iter(Verdicts.values())) == "brakes" if Verdicts else False,
+            "CoastBrakes": next(iter(Verdicts.values())) == "brakes" if Verdicts else bool((Old or {}).get("CoastBrakes", False)),
             "Fingerprint": Fingerprint, "Report": Report}
     return Data, [], Report

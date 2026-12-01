@@ -4,8 +4,9 @@ from unittest.mock import patch
 import bridge_server as Bridge
 from TestSafety import MakeController
 
-# Gripper raw 642 is closed (target_fraction 0.0) and 2242 open; closing lowers the raw.
-GripperOpenRaw = 2000
+# Gripper raw 595 is closed (target_fraction 0.0) and 1995 open (gui_limits.json since d2bbaa3, 2026-11-10; before it 642..1957,
+# and the stock jaws 642..2242); closing lowers the raw. 1900: open, inside the limit.
+GripperOpenRaw = 1900
 
 
 def GripperController(Raw=GripperOpenRaw):
@@ -83,8 +84,10 @@ class MotorProtectionTests(unittest.TestCase):
                 Self.assertEqual(State["servos"]["gripper"]["target_raw"], Object)
                 Self.assertTrue(State["servos"]["gripper"]["grasp_hold"])
                 Self.assertEqual([(Event["kind"], Event["joint"]) for Event in Events], [("grasp_hold", "gripper")])
+                # Commanded fully closed: the gripper's limit (gui_limits.json: 642 until d2bbaa3, 595 since 2026-11-10).
                 Self.assertEqual({Key: Events[0]["details"][Key] for Key in ("present_raw", "goal_raw", "commanded_raw")},
-                                 {"present_raw": Object, "goal_raw": Object - Bridge.GRIPPER_GRASP_SQUEEZE_RAW, "commanded_raw": 642})
+                                 {"present_raw": Object, "goal_raw": Object - Bridge.GRIPPER_GRASP_SQUEEZE_RAW,
+                                  "commanded_raw": Controller._fraction_to_raw(Gripper, 0.0)})
                 # Held for good. The object springs back a little once the jaws stop pushing at full
                 # torque; the hold loop does not stream them back into it, and nothing trips.
                 Bus.writes.clear()

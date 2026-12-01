@@ -5,7 +5,12 @@ import { test as Test } from 'node:test';
 import Assert from 'node:assert/strict';
 import Path from 'node:path';
 import { fileURLToPath as FilePath } from 'node:url';
-import { PinnedHome } from './UiTestLib.mjs';
+// (2026-11-07: the arm wears the soft gripper since b6329b9. This suite replays what the planner did with the stock jaws,
+// so the current lib is bundled on their geometry: UiTestLib.mjs StockGripper, 11496b1's CAD, collision and gripper files
+// and GripperProfiles.stock.)
+// (And on the CAD alignment its recorded servo steps were read through, v4: UiTestLib.mjs RecordedAlignment, since d2bbaa3,
+// Aaran 2026-11-10, alignment v6.)
+import { PinnedHome, RecordedAlignment, StockGripper } from './UiTestLib.mjs';
 
 // Replays of recorded grasp runs against the GRASP PLAN (src/lib/GraspPlan.ts) and its steps
 // (src/lib/AiMeasurements.ts): the recorded measurements and servo raws, and where the real arm
@@ -35,7 +40,7 @@ const Bundle = await Build({ stdin: { contents: ReadFile(Path.join(Root, 'src/Ap
   + '\nexport { SnapAiTarget } from "./lib/AiTargetSnap";'
   + '\nexport { INITIAL_SERVOS, IK_JOINTS, angleFromRawValue, currentAngles, forwardKinematics, fractionToRaw, mirrorDisplayPoint,'
   + ' modelPointFromDisplayPoint, rawFromAngle, rawToFraction, solveIkPreview, wristPitchFromAngles } from "./lib/robotModel";',
-  resolveDir: Path.join(Root, 'src'), loader: 'tsx' }, bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.css': 'empty' }, plugins: [PinnedHome], logLevel: 'error' });
+  resolveDir: Path.join(Root, 'src'), loader: 'tsx' }, bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.css': 'empty' }, plugins: [PinnedHome, RecordedAlignment, StockGripper], logLevel: 'error' });
 globalThis.window ??= { location: { hostname: 'localhost' } };
 const Module = { exports: {} };
 new Function('require', 'module', 'exports', Bundle.outputFiles[0].text)(CreateRequire(import.meta.url), Module, Module.exports);
@@ -144,17 +149,17 @@ function OnTheArm(Plan, Can, OffsetCm, Along = 0) {
 // planned it (the finger offset 1.5 and the sag, the closing as before), and as the 2026-10-01 fix planned it (As1001: that
 // day's calibration put the real fixed finger 1.7 cm nearer the can than the arm model, GraspRules.FixedFingerOffsetCm; the
 // calibration of 2026-10-02 21:09 shows none, and 2026-10-03 added the straddle and the preferred wrist pitch: the replays below
-// hold that fix to its run).
+// hold that fix to its run). All of them planned the fixed pad 1.0 cm out (GraspRules.FixedJawClearanceCm before 2026-11-10's 0.7).
 const With = (Changes, Make) => {
   const Saved = Object.fromEntries(Object.keys(Changes).map(Name => [Name, Rules[Name]]));
   Object.assign(Rules, Changes);
   try { return Make(); } finally { Object.assign(Rules, Saved); }
 };
-const AsLive = Make => With({ FixedFingerOffsetCm: 0, GraspSagCm: 0, StrictClosing: false, StraddleRoundObjects: false, PreferredPitchDeg: null, BestEffort: false, DeepGrasp: false, FixedJawExtraStandoffCm: 0 }, Make);
+const AsLive = Make => With({ FixedFingerOffsetCm: 0, GraspSagCm: 0, StrictClosing: false, StraddleRoundObjects: false, PreferredPitchDeg: null, BestEffort: false, DeepGrasp: false, FixedJawExtraStandoffCm: 0, FixedJawClearanceCm: 1.0 }, Make);
 // The two passes before the best-effort one (GraspRules.BestEffort false, 2026-10-04): their refusals.
 const Strictly = Make => With({ BestEffort: false }, Make);
-const AsBefore = Make => With({ FixedFingerOffsetCm: 1.5, GraspSagCm: 0.45, StrictClosing: false, StraddleRoundObjects: false, PreferredPitchDeg: null }, Make);
-const As1001 = Make => With({ FixedFingerOffsetCm: 1.7, StraddleRoundObjects: false, PreferredPitchDeg: null }, Make);
+const AsBefore = Make => With({ FixedFingerOffsetCm: 1.5, GraspSagCm: 0.45, StrictClosing: false, StraddleRoundObjects: false, PreferredPitchDeg: null, FixedJawClearanceCm: 1.0 }, Make);
+const As1001 = Make => With({ FixedFingerOffsetCm: 1.7, StraddleRoundObjects: false, PreferredPitchDeg: null, FixedJawClearanceCm: 1.0 }, Make);
 const ReachIn = (Frame, Servos) => { const Can = CanOf(Frame);
   return Api.TaskObjectReachability(Can, { Servos, ElbowMode: 'up' }, { Others: Api.NeighbourObjects(Frame, Can), Kind: 'can' }); };
 const Live = AsLive(() => ReachIn(Frame0536, Snapshot(Raws.Home))), LivePlan = Live.Plan;
@@ -272,7 +277,10 @@ Test('the grasp point is printed the arm\'s sag above where the jaws close: the 
   const StepAt = Tip => MotionIn(Api.TaskObjectLine(State(Now, Can), Tip, { GripperFraction: 0.8, Closed: false }));
   for (const Tip of [Stop, NowPlan.Grasp, { ...NowPlan.Grasp, z: Closes - Rules.CloseBelowCm + 0.02 }]) Assert.deepEqual(StepAt(Tip), Close, JSON.stringify(Tip));
   const Low = { ...NowPlan.Grasp, z: Closes - Rules.CloseBelowCm - 0.1 };
-  Assert.deepEqual(StepAt(Low), { move_delta_cm: { left: 0, farther: 0, up: Number((NowPlan.Grasp.z - Low.z).toFixed(1)) } }, 'lower than that, not holding the grasp point: rise to it');
+  // Demo band-aid (2026-11-20): a little lower (on the table) closes too; only well below (over 2.5 cm) rises.
+  Assert.deepEqual(StepAt(Low), Close, 'a little lower than that: closes there');
+  const WellBelow = { ...NowPlan.Grasp, z: NowPlan.Grasp.z - 3 };
+  Assert.deepEqual(StepAt(WellBelow), { move_delta_cm: { left: 0, farther: 0, up: 3 } }, 'well below, not holding the grasp point: rise to it');
   // The model is told the corrections, how deep the push leaves it, and why.
   const Line = Api.TaskObjectLine(State(Now, Can), TipOf(Snapshot(Raws.Home)), { GripperFraction: 0.8, Closed: false });
   Assert.match(Line, /The GRASP POINT is 2\.7 cm outside its left-near side as the camera measured it: the real fixed finger stands about 1\.7 cm nearer the can than the arm model puts it \(it pushed a can it was planned 1\.2 cm from\), so the real finger comes down 1\.0 cm from it \(the app checked the way down with it 0\.4 cm nearer still\); do not move the tip toward the can to close that gap\./);
@@ -426,7 +434,7 @@ Test('a miss whose clean re-measure plans no grasp keeps the missed plan: the cl
 
 Test('where no wrist pitch or height keeps the can inside the fixed finger\'s tip, the app plans as before and tells the model what that plan lacks', () => {
   const Can = CanOf(Frame0536);
-  const Short = With({ FingertipMarginCm: 1.5, FixedFingerOffsetCm: 1.7, StraddleRoundObjects: false, PreferredPitchDeg: null }, () => ReachIn(Frame0536, Snapshot(Raws.Home)));
+  const Short = With({ FingertipMarginCm: 1.5, FixedFingerOffsetCm: 1.7, StraddleRoundObjects: false, PreferredPitchDeg: null, FixedJawClearanceCm: 1.0 }, () => ReachIn(Frame0536, Snapshot(Raws.Home)));
   const Plan = Short.Plan;
   Assert.equal(Short.Kind, 'graspable', Short.Text);
   Assert.deepEqual([Plan.Pitch, Plan.RaiseCm], [BeforePlan.Pitch, BeforePlan.RaiseCm], 'planned as before');
@@ -502,10 +510,10 @@ Test('18:53 "grab the can": the recorded plan, stops and NEXT STEP replay as log
   Assert.match(Line, /NEXT STEP of the grasp \(tip now X 7\.6, Y 31\.1, Z 11\.9; gripper 80% open\): the arm holds the HOVER POINT but its tip stopped 0\.5 cm toward the can and 0\.1 cm across from where the GRASP PLAN puts the fixed jaw .* Do not descend from here: go to the hover point aimed 0\.7 cm past it, away from the can, so the arm stops at it: "motion_proposal":\{"target_cm":\{"x":8\.7,"y":30\.5,"z":12\.7\},"wrist_pitch_degrees":-18\.1\}\. Copy it exactly \(one step per motion, never skipping ahead\)/);
   Assert.deepEqual([Step.Json, Step.Target, Step.Pitch], [AimJson, { x: 8.7, y: 30.5, z: 12.7 }, -18.1]);
   // The prompt's last line repeats it.
-  Assert.match(Api.NextStepReminder(Step, 'can'), /^NEXT STEP TO COPY \(from the TASK OBJECT line; the app refuses any other move near the can\): "motion_proposal":\{"target_cm":\{"x":8\.7,"y":30\.5,"z":12\.7\},"wrist_pitch_degrees":-18\.1\}\./);
+  Assert.match(Api.NextStepReminder(Step, 'can'), /^NEXT STEP TO COPY \(from the TASK OBJECT line; the app warns the human about any other move near the can\): "motion_proposal":\{"target_cm":\{"x":8\.7,"y":30\.5,"z":12\.7\},"wrist_pitch_degrees":-18\.1\}\./);
 });
 
-Test('18:54:53: the descent from the hover point the arm stopped off is refused, its approved revision too, each with the NEXT STEP\'s JSON verbatim; the step itself passes', () => {
+Test('18:54:53: the descent from the hover point the arm stopped off is warned about, its approved revision too, each with the NEXT STEP\'s JSON verbatim; the step itself passes', () => {
   const Hover = Snapshot(Raws1853.Hover);
   const { Step, Grasp, Guard } = CheckIn1853(Hover, { Point: Plan1853.Hover, Pitch: Plan1853.HoverPitch });
   const NoStep = { ...Guard, Step: null };
@@ -513,18 +521,20 @@ Test('18:54:53: the descent from the hover point the arm stopped off is refused,
   for (const Up of [-5.9, -5.1]) {
     const Reply = { move_delta_cm: { left: 0, farther: 0, up: Up }, wrist_pitch_degrees: -18.1 };
     const Now = Propose1853(Hover, Reply, Guard, Grasp);
-    Assert.equal(Now.Check.possible, false, `up ${Up}`);
-    Assert.equal(Now.Motion.snap.Kind, 'refused', 'refused by the snap, never moved');
-    Assert.equal(Now.Check.issues.length, 1, Now.Check.issues.join(' | '));
-    const [Why] = Now.Check.issues;
+    // 2026-11-08: the NEXT STEP rule warns the human on the approval card; neither the snap nor the validator refuses it.
+    Assert.equal(Now.Check.possible, true, `up ${Up}: ${Now.Check.issues.join(' | ')}`);
+    Assert.notEqual(Now.Motion.snap.Kind, 'refused', 'not refused by the snap');
+    Assert.equal(Now.Check.warnings.length, 1, Now.Check.warnings.join(' | '));
+    const [Why] = Now.Check.warnings;
     Assert.ok(Why.startsWith(Api.NextStepRefusalLead), Why);
     Assert.match(Why, /^That move is not the NEXT STEP, and it ends low beside the can \(within 3 cm of it, below its top \+ 1 cm\), where the app accepts only the NEXT STEP or a move up and away from the can\. Copy the NEXT STEP's motion_proposal exactly: "motion_proposal":\{"target_cm":\{"x":8\.7,"y":30\.5,"z":12\.7\},"wrist_pitch_degrees":-18\.1\}\. The step, with why: NEXT STEP of the grasp \(tip now X 7\.6/);
     Assert.ok(Why.includes(`"motion_proposal":${Step.Json}`) && Why.includes(Step.Text), 'the step and its JSON, verbatim');
     Assert.match(Why, /If you think the NEXT STEP is wrong, reply task_status "ask" with motion_proposal null and say why\.$/);
     // Without the step (as live): the revision passed, and was approved.
     const Before = Propose1853(Hover, Reply, NoStep, Grasp);
-    if (Up === -5.1) Assert.equal(Before.Check.possible, true, `as live: ${Before.Check.issues.join(' ')}`);
-    else Assert.match(Before.Check.issues.join(' '), /0\.8 cm deeper than the GRASP PLAN's grasp point Z 6\.8 beside the can\. .*use the GRASP PLAN: hover point X 8\.1, Y 30\.9, Z 12\.7/);
+    Assert.equal(Before.Check.possible, true, `as live: ${Before.Check.issues.join(' ')}`);
+    if (Up === -5.1) Assert.deepEqual(Before.Check.warnings, [], 'as live');
+    else Assert.match(Before.Check.warnings.join(' '), /0\.8 cm deeper than the GRASP PLAN's grasp point Z 6\.8 beside the can\. .*use the GRASP PLAN: hover point X 8\.1, Y 30\.9, Z 12\.7/);
   }
   // The step, copied exactly (and as the app would offer it), passes; the hover point the arm already holds too (it is no
   // descent: the no-op rule handles a repeat), and a move up and away.
@@ -536,10 +546,11 @@ Test('18:54:53: the descent from the hover point the arm stopped off is refused,
   const Offered = Api.ParseResponse(`{"response_to_user":"","task_status":"continue","motion_proposal":${Step.Json}}`, Anchor(Hover), Hover);
   Assert.equal(Offered.taskStatus, 'continue');
   Assert.equal(Api.Validate({ ...Offered.motion, guard: Guard }, 'up', Hover, [], undefined, { Object: Can1853, State: Grasp, Plan: Plan1853 }, Guard).possible, true);
-  // Any other descent beside the can, sideways or straight, is refused the same way; one from far off ends far off and is not held to it.
+  // Any other descent beside the can, sideways or straight, is warned about the same way; one from far off ends far off and is not held to it.
   for (const Delta of [{ left: 0.5, farther: -0.4, up: -5.1 }, { left: -1, farther: 1, up: -3 }, { left: 0, farther: 0, up: -2.5 }]) {
-    const Why = Propose1853(Hover, { move_delta_cm: Delta, wrist_pitch_degrees: -18.1 }, Guard, Grasp).Check.issues.join(' ');
-    Assert.ok(Why.includes(Api.NextStepRefusalLead), `${JSON.stringify(Delta)}: ${Why}`);
+    const { Check } = Propose1853(Hover, { move_delta_cm: Delta, wrist_pitch_degrees: -18.1 }, Guard, Grasp);
+    Assert.ok(!Check.issues.some(Issue => Issue.includes(Api.NextStepRefusalLead)), `${JSON.stringify(Delta)}: ${Check.issues.join(' ')}`);
+    Assert.ok(Check.warnings.join(' ').includes(Api.NextStepRefusalLead), `${JSON.stringify(Delta)}: ${Check.warnings.join(' ')}`);
   }
   Assert.equal(Api.NextStepReason(Guard, { x: 20, y: 30, z: 2 }, -40, TipOf(Hover), -10), null, 'far from the can');
 });
@@ -558,7 +569,7 @@ Test('the NEXT STEP rule lets the legitimate moves through: the steps, rising ou
   const HomeTarget = Api.mirrorDisplayPoint(Api.HomeTarget);
   Assert.equal(Api.NextStepReason(Guard, HomeTarget, Api.HomeTarget.wristPitch, Start, HomeTarget.z - Start.z), null, 'Home');
   // At the bottom after that descent (18:55:06): the step rises straight up; the rise passes, so does a part of it and a rise
-  // away from the can; staying low (sideways, or deeper) is refused.
+  // away from the can; staying low (sideways, or deeper) is warned about (2026-11-08: no longer refused).
   const Bottom = CheckIn1853(Low, { Point: { x: 7.6, y: 31.1, z: 6.8 }, Pitch: -18.1 });
   Assert.deepEqual(MotionIn(Bottom.Line), { move_delta_cm: { left: 0, farther: 0, up: 6.5 } });
   Assert.match(Bottom.Line, /the tip is below the can's top but not at the grasp point: rise straight up first/);
@@ -569,7 +580,9 @@ Test('the NEXT STEP rule lets the legitimate moves through: the steps, rising ou
   }
   for (const [Name, Reply] of [['sideways, low', { move_delta_cm: { left: 0.5, farther: -0.3, up: 0 } }], ['deeper', { move_delta_cm: { left: 0, farther: 0, up: -0.3 } }],
     ['up toward the can', { move_delta_cm: { left: -1, farther: 1, up: 1 } }]]) {
-    Assert.ok(Propose1853(Low, Reply, Bottom.Guard, Bottom.Grasp).Check.issues.some(Issue => Issue.includes(Api.NextStepRefusalLead)), Name);
+    const { Check } = Propose1853(Low, Reply, Bottom.Guard, Bottom.Grasp);
+    Assert.ok(!Check.issues.some(Issue => Issue.includes(Api.NextStepRefusalLead)), `${Name}: ${Check.issues.join(' ')}`);
+    Assert.ok(Check.warnings.some(Warning => Warning.includes(Api.NextStepRefusalLead)), Name);
   }
   // At the re-aimed hover point (18:55:49) the step descends; the model's copy of it (as recorded) passes.
   const Aimed = Snapshot(Raws1853.Aimed);
@@ -578,8 +591,9 @@ Test('the NEXT STEP rule lets the legitimate moves through: the steps, rising ou
   Assert.equal(Propose1853(Aimed, { move_delta_cm: { left: -0.4, farther: 0.3, up: -5.3 }, wrist_pitch_degrees: -18.1 }, AtAim.Guard, AtAim.Grasp).Check.possible, true);
   // The same point as an absolute copy (target_cm, the 0.1 cm rounding apart) passes too; 0.5 cm off it does not.
   Assert.equal(Propose1853(Aimed, { target_cm: Plan1853.Grasp, wrist_pitch_degrees: -18.1 }, AtAim.Guard, AtAim.Grasp).Check.possible, true);
-  Assert.ok(Propose1853(Aimed, { target_cm: { ...Plan1853.Grasp, x: Plan1853.Grasp.x - 0.5 }, wrist_pitch_degrees: -18.1 }, AtAim.Guard, AtAim.Grasp).Check.issues
-    .some(Issue => Issue.includes(Api.NextStepRefusalLead)), 'off the step');
+  const OffStep = Propose1853(Aimed, { target_cm: { ...Plan1853.Grasp, x: Plan1853.Grasp.x - 0.5 }, wrist_pitch_degrees: -18.1 }, AtAim.Guard, AtAim.Grasp).Check;
+  Assert.ok(!OffStep.issues.some(Issue => Issue.includes(Api.NextStepRefusalLead)), `off the step: ${OffStep.issues.join(' ')}`);
+  Assert.ok(OffStep.warnings.some(Warning => Warning.includes(Api.NextStepRefusalLead)), 'off the step');
   // At the bottom of that descent (18:56:33): the close and lift, as recorded, passes.
   const Aligned = Snapshot(Raws1853.Aligned);
   const AtGrasp = CheckIn1853(Aligned, { Point: { x: 8.1, y: 30.9, z: 6.8 }, Pitch: -18.1 });
@@ -597,15 +611,18 @@ Test('the app\'s planned step: what the card, the chat and the next check-in say
 });
 
 Test('the grasp gap: the 18:53 can planned at the user\'s gap; too small for the checks, refused with why and the setting named', () => {
-  const At = Cm => As1001(() => Api.TaskObjectReachability(Can1853, { Servos: Snapshot(Raws1853.Home), ElbowMode: 'up', ClearanceCm: Cm },
-    { Others: Api.NeighbourObjects(Frame1853, Can1853), Kind: 'can' }));
+  // (With no extra standoff, as on 2026-10-01: de4c85a's 1.27 cm, Aaran 2026-11-11, plans the 0.5 cm setting with the pad 1.77 cm
+  // out, where 986e989's 2.54 fell back to none.)
+  const At = Cm => With({ FixedJawExtraStandoffCm: 0 }, () => As1001(() => Api.TaskObjectReachability(Can1853, { Servos: Snapshot(Raws1853.Home), ElbowMode: 'up', ClearanceCm: Cm },
+    { Others: Api.NeighbourObjects(Frame1853, Can1853), Kind: 'can' })));
   // The pad c outside the can where the real fixed finger meets it, measured along the jaw axis at the grasp point.
   const PadGap = Plan => { const Real = Api.PlanArmPrism(Plan), U = Plan.JawAxis;
     return Math.min(...Real.Footprint.map(P => (P.x - Plan.Grasp.x) * U.x + (P.y - Plan.Grasp.y) * U.y)); };
   // The default: the plan as without the setting, and as logged.
   const Default = At(1.0).Plan;
   Assert.deepEqual([Default.Grasp, Default.Pitch, Default.ClearanceCm], [Plan1853.Grasp, Plan1853.Pitch, 1]);
-  Assert.equal(Plan1853.ClearanceCm, Rules.FixedJawClearanceCm);
+  // (The default then: 1.0, as As1001 plans it; 0.7 since 26d75ef, Aaran 2026-11-10: grasp a little closer.)
+  Assert.equal(Plan1853.ClearanceCm, 1.0);
   // 0.8: the pad 0.2 cm nearer the can (planned again: a flatter wrist, 0.5 cm lower), every check passed; the model is told the gap.
   const Near = At(0.8);
   Assert.equal(Near.Kind, 'graspable', Near.Text);
@@ -618,7 +635,8 @@ Test('the grasp gap: the 18:53 can planned at the user\'s gap; too small for the
   Assert.match(Line, /The GRASP POINT is 2\.5 cm outside its left-near side as the camera measured it: [^\n]*so the real finger comes down 0\.8 cm from it/);
   // 0.5 and 0.7: no pitch keeps the fixed finger 0.5 cm clear on the way down if the real one stands 0.4 cm nearer than
   // planned: refused, with the reason and the setting named, for the model and for the user. (0.3, below the planner's own
-  // 0.5 cm margin, is no longer a setting: GraspGap.ts MinCm.)
+  // 0.5 cm margin, is no longer a setting: GraspGap.ts MinCm.) 0.7 is the default since 26d75ef (Aaran 2026-11-10; 1.0
+  // before): refused the same, and a gap at the default is not named (GraspGap.ts GraspGapHint: null at the default).
   for (const [Cm, Why] of [[0.5, /the fixed finger would come within 0\.4 cm of the coffee cup if the real fixed finger stood 0\.4 cm nearer it than planned/],
     [0.7, /of the way down from the hover point the fixed finger would come within 0\.\d cm of the coffee cup if the real fixed finger stood 0\.4 cm nearer it than planned/]]) {
     // (The best-effort pass plans it anyway, warned that the fixed finger may push it on the way down.)
@@ -627,9 +645,15 @@ Test('the grasp gap: the 18:53 can planned at the user\'s gap; too small for the
     Assert.equal(Small.Kind, 'ungraspable', `${Cm}: ${Small.Text}`);
     Assert.deepEqual([Small.Refusal.Code, Small.Refusal.GapCm], ['path', Cm], `${Cm}`);
     Assert.match(Small.Refusal.Text, Why, `${Cm}`);
-    Assert.ok(Small.Refusal.Text.endsWith(`; the grasp gap at the fixed finger is set to ${Cm.toFixed(1)} cm in Settings (the default is 1.0 cm): a wider gap may plan it`), Small.Refusal.Text);
-    Assert.match(Small.Refusal.Advice, new RegExp(`Or widen the grasp gap: the grasp gap at the fixed finger is set to ${Cm.toFixed(1).replace('.', '\\.')} cm in Settings`));
-    Assert.match(Small.Text, /^NOT GRASPABLE \(36\.9 cm from the right arm's pan axis\): /);
+    if (Cm === Rules.FixedJawClearanceCm) Assert.doesNotMatch(`${Small.Refusal.Text} ${Small.Refusal.Advice}`, /grasp gap at the fixed finger is set to/, `${Cm}`);
+    else {
+      // (The default: GraspRules.FixedJawClearanceCm, 0.7 since 26d75ef, Aaran 2026-11-10; 1.0 before.)
+      Assert.ok(Small.Refusal.Text.endsWith(`; the grasp gap at the fixed finger is set to ${Cm.toFixed(1)} cm in Settings (the default is ${Rules.FixedJawClearanceCm.toFixed(1)} cm): a wider gap may plan it`), Small.Refusal.Text);
+      Assert.match(Small.Refusal.Advice, new RegExp(`Or widen the grasp gap: the grasp gap at the fixed finger is set to ${Cm.toFixed(1).replace('.', '\\.')} cm in Settings`));
+    }
+    // (Since fdccf01, 2026-11-01, "always try": where the arm still reaches beside it the line is NO CHECKED GRASP PLAN with the
+    // refusal, then TRY ANYWAY; this suite was not run since. The refusal and its words, above, are as before.)
+    Assert.match(Small.Text, /^(NOT GRASPABLE \(36\.9 cm from the right arm's pan axis\): |NO CHECKED GRASP PLAN \(.*\)\. TRY ANYWAY)/);
   }
 });
 
@@ -696,11 +720,11 @@ Test('18:56:43: the missed close and lift is caught where the jaws closed, the k
   Assert.deepEqual(MotionIn(Api.TaskObjectLine(Missed, { ...Tip, z: Plan1853.Hover.z - 1.04 }, { ...Grasp, Held: null })), { move_delta_cm: { left: 0, farther: 0, up: 1.1 } });
 });
 
-Test('the NEXT STEP TO COPY line, and its claim that the app refuses other moves, come only with a step the guard holds', () => {
+Test('the NEXT STEP TO COPY line, and its claim that the app warns about other moves, come only with a step the guard holds', () => {
   const Hover = Snapshot(Raws1853.Hover);
   const { Step, Guard } = CheckIn1853(Hover, { Point: Plan1853.Hover, Pitch: Plan1853.HoverPitch });
   Assert.ok(Guard.Step === Step);
-  Assert.match(Api.NextStepReminder(Guard.Step, 'can'), /^NEXT STEP TO COPY \(from the TASK OBJECT line; the app refuses any other move near the can\)/);
+  Assert.match(Api.NextStepReminder(Guard.Step, 'can'), /^NEXT STEP TO COPY \(from the TASK OBJECT line; the app warns the human about any other move near the can\)/);
   // NextStepReason holds no step for a contact task, an object the jaws hold, or a grasp with no plan: neither does the guard.
   for (const [Name, Other] of [['a contact task', Api.BuildGraspGuard(Frame1854, { ...Task1853, Intent: 'contact' }, false, Step)],
     ['the object in the jaws', Api.BuildGraspGuard(Frame1854, Task1853, true, Step)], ['no GRASP PLAN', Api.BuildGraspGuard(Frame1854, { ...Task1853, Plan: null }, false, Step)]]) {
@@ -762,8 +786,13 @@ const Frame1447 = [Obj('mouse', 16.44, 108.96, 1.1, 3.87, [9.2, 5.1], 1.32, 0.99
   Obj('tape roll', 10.77, 29.1, -3.43, -0.89, [7.9, 5.8], -3.17, 1, Desk1003()),
   Obj('phone', 21.72, 71.67, -0.89, 0.33, [9.2, 1.3], -0.78, 1, Desk1003({ extrapolated: true, outsideCalibrationCm: 42.4 })),
   Obj('white cup', 11.47, 30.82, -3.25, 4.52, [3.6, 6.7], -3.06, 0.919, Desk1003({ outsideCalibrationCm: 1.3 }))];
+// The 2026-10-03 replays plan with that day's rules, as the 2026-10-01 ones above: the fixed-jaw gap 1.0 cm (0.7 since 26d75ef,
+// Aaran 2026-11-10: grasp a little closer; that commit pinned the 10-01 replays and left these), no extra standoff (986e989,
+// 2026-10-25; the 2.54 cm these pins were last run with fell back to none here, the 1.27 of de4c85a fits 0.5 cm), and no
+// wrist preset (31cc857, Aaran 2026-11-11: Auto plans the upright can and pill bottle level, not nearest the preferred -60).
+const As1003 = Make => With({ FixedJawClearanceCm: 1.0, FixedJawExtraStandoffCm: 0, WristPreset: null }, Make);
 const Reach1003 = Frame => { const Can = CanOf(Frame);
-  return Api.TaskObjectReachability(Can, { Servos: Home1003, ElbowMode: 'up' }, { Others: Api.NeighbourObjects(Frame, Can), Kind: 'can' }); };
+  return As1003(() => Api.TaskObjectReachability(Can, { Servos: Home1003, ElbowMode: 'up' }, { Others: Api.NeighbourObjects(Frame, Can), Kind: 'can' })); };
 // The real can: a 6.6 cm drink can where the depth camera saw it at the grasp pose, and after the close.
 const SeenCan1003 = { x: -4.0, y: 30.8 }, AfterClose1003 = { x: 0.6, y: 32.4 };
 const RealCan1003 = (Centre = SeenCan1003) => ({ Label: 'can', BaseZ: -3.37, TopZ: 8.3, SupportZ: -3.24, Centre, SizeCm: [TrueCanCm, TrueCanCm],
@@ -889,7 +918,7 @@ const Screen1003 = (Frame, Label, Kind) => {
   const Context = { Servos: Home1003, ElbowMode: 'up', ExtraStandoffCm: 0, Others: Api.NeighbourObjects(Frame, Task).map(Other => Api.GraspPrism(Other)).filter(Boolean),
     Scan: Point => Api.ReachScan(Point, { Servos: Home1003, ElbowMode: 'up' }).Pitch };
   const Prism = Api.GraspPrism(Task, Kind);
-  return Api.ScreenPitches(Prism, Context.Scan(Api.modelPointFromDisplayPoint({ ...Prism.Centre, z: (Prism.BaseZ + Prism.TopZ) / 2 })), Context);
+  return As1003(() => Api.ScreenPitches(Prism, Context.Scan(Api.modelPointFromDisplayPoint({ ...Prism.Centre, z: (Prism.BaseZ + Prism.TopZ) / 2 })), Context));
 };
 // 16:40:18 "pick up the pill bottle" (vision record 188): planned live at wrist -32.1 (GRASP POINT X 3, Y 31.1, Z 2.1).
 const Frame1640 = [Obj('phone', -1.66, 33.76, -2.28, 6.6, [13.4, 15.7], -2.08, 0.963, Desk1003()),
@@ -913,7 +942,7 @@ Test('2026-10-03: the wrist as near the preferred -60 deg as the grip allows: th
   const Pill = Screen1003(Frame1640, 'pill bottle', 'pill bottle');
   const Grip = Pitch => Pill.reduce((A, B) => (Math.abs(B.Pitch - Pitch) < Math.abs(A.Pitch - Pitch) ? B : A)).Verdict.Grip3DDeg;
   Assert.ok(Grip(-60) > 45 && Grip(-45) > 30 && Grip(-20) < 21, `${Grip(-60)}, ${Grip(-45)}, ${Grip(-20)}`);
-  const Reach = Api.TaskObjectReachability(Frame1640[1], { Servos: Home1003, ElbowMode: 'up' }, { Others: Api.NeighbourObjects(Frame1640, Frame1640[1]), Kind: 'pill bottle' });
+  const Reach = As1003(() => Api.TaskObjectReachability(Frame1640[1], { Servos: Home1003, ElbowMode: 'up' }, { Others: Api.NeighbourObjects(Frame1640, Frame1640[1]), Kind: 'pill bottle' }));
   Assert.equal(Reach.Kind, 'graspable', Reach.Text);
   const Plan = Reach.Plan;
   Assert.ok(Plan.Pitch >= -30 && Plan.Pitch <= -24 && Plan.Closing.Grip3DDeg <= Sweep.SweepRules.MaxLeanDeg, `${Plan.Pitch}, ${Plan.Closing.Grip3DDeg}`);
@@ -936,12 +965,13 @@ Test('2026-10-03: a narrower round object where the can stood is planned with th
   // across the jaws: the moving jaw reaches 1.8 cm past it, still more than the StraddleCm 1.5 the plan must have; with the
   // gap as before, 2 cm.)
   const S = Straddle(Planned.Plan);
-  Assert.equal(Planned.Plan.ExtraStandoffCm, 2.54);
+  Assert.equal(Planned.Plan.ExtraStandoffCm, 1.27);
   Assert.ok(S.FixedCm >= Rules.StraddleGoodCm - 0.05 && S.MovingCm >= Rules.StraddleCm && S.Centre.x > -0.79, JSON.stringify(S));
   const S0 = Straddle(With({ FixedJawExtraStandoffCm: 0 }, () => Plan_(Bottle)).Plan);
   Assert.ok(S0.FixedCm >= Rules.StraddleGoodCm - 0.05 && S0.MovingCm >= Rules.StraddleGoodCm - 0.05 && S0.Centre.x > -0.79, JSON.stringify(S0));
-  // As planned before 2026-10-03 (no straddle): a fingertip grasp, both jaws under 1 cm past its centre.
-  const Old = Straddle(With({ StraddleRoundObjects: false, FixedJawExtraStandoffCm: 0 }, () => Plan_(Bottle)).Plan);
+  // As planned before 2026-10-03 (no straddle, the 1.0 cm gap of then: 0.7 since 26d75ef; no wrist preset: 31cc857): a
+  // fingertip grasp, both jaws under 1 cm past its centre.
+  const Old = Straddle(With({ StraddleRoundObjects: false, FixedJawExtraStandoffCm: 0, FixedJawClearanceCm: 1.0, WristPreset: null }, () => Plan_(Bottle)).Plan);
   Assert.ok(Math.max(Old.FixedCm, Old.MovingCm) < 1.0, JSON.stringify(Old));
   // A 5.5 cm jar (planned as up to 7.3 cm across: a jar may be wider than it reads): no pitch or height let both jaws reach
   // 1.5 cm past its centre before the palm came within its margin (1.0 cm) of it: refused as too wide, with why. As before
@@ -950,7 +980,8 @@ Test('2026-10-03: a narrower round object where the can stood is planned with th
   const Jar = With({ DeepGrasp: false, BestEffort: false }, () => Plan_(JarObject));
   Assert.equal(Jar.Kind, 'ungraspable', Jar.Text);
   Assert.equal(Jar.Refusal.Code, 'wide');
-  Assert.match(Jar.Refusal.Text, /with the fixed jaw 1\.0 cm beside it the jaws cannot reach around it: at wrist -?[\d.]+ deg the palm would come within 1\.0 cm of it on the way down before both jaws reach 1\.5 cm past its centre \(the jaws cannot surround it here\); a grasp with the jaws short of its middle squeezes it out past the finger tips$/);
+  // (The fixed jaw at GraspRules.FixedJawClearanceCm: 0.7 since 26d75ef, Aaran 2026-11-10; 1.0 before.)
+  Assert.match(Jar.Refusal.Text, /with the fixed jaw 0\.7 cm beside it the jaws cannot reach around it: at wrist -?[\d.]+ deg the palm would come within 1\.0 cm of it on the way down before both jaws reach 1\.5 cm past its centre \(the jaws cannot surround it here\); a grasp with the jaws short of its middle squeezes it out past the finger tips$/);
   Assert.equal(Jar.Refusal.Advice, 'Try a narrower object: the jar is too wide for this gripper\'s jaws to reach around before they close.');
   // Deep, the palm lets it in to PalmGapCm: the jaws reach around it, a plan with every check. A 6 cm jar (up to 8 cm) the
   // strict passes refuse as too wide, never planned short; the best-effort pass plans it as measured, warned.

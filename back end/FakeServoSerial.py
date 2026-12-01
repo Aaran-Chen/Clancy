@@ -21,8 +21,18 @@ Step() moves joints in velocity mode at their goal speed and in position mode to
 SYNC_READ (0x82: one status packet per listed servo, in order) and SYNC_WRITE (0x83: no reply) as the hand-guiding loop
 uses them (GuideBus.py); Silent ids answer nothing; the position loop's settings (P 32, D 32, I 0, punch 16, dead zones
 1/1, firmware 3.10) as the arm's servos report them; SetLoad/SetVoltage write the telemetry a test wants the bridge to
-read (Present_Load with its sign in bit 10, as the servo encodes it); Restart(Id) is a brown-out: torque off, Lock 0,
+read (Present_Load with its sign in bit 10, as the servo encodes it); PacketErrors the error byte a servo's status packets
+carry (its protection bits: 32 overload); Restart(Id) is a brown-out: torque off, Lock 0,
 Torque_Limit 1000; OnStep (device, seconds) runs after each Step, for a test's own physics.
+
+The clean torque drop of 2026-11-11 and 2026-11-13 (bridge_server.TorqueReassertVersion): DropTorqueOnModeWrite[Id] = k
+clears that servo's Torque_Enable on its k-th Operating_Mode write from then on, every other register kept (Lock 1, its
+goal, speed, mode and telemetry as they were). As on the arm, the goal writes that follow the mode write do not energise
+it again (it read off a frame later, after the stop's own Goal_Position and Goal_Speed writes): only a Torque_Enable 1
+write does, and not even that for an id in TorqueStaysOff. What a real servo does there is not known; this is the
+recorded behaviour, nothing more. DropTorqueLateOnModeWrite[Id] = k is the same drop landing a little later (clean-reassert-v3:
+the last write 19-45 ms before the frame read it off): armed on the k-th Operating_Mode write (TorqueDropsArmed), it lands
+at the start of the next Step(), after the park's own read-back of Torque_Enable, so the frame's status check catches it.
 """
 from __future__ import annotations
 
@@ -79,8 +89,22 @@ class FakeServoDevice:
         # servo it addressed (instruction 3), so Writes() sees it; a SYNC_READ as one READ per servo (instruction 2).
         Self.Received: list[tuple[int, int, int, bytes]] = []
         Self.Silent: set[int] = set()  # servo ids that answer nothing (a cable, a dead servo)
+        # The error byte each servo's status packets carry (its protection bits, e.g. 32 for overload), 0 if not listed.
+        Self.PacketErrors: dict[int, int] = {}
         Self.SyncPackets: list[tuple[int, int, int, tuple[int, ...]]] = []  # (instruction, address, length, ids)
         Self.OnStep: Callable[["FakeServoDevice", float], None] | None = None
+        # The clean torque drop (module docstring): servo id -> its Operating_Mode writes left until one clears its torque;
+        # the ids whose torque dropped that way (no goal write energises them, a Torque_Enable 1 write does); the ids whose
+        # torque stays off whatever is written; and every drop so far, as (id, index into Received of the mode write).
+        Self.DropTorqueOnModeWrite: dict[int, int] = {}
+        Self.TorqueDropped: set[int] = set()
+        Self.TorqueStaysOff: set[int] = set()
+        Self.TorqueDrops: list[tuple[int, int]] = []
+        # The late drop (module docstring): servo id -> its Operating_Mode writes left until one arms it; the armed ones, as
+        # (id, index into Received of the mode write), each landing at the start of the next Step().
+        Self.DropTorqueLateOnModeWrite: dict[int, int] = {}
+        Self.TorqueDropsArmed: list[tuple[int, int]] = []
+        Self.LateDropsPending: set[int] = set()
 
     def Remove(Self) -> None:
         Self.Present = Self.ComeBackAtOnce
@@ -130,6 +154,11 @@ class FakeServoDevice:
 
     def Step(Self, Seconds: float) -> None:
         """Move every torqued servo for Seconds: velocity mode at its goal speed, position mode toward its goal."""
+        for Id in sorted(Self.LateDropsPending):
+            Self.Tables[Id][TorqueEnable] = 0  # the late drop lands: nothing else changes
+            Self.TorqueDropped.add(Id)
+            Self.TorqueDrops.append((Id, len(Self.Received)))
+        Self.LateDropsPending.clear()
         for Id, Table in Self.Tables.items():
             if not Table[TorqueEnable]:
                 continue
@@ -165,7 +194,8 @@ class FakeServoDevice:
                 if Each in Self.Tables and Each not in Self.Silent:
                     Self.Received.append((3, Each, Address, Data))
                     Self.Tables[Each][Address:Address + Length] = Data
-                    if Address <= GoalPosition < Address + Length or Address <= GoalSpeed < Address + Length:
+                    if ((Address <= GoalPosition < Address + Length or Address <= GoalSpeed < Address + Length)
+                            and Each not in Self.TorqueDropped and Each not in Self.TorqueStaysOff):
                         Self.Tables[Each][TorqueEnable] = 1  # a goal write energises, as a single write does
             Self.SyncPackets.append((Instruction, Address, Length, tuple(Ids)))
             return b""
@@ -175,15 +205,33 @@ class FakeServoDevice:
         if Instruction == 2:  # READ address, length
             Address, Length = Parameters[0], Parameters[1]
             Self.Received.append((Instruction, Id, Address, bytes(Parameters[1:2])))
-            return StatusPacket(Id, bytes(Table[Address:Address + Length]))
+            return StatusPacket(Id, bytes(Table[Address:Address + Length]), Self.PacketErrors.get(Id, 0))
         if Instruction == 3:  # WRITE address, data
             Address, Data = Parameters[0], bytes(Parameters[1:])
             Self.Received.append((Instruction, Id, Address, Data))
             Table[Address:Address + len(Data)] = Data
-            if Address in (GoalPosition, GoalSpeed):
+            if Address == OperatingMode and Self.DropTorqueOnModeWrite.get(Id):
+                Self.DropTorqueOnModeWrite[Id] -= 1
+                if not Self.DropTorqueOnModeWrite[Id]:
+                    del Self.DropTorqueOnModeWrite[Id]
+                    Table[TorqueEnable] = 0  # the clean drop: nothing else changes (Lock, goal, speed, mode)
+                    Self.TorqueDropped.add(Id)
+                    Self.TorqueDrops.append((Id, len(Self.Received) - 1))
+            if Address == OperatingMode and Self.DropTorqueLateOnModeWrite.get(Id):
+                Self.DropTorqueLateOnModeWrite[Id] -= 1
+                if not Self.DropTorqueLateOnModeWrite[Id]:
+                    del Self.DropTorqueLateOnModeWrite[Id]
+                    Self.LateDropsPending.add(Id)
+                    Self.TorqueDropsArmed.append((Id, len(Self.Received) - 1))
+            if Address == TorqueEnable:
+                if Id in Self.TorqueStaysOff:
+                    Table[TorqueEnable] = 0
+                else:
+                    Self.TorqueDropped.discard(Id)  # written on, or off on purpose: the drop is over
+            if Address in (GoalPosition, GoalSpeed) and Id not in Self.TorqueDropped and Id not in Self.TorqueStaysOff:
                 Table[TorqueEnable] = 1  # an STS3215 energises on any goal write (MotorProtection.md)
-            return StatusPacket(Id)
-        return StatusPacket(Id)
+            return StatusPacket(Id, b"", Self.PacketErrors.get(Id, 0))
+        return StatusPacket(Id, b"", Self.PacketErrors.get(Id, 0))
 
 
 def StatusPacket(Id: int, Data: bytes = b"", Error: int = 0) -> bytes:

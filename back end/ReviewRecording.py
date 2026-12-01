@@ -15,10 +15,13 @@ SessionLog.py and "AI Controlled WebApp/scripts/SessionLog.ts"):
       the demo-area webcam's instead of the depth camera's (frame and sheet).
   python ReviewRecording.py sheet --from 13:09:40 --to 13:10:30 [--every 5] [--columns 4]
       A contact sheet of frames across a time span, each labelled with its time.
+  python ReviewRecording.py outcomes [--from 2026-10-03] [--to 2026-11-17] [--json]
+      How every recorded AI task ended, across days: each cause (OutcomeRules) with its count and share, and the
+      success rate of the finished tasks (2026-11-18: 2 of the 139 ends were the app's own grasp).
 
 Since 2026-10-08 video exists only around AI tasks (from 5 s before each to 10 s
-after it) and for 7 days (SessionRecorder.py, VideoRetention.py); the text logs
-are kept. Segments are HHMMSS_mmm_<camera> (HHMMSS_<camera> before), with -1,
+after it), kept for good since 2026-11-17 (7 days before: video recorded up to
+2026-11-10 may be gone); the text logs are kept. Segments are HHMMSS_mmm_<camera> (HHMMSS_<camera> before), with -1,
 -2 for another segment started in the same millisecond.
 """
 
@@ -47,7 +50,8 @@ BridgeEventLabels = {"motion_fault": "BRIDGE FAULT", "protection_trip": "BRIDGE 
                      "serial_link_lost": "SERIAL LOST", "serial_link_recovered": "SERIAL BACK",
                      "serial_link_failed": "SERIAL FAIL"}
 RecorderEventsName = "recorder_events.jsonl"  # SessionRecorder.py: tasks it was told of, recordings started and stopped
-NoVideoNote = "video is recorded only around AI tasks, from 5 s before each to 10 s after, and kept 7 days"
+NoVideoNote = ("video is recorded only around AI tasks, from 5 s before each to 10 s after (kept for good since "
+               "2026-11-17; before that, 7 days)")
 LoadShownS = 0.1  # a model load shorter than this (the model was already resident) is not printed
 
 
@@ -457,6 +461,87 @@ def FramesAt(Date: str, Moments: list[float], Camera: str = "depthcam") -> list[
             for Moment, Segment, Row in Matches]
 
 
+# --------------------------------------------------------------------------
+# Outcomes: how the AI tasks ended, across days
+# --------------------------------------------------------------------------
+
+# Each task end (ai.jsonl task_end: its source and reason, lib/AiTaskLoop.ts TaskEndSource) read as one cause, first
+# rule that matches. Successes first, then the app's own stops by what they say, then the sources. 2026-11-18's audit
+# (.claude/Improvements-2026-11-18.md) counted these by hand: this makes it repeatable after each fix.
+OutcomeRules: list[tuple[str, str, Any]] = [
+    ("success", "the app finished the grasp (jaws holding)", lambda S, R, T: S == "app_done"),
+    ("success", "the model said it is done", lambda S, R, T: S == "model_done"),
+    ("chat", "a greeting, no task", lambda S, R, T: S in ("model_ask", "model_no_motion")
+     and re.fullmatch(r"\s*(hi|hello|hey|yo|sup|hiya|thanks?|thank you|ok|okay)\W*", T or "", re.I) is not None),
+    ("failure", "approved motion not sent", lambda S, R, T: R.startswith("the approved motion could not be sent")),
+    ("failure", "not graspable: basket in the way", lambda S, R, T: "not graspable" in R and "basket" in R),
+    ("failure", "not graspable: the jaws do not hold it", lambda S, R, T: "not graspable" in R),
+    ("failure", "out of the arm's reach", lambda S, R, T: re.search(r"out of (the \w+ arm's )?reach", R) is not None),
+    ("failure", "the same target proposed twice", lambda S, R, T: "the same target as its previous motion" in R),
+    ("failure", "in view but not measured", lambda S, R, T: "could not measure it" in R),
+    ("failure", "no grasp plan", lambda S, R, T: "grasp plan" in R.lower() and "could not be worked out" in R),
+    ("failure", "camera gate", lambda S, R, T: S == "camera_gate"),
+    ("failure", "bridge motion fault", lambda S, R, T: S == "motion_fault"),
+    ("failure", "bridge refused the motion", lambda S, R, T: S == "bridge_refused"),
+    ("failure", "timed out", lambda S, R, T: S in ("timeout", "motion_timeout")),
+    ("failure", "blocked by the user", lambda S, R, T: S == "block"),
+    ("failure", "step limit", lambda S, R, T: S == "step_limit"),
+    ("unknown", "the model asked", lambda S, R, T: S == "model_ask"),
+    ("unknown", "the model replied without a motion", lambda S, R, T: S == "model_no_motion"),
+    ("interrupted", "interrupted (Stop, Manual, new task, reset, disconnect, configuration)",
+     lambda S, R, T: S in ("stop_task", "stop_and_hold", "new_task", "manual_mode", "disconnect", "context_reset",
+                           "self_calibration", "configuration_change", "chain_interrupted", "arm_moving")),
+    ("failure", "other app stop", lambda S, R, T: S == "app"),
+]
+
+
+def OutcomeOf(Source: Any, Reason: Any, Task: Any = None) -> tuple[str, str]:
+    """(kind, cause) of one task end: kind is success, failure, unknown, interrupted, chat or other."""
+    S, R, T = str(Source or ""), str(Reason or ""), str(Task or "")
+    for Kind, Cause, Rule in OutcomeRules:
+        if Rule(S, R, T):
+            return Kind, Cause
+    return "other", f"source {S or 'none'}"
+
+
+def TaskEnds(Since: str | None = None, Until: str | None = None) -> list[dict[str, Any]]:
+    """Every task_end of every recorded day from Since to Until (YYYY-MM-DD, both kept), oldest first."""
+    Ends = []
+    for Day in sorted(Path_.name for Path_ in SessionLog.CapturesRoot().glob("20??-??-??") if Path_.is_dir()):
+        if (Since and Day < Since) or (Until and Day > Until):
+            continue
+        for Record in ReadJsonLines(DayDirectory(Day) / "recording" / AiLogName):
+            if Record.get("type") == "task_end":
+                Kind, Cause = OutcomeOf(Record.get("source"), Record.get("reason"), Record.get("task"))
+                Ends.append({"date": Day, "t": Record["t"], "task": Record.get("task"), "source": Record.get("source"),
+                             "reason": Record.get("reason"), "step": Record.get("step"), "kind": Kind, "cause": Cause})
+    return Ends
+
+
+def OutcomeReport(Ends: list[dict[str, Any]]) -> str:
+    """The table: each cause with its count and share, the kinds' totals, and the success rate of the finished tasks
+    (success and failure: neither asked, interrupted nor chat)."""
+    if not Ends:
+        return "No AI task ended in that span."
+    Counts: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for End in Ends:
+        Counts.setdefault((End["kind"], End["cause"]), []).append(End)
+    Order = {"success": 0, "failure": 1, "unknown": 2, "interrupted": 3, "chat": 4, "other": 5}
+    Lines = [f"{len(Ends)} task ends, {Ends[0]['date']} to {Ends[-1]['date']}", "",
+             f"{'Kind':<12} {'Count':>5} {'Share':>6}  Cause (latest)"]
+    for (Kind, Cause), Items in sorted(Counts.items(), key=lambda Item: (Order.get(Item[0][0], 9), -len(Item[1]), Item[0][1])):
+        Last = Items[-1]
+        Lines.append(f"{Kind:<12} {len(Items):>5} {len(Items) / len(Ends):>6.0%}  {Cause} "
+                     f"({Last['date']} {datetime.datetime.fromtimestamp(Last['t']).strftime('%H:%M')})")
+    Kinds = {Kind: sum(1 for End in Ends if End["kind"] == Kind) for Kind in Order}
+    Finished = Kinds["success"] + Kinds["failure"]
+    Strong = sum(1 for End in Ends if End["source"] == "app_done")
+    Lines += ["", "  ".join(f"{Kind} {Count}" for Kind, Count in Kinds.items() if Count),
+              f"finished (success or failure): {Finished}; success {Kinds['success']}"
+              + (f" ({Kinds['success'] / Finished:.0%})" if Finished else "") + f", of them the app's own grasp (strong) {Strong}"]
+    return "\n".join(Lines)
+
+
 def DefaultOut(Date: str, Name: str) -> Path:
     Directory = DayDirectory(Date) / "recording" / "review"
     Directory.mkdir(parents=True, exist_ok=True)
@@ -487,7 +572,17 @@ def Main(Arguments: list[str] | None = None) -> int:
             Command.add_argument("--to", dest="until", required=True)
             Command.add_argument("--every", type=float, default=5.0, help="seconds between frames")
             Command.add_argument("--columns", type=int, default=4)
+    Outcomes = Commands.add_parser("outcomes", help="how every recorded AI task ended, by cause, across days")
+    Outcomes.add_argument("--from", dest="since", help="first day, YYYY-MM-DD (default: the first recorded)")
+    Outcomes.add_argument("--to", dest="until", help="last day, YYYY-MM-DD (default: the last recorded)")
+    Outcomes.add_argument("--json", action="store_true", help="every task end with its cause, one JSON line each")
     Args = Parser.parse_args(Arguments)
+
+    if Args.command == "outcomes":
+        sys.stdout.reconfigure(encoding="utf-8")
+        Ends = TaskEnds(Args.since, Args.until)
+        print("\n".join(json.dumps(End) for End in Ends) if Args.json else OutcomeReport(Ends))
+        return 0
 
     if Args.command == "timeline":
         Since, Until = ParseClock(Args.date, Args.since), ParseClock(Args.date, Args.until)

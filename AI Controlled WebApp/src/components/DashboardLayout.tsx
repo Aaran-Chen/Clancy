@@ -173,26 +173,28 @@ export default function DashboardLayout({ Mode, OnModeChange, OnSettings, Settin
       <nav className="mode-rail" aria-label="Control mode">
         <span className="mode-rail-label">MODE</span>
         <button type="button" className={Mode === "Manual" ? "active" : ""} aria-pressed={Mode === "Manual"}
-          title="Pause AI follow-ups and show manual controls. Use Stop and hold to stop the current move."
+          data-tip="Pauses AI follow-ups and shows the manual controls. Use Stop and hold to stop the current move."
           aria-label="Manual control mode" onClick={() => OnModeChange("Manual")}><SlidersHorizontal size={21} /><span>Manual</span></button>
         <button type="button" className={Mode === "Ai" ? "active" : ""} aria-pressed={Mode === "Ai"}
-          title="Show AI control and token usage. Motion proposals still require approval."
+          data-tip="Shows AI control and token usage. Motion proposals still need your approval."
           aria-label="AI control mode" onClick={() => OnModeChange("Ai")}><PixelBot /><span>AI</span></button>
         <div className="mode-rail-bottom">
-          <button type="button" className={SettingsOpen ? "active" : ""} onClick={OnSettings} aria-label="Settings" aria-expanded={SettingsOpen} aria-controls="dashboard-settings"><Settings2 size={20} /><span>Settings</span></button>
-          <button type="button" onClick={ResetWidths} title="Reset column widths" aria-label="Reset column widths"><RotateCcw size={17} /><span>Reset<br />widths</span></button>
+          <button type="button" className={SettingsOpen ? "active" : ""} onClick={OnSettings} aria-label="Settings" data-tip={SettingsOpen ? "Closes the settings panel." : "Opens settings: the 3D view, camera, calibration, grasp and AI options."} aria-expanded={SettingsOpen} aria-controls="dashboard-settings"><Settings2 size={20} /><span>Settings</span></button>
+          <button type="button" onClick={ResetWidths} data-tip="Puts every dashboard column back to its default width." aria-label="Reset column widths"><RotateCcw size={17} /><span>Reset<br />widths</span></button>
         </div>
       </nav>
       <div className="dashboard-columns-scroll" ref={ScrollRef}>
         <div className="workspace" style={{ gridTemplateColumns: Widths.map(Value => `${Value}px`).join(" 7px "), minWidth: `${Minimums.reduce((Sum, Value) => Sum + Value, 0) + (Minimums.length - 1) * 7}px` }}>
+          {/* Keyboard order: after the top bar and the mode rail, Joints, the controls column (the AI card in AI mode), then
+              the 3D view and its tools. Each column's grid place sets where it shows, so this order changes only Tab. */}
+          <aside className="slider-column" ref={SliderRef} hidden={Mode === "Ai"} style={{ gridColumn: 3, gridRow: 1 }}>
+            <div className="column-fit">{Joints}</div>
+          </aside>
           <aside className="control-column" ref={ControlRef} style={{ gridColumn: Mode === "Ai" ? 1 : 5, gridRow: 1 }}>
             <div className="column-fit"><div className="ai-column" hidden={Mode === "Manual"}>{Left}</div>{Controls}</div>
           </aside>
           {Divider(0)}
           <section className="scene-column" style={{ gridColumn: Mode === "Ai" ? 3 : 1, gridRow: 1 }}>{Scene}</section>
-          <aside className="slider-column" ref={SliderRef} hidden={Mode === "Ai"} style={{ gridColumn: 3, gridRow: 1 }}>
-            <div className="column-fit">{Joints}</div>
-          </aside>
           {Mode === "Manual" ? Divider(1) : null}
         </div>
       </div>

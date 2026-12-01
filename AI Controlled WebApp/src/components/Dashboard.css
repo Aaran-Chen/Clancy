@@ -111,7 +111,8 @@
 .ai-reply-full { position: fixed; inset: auto; top: 76px; left: 50%; translate: -50% 0; width: min(760px, calc(100vw - 48px)); max-height: calc(100vh - 100px); margin: 0; padding: 16px 18px;
   overflow: auto; border: 1px solid var(--hair-strong, #ffffff24); border-radius: 2px; color: var(--text, #e9ecf1); background: #191c22fa; box-shadow: 0 12px 40px #0006;
   font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
-.ai-reply-full::backdrop { background: #0006; }
+/* The dimming starts under the top bar and lets clicks through, so the Emergency stop stays visible and clickable. */
+.ai-reply-full::backdrop { inset: 56px 0 0 0; background: #0006; pointer-events: none; }
 .ai-reply-full header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; color: var(--lamp, #c1b6ee); font-size: 12px; white-space: normal; }
 .ai-reply-full header button { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 2px; color: var(--muted); background: transparent; cursor: pointer; }
 .ai-reply-full header button:hover { background: #ffffff10; color: var(--text); }

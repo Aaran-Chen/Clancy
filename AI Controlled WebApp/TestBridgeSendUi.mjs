@@ -68,7 +68,7 @@ try {
   await Page.locator('.hud-notice').filter({ hasText: 'Bridge update required: basket avoidance' }).waitFor();
   Assert.equal(await Page.getByText('IK send needs the Python bridge', { exact: true }).count(), 0);
   Assert.deepEqual(Commands, [], 'Old bridge must never receive an unguarded IK command');
-  await Page.getByTitle('Restart bridge', { exact: true }).click();
+  await Page.getByRole('button', { name: 'Restart bridge', exact: true }).click();
   await Page.locator('.hud-notice').filter({ hasText: 'disconnecting releases torque' }).waitFor();
   Assert.equal(RestartRequests, 0, 'Connected UI refuses restart before issuing a request');
   await Page.getByRole('button', { name: 'Disconnect', exact: true }).click();
@@ -88,8 +88,10 @@ try {
   Assert.equal(RestartRequests, 2);
   await Page.waitForTimeout(700);
   Assert.deepEqual(Commands, [], 'Reload never reconnects or resumes motion automatically');
-  await Send.click();
-  await Page.locator('.hud-notice').filter({ hasText: 'Pick a port and click Connect Arm first' }).waitFor();
+  // No arm connected: Send is disabled and its tooltip says why (it used to take the click and answer with a notice).
+  Assert.equal(await Send.isDisabled(), true, 'Send is disabled while no arm is connected');
+  Assert.match(await Send.getAttribute('data-tip'), /^Connect the arm to move it\./);
+  Assert.deepEqual(Commands, [], 'Nothing is sent while no arm is connected');
   State.arm_connected = true; State.torque = false;
   Socket.send(JSON.stringify(State)); await Page.getByRole('button', { name: 'Hold', exact: true }).waitFor();
   await Send.click();
@@ -102,8 +104,9 @@ try {
   Commands.length = 0;
   Socket.close();
   await Page.locator('.connection-pill.offline').waitFor();
-  await Send.click();
-  await Page.locator('.hud-notice').filter({ hasText: 'Python bridge connection is offline' }).waitFor();
+  // Bridge offline: Send is disabled and its tooltip says why (it used to take the click and answer with a notice).
+  Assert.equal(await Send.isDisabled(), true, 'Send is disabled while the bridge is offline');
+  Assert.match(await Send.getAttribute('data-tip'), /^Start the bridge to move the arm[.]/);
   Assert.deepEqual(Commands, []);
   // Stop and hold while the socket is down goes over POST /motion instead (2026-10-08 safety review: it only set a status).
   await Page.getByRole('button', { name: 'Stop and hold', exact: true }).click();

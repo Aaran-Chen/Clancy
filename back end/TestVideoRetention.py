@@ -1,11 +1,14 @@
-"""Video is kept 7 days (VideoRetention.py): what a pass deletes, and everything it must never touch; the video
-captures/video_keep.txt names (KeepVideo.py writes it around the bridge's recorded faults) is never deleted.
+"""The old-video pass, by hand only since 2026-11-17 (VideoRetention.py, run through Prune.py): it needs an age, lists
+unless told to delete, what it deletes, and everything it must never touch; the video captures/video_keep.txt names
+(KeepVideo.py writes it around the bridge's recorded faults) is never deleted. Nothing runs it by itself any more
+(TestTaskRecording: the recorder's supervisor deletes nothing).
 
 Everything happens in a scratch captures folder (TestArtifacts/VideoRetention, git-ignored), never in back end/captures.
-The pass runs at a fixed "now", 2026-10-15 12:00 local; video recorded 7.1 days before goes, 6.9 days before stays.
+The pass runs at a fixed "now", 2026-10-15 12:00 local, asked for 7 days; video recorded 7.1 days before goes, 6.9 stays.
 
 Run:  python TestVideoRetention.py
 """
+import contextlib
 import hashlib
 import io
 import json
@@ -148,26 +151,33 @@ class RetentionTests(unittest.TestCase):
     def tearDown(Self):
         RemoveTree(Scratch)
 
-    def TestTheDefaultIsSevenDaysAndTheRootFollowsTheEnvironment(Self):
-        Self.assertEqual(VideoRetention.KeepDays, 7.0)
+    def TestThereIsNoDefaultAgeAndTheRootFollowsTheEnvironment(Self):
+        Self.assertIsNone(VideoRetention.KeepDays, "no age is assumed: a pass is asked for one")
         Self.assertEqual(VideoRetention.DefaultRoot(), Root, "tests must never point at the real captures")
+        Before = Snapshot()
+        with Self.assertRaises(ValueError):
+            VideoRetention.RunRetention(Root, Now=Now, Delete=True)
+        with Self.assertRaises(SystemExit), redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            VideoRetention.Main(["--root", str(Root), "--delete"])  # --days is required
+        Self.assertEqual(VideoRetention.RunRetention(Root, Now=Now, Days=7.0)["dry_run"], True, "lists unless told to delete")
+        Self.assertEqual(Snapshot(), Before, "nothing deleted without an age and --delete")
 
     def TestAListingDeletesNothing(Self):
         Before = Snapshot()
         Said = []
-        Report = VideoRetention.RunRetention(Root, Now=Now, Delete=False, Say=Said.append)
+        Report = VideoRetention.RunRetention(Root, Now=Now, Days=7.0, Say=Said.append)
         Self.assertEqual(set(Report["deleted"]), Self.Gone)
         Self.assertTrue(Report["dry_run"])
         Self.assertEqual(Snapshot(), Before, "a listing changes nothing, its log included")
         Self.assertEqual(len(Said), len(Self.Gone))
         Self.assertTrue(all(Line.startswith("would delete ") for Line in Said))
         # The command line lists by default too.
-        Self.assertEqual(VideoRetention.Main(["--root", str(Root)]), 0)
+        Self.assertEqual(VideoRetention.Main(["--root", str(Root), "--days", "7"]), 0)
         Self.assertEqual(Snapshot(), Before)
 
     def TestOnlyVideoOlderThanSevenDaysIsDeletedAndEachDeletionIsLogged(Self):
         Before = Snapshot()
-        Report = VideoRetention.RunRetention(Root, Now=Now)
+        Report = VideoRetention.RunRetention(Root, Now=Now, Days=7.0, Delete=True)
         Self.assertEqual(set(Report["deleted"]), Self.Gone)
         Self.assertEqual(Report["errors"], [])
         Self.assertEqual(Report["bytes"], 64 * len(Self.Gone))
@@ -189,12 +199,12 @@ class RetentionTests(unittest.TestCase):
         Self.assertIn(f"pass: deleted {len(Self.Gone)} files", Log[-1])
         Self.assertEqual(len(Self.Gone), 12)
         # A second pass finds nothing more, and writes nothing.
-        Again = VideoRetention.RunRetention(Root, Now=Now)
+        Again = VideoRetention.RunRetention(Root, Now=Now, Days=7.0, Delete=True)
         Self.assertEqual(Again["deleted"], [])
         Self.assertEqual((Root / "video_retention.log").read_text(encoding="utf-8").splitlines(), Log)
 
     def TestSixPointNineDaysStaysAndSevenPointOneGoes(Self):
-        Report = VideoRetention.RunRetention(Root, Now=Now)
+        Report = VideoRetention.RunRetention(Root, Now=Now, Days=7.0, Delete=True)
         Video = f"{Day(Old)}/recording/video"
         Self.assertIn(f"{Video}/{Clock(Old)}_123_depthcam.mp4", Report["deleted"])
         Self.assertTrue((Root / Video / f"{Clock(Young)}_123_depthcam.mp4").is_file())
@@ -203,7 +213,7 @@ class RetentionTests(unittest.TestCase):
         Self.assertTrue((Root / Video / f"{Clock(Old)}_200_depthcam.mp4").is_file())
         Self.assertTrue((Root / Video / f"{Clock(Old)}_200_depthcam.frames.jsonl").is_file())
         # The same files a little later: what was 6.9 days old is now 7.1 and goes too, the pair included.
-        Later = VideoRetention.RunRetention(Root, Now=Now + 0.2 * 86400)
+        Later = VideoRetention.RunRetention(Root, Now=Now + 0.2 * 86400, Days=7.0, Delete=True)
         Self.assertIn(f"{Video}/{Clock(Young)}_123_depthcam.mp4", Later["deleted"])
         Self.assertIn(f"{Day(Young)}/{Clock(Young)}_456_task.webm", Later["deleted"])
         Self.assertIn(f"{Video}/{Clock(Old)}_200_depthcam.mp4", Later["deleted"])
@@ -212,7 +222,7 @@ class RetentionTests(unittest.TestCase):
     def TestAFileThatCannotBeDeletedIsLoggedAndThePassGoesOn(Self):
         Held = Root / Day(Old) / "recording" / "video" / f"{Clock(Old)}_123_depthcam.mp4"
         with open(Held, "rb"):  # open in this process: Windows refuses to delete it
-            Report = VideoRetention.RunRetention(Root, Now=Now)
+            Report = VideoRetention.RunRetention(Root, Now=Now, Days=7.0, Delete=True)
         Self.assertEqual(len(Report["errors"]), 1)
         Self.assertIn(f"{Clock(Old)}_123_depthcam.mp4", Report["errors"][0])
         Self.assertEqual(len(Report["deleted"]), len(Self.Gone) - 1)
@@ -222,14 +232,14 @@ class RetentionTests(unittest.TestCase):
         Self.assertIn("1 could not be deleted", Log)
 
     def TestAMissingRootIsNotAnError(Self):
-        Report = VideoRetention.RunRetention(Scratch / "no-such-captures", Now=Now)
+        Report = VideoRetention.RunRetention(Scratch / "no-such-captures", Now=Now, Days=7.0, Delete=True)
         Self.assertEqual((Report["deleted"], Report["errors"]), ([], []))
 
 
 class KeepTests(unittest.TestCase):
-    """2026-10-08 regression review: the merge starts the new recorder and its retention at once (Vite restarts on the
-    changed vite.config.ts), and the servo-fault video of 10-03 to 10-06 (audit 2 M1) would be deleted within days.
-    What captures/video_keep.txt names stays, however old; KeepVideo.py names the video around the recorded faults."""
+    """2026-10-08 regression review: the servo-fault video of 10-03 to 10-06 (audit 2 M1) must outlive any pass.
+    What captures/video_keep.txt names stays, however old; KeepVideo.py names the video around the recorded faults.
+    (Since 2026-11-17 a pass runs only by hand, Prune.py; the list still protects that video from it.)"""
 
     def setUp(Self):
         Self.Gone = Build()
@@ -246,14 +256,14 @@ class KeepTests(unittest.TestCase):
         Kept = {f"{D}/recording/video/{C}_123_depthcam.mp4", f"{D}/recording/video/{C}_123_depthcam.frames.jsonl"}
         Kept |= {f"{D}/{C}_{Stem}_task.{Extension}" for Stem, Extensions in (("456", ("webm", "json")), ("457", ("mp4", "json")),
                                                                             ("458-1", ("bin", "json"))) for Extension in Extensions}
-        Report = VideoRetention.RunRetention(Root, Now=Now)
+        Report = VideoRetention.RunRetention(Root, Now=Now, Days=7.0, Delete=True)
         Self.assertEqual(set(Report["kept"]), Kept)
         Self.assertEqual(set(Report["deleted"]), Self.Gone - Kept)
         for Relative in Kept:
             Self.assertTrue((Root / Relative).is_file(), Relative)
-        Self.assertTrue(Kept <= set(VideoRetention.RunRetention(Root, Now=Now + 400 * 86400)["kept"]), "a year on, still kept")
+        Self.assertTrue(Kept <= set(VideoRetention.RunRetention(Root, Now=Now + 400 * 86400, Days=7.0, Delete=True)["kept"]), "a year on, still kept")
         Self.assertTrue(all((Root / Relative).is_file() for Relative in Kept))
-        Self.assertEqual(set(VideoRetention.RunRetention(Root, Now=Now, Delete=False)["kept"]), Kept, "a listing reports them too")
+        Self.assertEqual(set(VideoRetention.RunRetention(Root, Now=Now, Days=7.0)["kept"]), Kept, "a listing reports them too")
 
     def TestKeepVideoNamesTheVideoAroundEveryRecordedFault(Self):
         RemoveTree(Scratch)
@@ -290,7 +300,7 @@ class KeepTests(unittest.TestCase):
         At = time.strftime("%Y-%m-%d %H:%M", time.localtime(Fault - 2700))
         with redirect_stdout(Said):
             Self.assertEqual(KeepVideo.Main(["--root", str(Root), "--at", At, "--before", "1", "--after", "1", "--write"]), 0)
-        Report = VideoRetention.RunRetention(Root, Now=Now)
+        Report = VideoRetention.RunRetention(Root, Now=Now, Days=7.0, Delete=True)
         Self.assertEqual(set(Report["kept"]), During | Clip | Earlier)
         Self.assertEqual(set(Report["deleted"]), Later)
 
@@ -313,13 +323,13 @@ class KeepTests(unittest.TestCase):
         Self.assertEqual(set(KeepVideo.KeepFaultsOnce(Root, Now)), Around)
         Self.assertTrue((Root / KeepVideo.FirstPassName).is_file())
         Self.assertIn("wrist flex", (Root / VideoRetention.KeepName).read_text(encoding="utf-8"))
-        Report = VideoRetention.RunRetention(Root, Now=Now)
+        Report = VideoRetention.RunRetention(Root, Now=Now, Days=7.0, Delete=True)
         Self.assertEqual(set(Report["kept"]), Around)
         Self.assertEqual({Path(Item).name for Item in Report["deleted"]}, {f"{Stems['webcam']}.mp4", f"{Stems['webcam']}.frames.jsonl"})
         # Once: with the list emptied by hand, the next start keeps nothing again and the pass may delete it.
         (Root / VideoRetention.KeepName).write_text("# emptied by hand\n", encoding="utf-8")
         Self.assertIsNone(KeepVideo.KeepFaultsOnce(Root, Now))
-        Self.assertEqual(set(VideoRetention.RunRetention(Root, Now=Now)["deleted"]), Around)
+        Self.assertEqual(set(VideoRetention.RunRetention(Root, Now=Now, Days=7.0, Delete=True)["deleted"]), Around)
 
 
 def load_tests(Loader, Tests, Pattern):

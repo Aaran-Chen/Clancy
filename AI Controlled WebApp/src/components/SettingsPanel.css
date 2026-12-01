@@ -23,7 +23,7 @@
 .settings-panel button:focus-visible, .settings-panel input:focus-visible, .settings-panel select:focus-visible { outline: 2px solid #e3bd7c; outline-offset: 3px; }
 .settings-panel select:disabled { opacity: .45; cursor: not-allowed; }
 /* Shorter windows lay the settings out in columns instead of scrolling them: two
-   below 2400 px of height, three below 1200 px, four below 760 px, each control
+   below 2400 px of height, three below 1200 px, four below 800 px, each control
    kept whole, and the drawer only as tall as its columns. */
 .settings-content fieldset { break-inside: auto; }
 .settings-content legend { break-after: avoid; }
@@ -45,8 +45,32 @@
   .settings-content { column-count: 3; }
 }
 /* A short window (1280x720, or browser zoom on a laptop-height screen): four columns. */
-@media (max-height: 759px) {
+@media (max-height: 799px) {
   .settings-panel { width: min(1320px, calc(100vw - 96px)); }
   .settings-content { column-count: 4; column-gap: 20px; }
 }
 .cad-shell [hidden] { display: none !important; }
+/* Calibration: the camera and CAD reference alignment, each a small block with its state. While alignment is on its
+   block takes the lamp edge, and the reference-pose steps and Record sit inside it. */
+.settings-calibration-item { padding: 6px 0 8px; break-inside: avoid; }
+.settings-calibration-item + .settings-calibration-item { border-top: 1px dashed var(--hair, #ffffff10); }
+.settings-calibration-item[data-active="true"] { margin: 4px 0; padding: 8px 10px 10px; border: 1px solid var(--lamp-line, #a2c7fa4d);
+  border-left: 2px solid var(--lamp-deep, #668abe); border-radius: var(--radius, 2px); background: var(--lamp-wash, #a2c7fa0b); }
+.settings-calibration-title { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text, #e7e5d9); }
+.settings-calibration-title svg { color: var(--lamp, #e3bd7c); flex-shrink: 0; }
+.settings-calibration-title strong { font-weight: 600; }
+.settings-calibration-state { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 2px 7px; border: 1px solid var(--hair-strong, #ffffff24);
+  border-radius: var(--radius-sm, 2px); color: var(--muted, #a0ab9a); font-size: 10px; letter-spacing: .03em; text-transform: uppercase; white-space: nowrap; }
+.settings-calibration-state[data-recorded="true"] { border-color: var(--go-line, #99d6b645); color: var(--go, #99d6b6); }
+.settings-calibration-state svg { color: inherit; }
+.settings-calibration .button-grid { grid-template-columns: 1fr; padding: 8px 0 0; }
+.settings-calibration .button-grid .action-button { gap: 7px; width: 100%; justify-content: center; }
+.settings-calibration .action-button[aria-pressed="true"] { color: var(--lamp, #e3bd7c); border-color: var(--lamp-line, #e3bd7c80); background: var(--lamp-soft, #e3bd7c18); }
+.settings-calibration-steps { margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--hair, #ffffff10); }
+.settings-calibration-steps > strong { display: block; color: var(--lamp, #e3bd7c); font-size: 12px; font-weight: 600; }
+.settings-calibration-steps > p:not(.settings-note) { margin: 6px 0 0; color: var(--text, #e7e5d9); font-size: 11px; line-height: 1.55; }
+/* Alignment on: Calibration alone in one narrow column, the panel only as tall as it, so the reference pose shows beside it. */
+.app-shell.dashboard-app .settings-panel[data-focus="calibration"], .settings-panel[data-focus="calibration"] { width: min(350px, calc(100vw - 96px)); bottom: auto; max-height: calc(100vh - 78px); }
+.settings-panel[data-focus="calibration"] .settings-content { column-count: 1; }
+.settings-panel[data-focus="calibration"] .settings-content > :not(.settings-calibration) { display: none; }
+.settings-calibration-steps .action-button { white-space: normal; height: auto !important; min-height: 32px; padding: 6px 10px; line-height: 1.3; }

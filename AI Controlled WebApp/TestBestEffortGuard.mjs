@@ -25,9 +25,11 @@ const Api = AppModule.exports;
 const Rules = Api.GraspRules;
 
 const Servos = structuredClone(Api.INITIAL_SERVOS);
-Object.assign(Servos.gripper, { presentRaw: 1922, targetRaw: 1922, guiAngleRaw: null });
+Object.assign(Servos.gripper, { presentRaw: 1694, targetRaw: 1694, guiAngleRaw: null }); // 80% open (642 to 1957, the soft gripper since 2c7e4b4)
 const Context = { Servos, ElbowMode: 'up', Others: [], Scan: Point => Api.ReachScan(Point, { Servos, ElbowMode: 'up' }).Pitch };
-const Tin = { label: 'tin', x: -5.44, y: 36.39, z: -1.97, topZ: 10.16, heightCm: 12.13, sizeCm: [6.0, 5.5], depthMeasured: true, extrapolated: false,
+// (Soft gripper, 2026-11-07: measured 9.0 x 8.5, up to 12.0 across: the soft jaws plan the stock 6.0 x 5.5 tin, up to 8.0,
+// with every check, and this one only best effort, as measured.)
+const Tin = { label: 'tin', x: -5.44, y: 36.39, z: -1.97, topZ: 10.16, heightCm: 12.13, sizeCm: [9.0, 8.5], depthMeasured: true, extrapolated: false,
   unstable: false, supportMeasured: true, supportZMeasured: -1.77, validFraction: 0.9, supportBranch: 'desk', taskMatch: true, taskQueryOnly: false,
   refined: true, outsideCalibrationCm: 0 };
 const Reach = () => Api.TaskObjectReachability(Tin, Context, { Others: [] });
@@ -41,11 +43,20 @@ const Verdict = Result => JSON.stringify([Result.Kind, Result.Plan?.Grasp ?? nul
 
 const Idle = Reach();
 const Plan = Idle.Plan;
+// The work bound's own checks (below) on the search they were measured on, without a wrist preset's pass first
+// (GraspRules.WristPreset since 31cc857, Aaran 2026-11-11: with Auto the tin's preset pass plans within 40 placements, and
+// the default work no longer holds its whole search: wrist 0 bounded, -6.7 unbounded).
+const NoPreset = Make => {
+  const Saved = Rules.WristPreset;
+  Rules.WristPreset = null;
+  try { return Make(); } finally { Rules.WristPreset = Saved; }
+};
+const IdleNoPreset = NoPreset(Reach);
 
 Test('the tin gets a best-effort plan, warned', () => {
   Assert.equal(Idle.Kind, 'graspable', Idle.Text);
   Assert.ok(Plan.Warnings.length > 0, 'a best-effort plan');
-  Assert.match(Plan.Warnings[0], /^planned as measured \(6\.0 x 5\.5 cm\)/);
+  Assert.match(Plan.Warnings[0], /^planned as measured \(9\.0 x 8\.5 cm\)/);
 });
 
 Test('the best-effort plan is the same on a PC 8 times slower (audit M3: no wall-clock budget)', () => {
@@ -74,12 +85,12 @@ Test('the best-effort work is counted in placements, never the clock: the tin\'s
   // The tin's whole search (96 placements) fits in the desk's work: with no bound at all, the same plan.
   const Saved = Rules.BestEffortWork;
   Rules.BestEffortWork = 100000;
-  try { Assert.equal(Verdict(Reach()), Verdict(Idle)); } finally { Rules.BestEffortWork = Saved; }
+  try { Assert.equal(Verdict(NoPreset(Reach)), Verdict(IdleNoPreset)); } finally { Rules.BestEffortWork = Saved; }
   // And a budget too small for the shape that plans it (the "as measured" box, tried second) refuses: never a pick
   // from beyond the bound, and nothing the old 6 s on an idle PC would not have planned.
   Rules.BestEffortWork = 40;
   try {
-    const Short = Reach();
+    const Short = NoPreset(Reach);
     Assert.ok(Short.Kind !== 'graspable' || !/planned as measured/.test(Short.Plan.Warnings[0] ?? ''), Short.Text);
   } finally { Rules.BestEffortWork = Saved; }
 });
@@ -98,10 +109,10 @@ Test('the work counts each placement\'s IK solves and closing sweep, never the c
   // for the shape that plans it (the "as measured" box, tried second, found after about 970 solves), it is not planned.
   const Saved = Rules.BestEffortSolveWork;
   Rules.BestEffortSolveWork = 1e9;
-  try { Assert.equal(Verdict(Reach()), Verdict(Idle)); } finally { Rules.BestEffortSolveWork = Saved; }
+  try { Assert.equal(Verdict(NoPreset(Reach)), Verdict(IdleNoPreset)); } finally { Rules.BestEffortSolveWork = Saved; }
   Rules.BestEffortSolveWork = 400;
   try {
-    const Short = Reach();
+    const Short = NoPreset(Reach);
     Assert.ok(Short.Kind !== 'graspable' || !/planned as measured/.test(Short.Plan.Warnings[0] ?? ''), Short.Text);
   } finally { Rules.BestEffortSolveWork = Saved; }
 });
@@ -132,7 +143,8 @@ Test("the plan's own descent, hover point to grasp point, still runs with its wa
   const Hover = Pose(Plan.Hover, Plan.HoverPitch), Grasp = Pose(Plan.Grasp, Plan.Pitch);
   Assert.equal(Move(Hover, Grasp, Plan.Warnings), null);
   // Stopped half a centimetre off the hover point (the arm stops within ArrivalCm of a commanded point): still its descent.
-  const Off = Pose({ ...Plan.Hover, x: Plan.Hover.x + 0.5 }, Plan.HoverPitch);
+  // (Soft gripper, 2026-11-07: 0.5 cm toward -X; the wider tin's hover point 0.5 cm toward +X is past the IK's reach at its wrist.)
+  const Off = Pose({ ...Plan.Hover, x: Plan.Hover.x - 0.5 }, Plan.HoverPitch);
   Assert.equal(Move(Off, Grasp, Plan.Warnings), null);
   Assert.equal(Api.OnPlannedDescent(Guard(Plan.Warnings), Api.mirrorDisplayPoint(Off.Model), Plan.Grasp, Plan.Pitch), true);
   // Off the descent's line, or at another wrist, it is not: the tin is checked there.

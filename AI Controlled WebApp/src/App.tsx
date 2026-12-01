@@ -2,34 +2,42 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { BasketTargetReason, BasketPoseReason, BasketCollisionVersion } from "./lib/BasketCollision";
 import { AiJawFloorReason, AiTableFloorCm, AiTableFloorReason, DeskFloor, TableZCm, TrayFrontRimYCm, type AiFloor } from "./lib/AiTableFloor";
 import { SurfaceProblemsNote, SurfaceText } from "./lib/DeclaredSurfaces";
-import { SceneCommandFields, SceneFreshnessIssue, type SceneIdentity } from "./lib/SceneGeometry";
+import { SceneCommandFields, SceneFreshnessIssue, SceneToSend, type SceneIdentity } from "./lib/SceneGeometry";
+import { HomePrePlanEligible, HomePrePlanKey, HomePrePlanRefreshMs, HomePrePlanVersion, PrePlanKey, PrePlanScheduler, RoutePrePlanVersion,
+  type PrePlanReply, type PrePlanStatus } from "./lib/RoutePrePlan";
 import { AiSnapEnabled, SnapAiTarget, SnapRules, type SnapInput, type SnapResult } from "./lib/AiTargetSnap";
 import {
   BestEffortNote, BindFromEstimate, BuildGraspGuard, CameraGateFailure, ClosedJawDescentReason, CameraMovedError, DeskRemeasuredNote, GripperClosedAfter, HeldFraction, IsUnreliable, MeasuredObjectsSummary, NextStepOf,
   NamesQuery, NoTaskObjectLine, ParseTaskObject, ReachFactsText, ReadLocateResponse, ResolveTaskObject, RobotCheckNote, TapeCorrectedReach, TaskFloor, TaskIntent, TaskNeedsPositions, TaskObjectLine, TaskObjectReachability, TaskSupport, UnreliableMeasurements,
-  WithheldTaskObject, WithheldTaskStop, KeptDeskFloor, PlanSource, CloseTargetFraction,
-  UnreliableTargetReason, ClosedOnNothing, NextStepReminder, NoteGripperMove, PlannedStepOf,
+  WithheldTaskObject, WithheldTaskStop, WithheldStopsTask, KeptDeskFloor, PlanSource, CloseTargetFraction,
+  UnreliableTargetReason, ClosedOnNothing, NextStepReminder, NoteGripperMove, PlannedStepOf, MeasuredObjectBox,
   type CameraGate, type GraspState, type LocateResult, type LocatedObject, type ReachContext, type ReachPlanned, type TaskClose, type TaskObjectBinding,
   type TaskObjectQuery, type TaskObjectState, type TaskReachability,
 } from "./lib/AiMeasurements";
 import { GraspGuardReason, GraspPlanKey, GripperNear, GripperSweepReason, WristRollTurnReason, KeepOrReplan, NeighbourObjects, NextStepRefusalLead, ObjectPrism,
   OpeningOnTheWayReason, type GraspGuard, type GraspPlan } from "./lib/GraspPlan";
-import { GraspRules, KeepMissed } from "./lib/GraspPlan";
+import { GraspRules, IsPushInAdvance, KeepMissed, OnPushInLine, WristPresetWords, type WristPresetName, type WristPresetSetting } from "./lib/GraspPlan";
+import { ContactAdvanceFact, ContactAdvanceNote, ContactStopVersion, ReadContactAdvance, StoppedOnContact, type BridgeContactAdvance } from "./lib/ContactAdvance";
 import {
-  AiModelTimeoutMs, AiStepTimeoutError, ArmMovedDuringCaptureCm, ArmNotStillReason, ArmStillJitterRaw, ArmStillWaitMs, LocateTimeoutMs, MarkFinalTarget, RepeatsLastTarget, WithTimeout,
+  AiModelTimeoutMs, AiStepTimeoutError, ArmMovedDuringCaptureCm, ArmNotStillReason, ArmStillJitterRaw, ArmStillWaitMs, LocateTimeoutMs, BridgeStoppedSince, MarkFinalTarget, MarkStoppedShort, ReadBridgeEvent, RepeatShortNote, RepeatsLastTarget, WithTimeout,
   BuildAiFeasibilityFeedbackPrompt, BuildTaskCheckInPrompt, ChangingServoTargets, CompactTurn, DescribeBridgeRefusal, DescribeMotionFact, MAX_AI_TASK_STEPS, NoOpFeedbackPrompt, NoOpReason,
   NoMotionFeedbackPrompt, NoMotionTwiceReason, NotSentFeedbackPrompt, PlannedStepNote, PlannedStepReply, SliceWholeTurns, SnapMotionNote, SnapNoOpReason,
-  ChainGripperStill, ChainLegInterrupted, TargetKey, TaskSettleVerdictFor, TaskStartLimitMs, TaskStopAdvice, type AiChatMessage, type FinalTargetMark, type TaskEndSource, type TaskMotionSnap, type TaskSettleWait,
+  ChainGripperStill, ChainLegInterrupted, TargetKey, TaskSettleVerdictFor, TaskStartLimitMs, TaskStopAdvice, type AiChatMessage, type BridgeEventMark, type FinalTargetMark, type TaskEndSource, type TaskMotionSnap, type TaskSettleWait,
+  RepairReplyJson,
 } from "./lib/AiTaskLoop";
 import type { TargetWorkspaceContext } from "./lib/TargetWorkspace";
 import type { PitchGuideSegment } from "./lib/PitchGuide";
 import { ContinueAskedTask, type AskedTask } from "./lib/TaskObject";
-import { JudgeArmOcclusion } from "./lib/ArmOcclusion";
+import { JudgeArmOcclusion, PartlyMeasured } from "./lib/ArmOcclusion";
+import { BeginRetreat, DetectGraspFailure, FreshFrame, GraspRetryPromptRule, HomeNotOfferedIssue, HomeReached, HomeSent, IsAtHome, NewGraspRetry, NextRetreat,
+  HomeRefused, NoteAttempt, RecoveryApproved, RemeasureTold, RetreatLine, RetriesUsed, RetryNote, RetryRunReason, RetryStepNote, RetryStepReply, RetryStop, RiseOffered, TaskMotionLimit,
+  type GraspRetryState, type RetreatAction } from "./lib/GraspRetry";
 import { AppDoneReply, AppRunReason, AppRunStepNote, AppRunStepReply, AppStepRules, AppStepsSummary, GraspOnlyRequest, IsLiftedStep, MotionAnomaly, StepNeedsModel,
   StepWords, WithAppStepsSummary, type AppCheckIn, type AppRunStep } from "./lib/AppPlannedSteps";
+import { JoinQueuedMessages, QueueAfterEnd, QueuedMessagesBlock, QueueRefusal, WithQueuedMessages, type QueuedMessage } from "./lib/QueuedMessages";
 import { WithoutArmMade, type ArmClearReadings } from "./lib/ArmMadeObjects";
-import { ChainedFraction, ChainGripperHereReason, ChainGripperKind, ChainGripperText, ChainOrderText, ChainRefusalReason, ChainRules, ChainRunsTogether, DescribeChainRun, ReadChainGripper,
-  type ChainGripper, type ChainLeg, type ChainLegResult, type ChainRun } from "./lib/AiChain";
+import { ChainedFraction, ChainGripperHereReason, ChainGripperKind, ChainPartIsTip, ChainGripperText, ChainOrderText, ChainRefusalReason, ChainRules, ChainRunsTogether, DescribeChainRun, ReadChainGripper,
+  ReadHeldObject, type ChainGripper, type ChainHeld, type ChainLeg, type ChainLegResult, type ChainRun } from "./lib/AiChain";
 import {
   Activity,
   Check,
@@ -60,10 +68,13 @@ import TipRadar from "./components/TipRadar";
 import MotionThrottle from "./components/MotionThrottle";
 import DashboardLayout from "./components/DashboardLayout";
 import DashboardSection from "./components/DashboardSection";
+import AiContextMeter from "./components/AiContextMeter";
 import AiStatisticsPanel from "./components/AiStatisticsPanel";
 import AiCompanion from "./components/AiCompanion";
 import AiReply from "./components/AiReply";
 import SettingsPanel from "./components/SettingsPanel";
+import AiFrameworkPicker from "./components/AiFrameworkPicker";
+import ButtonTooltips from "./components/ButtonTooltips";
 import AccessCard from "./components/AccessCard";
 import { AccessCloseCodes, AccessRefusedEvent, AccessText, AuthMessage, IsAccessCode, IsLoopbackHost, StoredPassword, StorePassword,
   type AccessProblem } from "./lib/RemoteAccess";
@@ -73,15 +84,37 @@ import SemiCalibrationStage, { SemiCalReopenButton } from "./components/SemiCali
 import { CountsOf, SemiCal, SemiCalHotC, SemiCalMinClicks, SemiCalRetakePauseMs, SemiCalWaitLimitMs, type SemiCalDecision, type SemiCalReport } from "./lib/SemiCalibration";
 import { CalibrationOutcomeOf, FittedClock, RejectedText, RejectQuestion, type CalibrationFitReport, type CalibrationRejectResult } from "./lib/CalibrationReport";
 import { ClickCapturePoint, ImagePointAt, type SourcePoint } from "./lib/ImagePointer";
-import { AiTaskBridgeReason, BridgeUpdateReason, CommandBlockReason } from "./lib/BridgeCommandGate";
+import { AiTaskBridgeReason, BridgeUpdateReason, CommandBlockReason, NotSentAdvice, NotSentClause, NotSentReasons, NotSentText } from "./lib/BridgeCommandGate";
+import { CaptureArmState } from "./lib/CaptureState";
 import { TaskVideoSignals } from "./lib/SessionVideo";
+// Training data and the AI framework switch (lib/TrainingData.ts, lib/AiFramework.ts, lib/SpatialGrounding.ts).
+import { DatasetTaskSender, ForwardDatasetEvent } from "./lib/TrainingData";
+import { AiFrameworkLabel, FrameworkOfSkillPolicy, GetAiFramework, GetSkillStandoffCm, GetSpatialModel, GetSplitReach, IsSkillsFramework, SkillPolicyOf } from "./lib/AiFramework";
+import { ApplySpatialFramework, RememberLocateReply } from "./lib/SpatialGrounding";
 import HudNotice from "./components/HudNotice";
-import { NormalizeViewSettings, ReadViewSettings, SaveViewSettings, type ViewSettings } from "./lib/ViewSettings";
+import { LoadSharedJointOffsets, NormalizeViewSettings, ReadViewSettings, SaveSharedJointOffsets, SaveViewSettings, type ViewSettings } from "./lib/ViewSettings";
 import { ReadDashboardMode, SaveDashboardSetting, type DashboardMode } from "./lib/DashboardLayout";
 import { NormalizeGraspGap, ReadGraspGap, SaveGraspGap } from "./lib/GraspGap";
+import { NormalizeWristPreset, ReadWristPreset, ResolveWristPreset, SaveWristPreset, TaskWristPreset, type WristChoice } from "./lib/WristPreset";
+import { CloseGrip, GripChoiceText, GripStrengthLimits, NormalizeGripStrength, ReadGripStrength, ResolveGripStrength, SaveGripStrength, TaskGripStrength,
+  type GripChoice, type GripStrengthName, type GripStrengthSetting } from "./lib/GripStrength";
+import { GraspChoiceRule, GraspChoiceText, NoGraspChoice, PlannedWithPreset, ReadGraspChoice, WristChoiceVerdict, WristReplanPrompt, type GraspChoice } from "./lib/GraspChoice";
 import { AddAiUsage, EmptyAiStatistics, ReadAiUsage, type AiUsage } from "./lib/AiStatistics";
-import { AiMaxOutputTokens, BuildOllamaChatBody, BuildOllamaPreloadBody, OllamaChatUrl, PreferredModel, ReadOllamaChatReply, RewarmAfterMs } from "./lib/OllamaChat";
+import { AiHistoryTurns, AutoCompact, BuildContextUsage, ReadAutoCompact, SaveAutoCompact, WithReportedUsage, type AutoCompactChoice, type Compaction, type ContextMarks, type ContextUsage } from "./lib/AiContext";
+import { AiMaxOutputTokens, OllamaOptions, BuildOllamaChatBody, BuildOllamaPrefixWarmBody, BuildOllamaPreloadBody, CanWarmPrefix, OllamaChatUrl, PreferredModel, ReadOllamaChatReply, RewarmAfterMs } from "./lib/OllamaChat";
 import { AiPromptRouter, AnswerRoute, CaptureCountdownSeconds, PromptRouterOptions, RouteRecord, RouteStatusText, RouterActiveMs } from "./lib/AiPromptRouter";
+import { ConnectPort, NextSelectedPort, PortOptionLabel, PrimaryMissingNote, ReadPortListing, type PortListing } from "./lib/ArmPorts";
+import { ConnectLines, ConnectSummary, ConnectWord, type ConnectReplies } from "./lib/ConnectArms";
+import { InLiveFrame, MountShiftCm, OtherSendBlock, ReadOtherPreview, type OtherArmPreview } from "./lib/OtherArmTarget";
+import { ArmAngleNote, ArmAngleTiles, ArmMoveBlock, ArmName, ArmServoStates, ArmViewOf, HoldBlockOf, PrimaryArm, PrimaryArmId, ReadArms, ReadArmScope, ReadPrimarySetup,
+  SaveArmScope, SetupText, WaitsForOtherArm, type ArmScope, type ArmState, type MotionScope as MotionScopeName, type PrimarySetup } from "./lib/SecondArm";
+import ArmSetupDrawer, { ArmSetupLinks } from "./components/ArmSetupDrawer";
+import ArmDeck, { ArmScopeChip, ArmSide } from "./components/ArmDeck";
+import { AsksForBottleDemo, BottleDemoLine, ReadBottleDemo, type BottleDemoState } from "./lib/BottleDemo";
+import { ReadSkills, SkillOutcome, SkillPhasesRecord, SkillPolicyLabels, SkillsFor, SkillsLine, SkillStartWaitMs, SkillStateLostMs, type SkillsState } from "./lib/Skills";
+import SkillView from "./components/SkillView";
+import SkillPhases from "./components/SkillPhases";
+import SkillDetail from "./components/SkillDetail";
 import {
   RefreshCadFrame,
   ReuseServoSnapshot,
@@ -111,6 +144,7 @@ import {
   forwardKinematics,
   fractionToRaw,
   mirrorDisplayPoint,
+  RobotFrame,
   modelPointFromDisplayPoint,
   rawToFraction,
   solveIkPreview,
@@ -159,6 +193,9 @@ type AiMotionProposal = {
   // A CHAINED MOTION (lib/AiChain.ts): one gripper action run before or after
   // the tip move, on the same approval. Null for a single move.
   chain?: ChainGripper | null;
+  // The object the jaws held when the proposal was made, whichever task closed them (HeldObjectNow):
+  // an opening gripper_before is never chained with a move then (lib/AiChain.ts HELD).
+  held?: ChainHeld | null;
   // The arm pose the proposal was planned from, and whether its target depends
   // on it (a relative move, or an absolute target with an axis left out).
   anchor: TargetPose;
@@ -186,6 +223,15 @@ type AiMotionProposal = {
   appRun?: { What: string; Json: string } | null;
   // The model's proposal is the NEXT STEP the app gave for it, as the app reads that step (SameStep): the GRASP PLAN goes on as planned.
   followsPlan?: boolean;
+  // "go_home": every joint to its saved Home, sent as the bridge's Home (its servoTargets are the saved pose, for the card and the
+  // check-in). homeStep: the NEXT STEP gave it (lib/GraspRetry.ts: the retreat after a failed grasp attempt); only then is it sent.
+  home?: boolean;
+  homeStep?: boolean;
+  // A retreat's motion after a failed grasp attempt (its rise, or Home): not counted against the task's motion limit.
+  recovery?: boolean;
+  // "until_contact": a contact advance (lib/ContactAdvance.ts): the bridge runs this tip move slowly and ends it, holding,
+  // where the arm meets something that resists. A push-in's way in (lib/GraspPlan.ts GraspRules.PushIn).
+  untilContact?: boolean;
 };
 type ServoSeed = Record<ServoName, { presentRaw: number; guiAngleRaw: number | null }>;
 type AiServoProposal = {
@@ -203,6 +249,10 @@ type AiParsedResponse = {
   // TASK MODE loop verdict: "continue" keeps the autonomous loop going after the
   // motion is approved; "done"/"ask" (or a missing field) end it.
   taskStatus: AiTaskStatus | null;
+  // GRASP CHOICES (lib/GraspChoice.ts): the reply's wrist_preset and grip_strength for the object, null where it named none.
+  graspChoice: GraspChoice;
+  // One plain line saying what the AI is doing (its action_line, else the first part of its reply), for the AI card.
+  actionLine: string | null;
 };
 type AiMessageContent = string | Array<
   | { type: "text"; text: string }
@@ -214,9 +264,21 @@ type AiApiMessage = {
 };
 type AiProposalValidation = {
   possible: boolean;
+  // What refuses the move: only what is certain (the IK cannot reach it, a joint or slider limit, the robot's own body or the
+  // basket in the CAD, the floor, one move at a time).
   issues: string[];
+  // What the app only estimates (camera-measured objects, the GRASP PLAN's rules, chaining rules): shown on the approval
+  // card, never a refusal. Aaran, 2026-11-08: refuse a move only when the app is 100% sure it collides; the 19:36 descent
+  // beside the can was refused for a partial re-measure of the can itself while the 3D view showed the jaws clear of it.
+  warnings: string[];
   preview: IkPreview | null;
 };
+// The demo's basket drop point (display frame, cm; Aaran 2026-11-20 "y=20 and z=0"): inside the tray, 21.5 cm from the right arm's pan.
+const BasketDropCm = { x: -8, y: 20, z: 0 };
+
+// How a warning shows beside the issues on the approval card.
+const WarningText = (Warning: string) => `Warning (your call, not a refusal): ${Warning}`;
+const ShownChecks = (Validation: AiProposalValidation) => [...Validation.issues, ...Validation.warnings.map(WarningText)];
 type VisionAttachment = {
   originalImageUrl: string;
   // null when the depth server was unreachable — the color photo is still sent
@@ -321,6 +383,9 @@ const BRIDGE_LAUNCH_URL = "/bridge-launch/start";
 const ThisPc = IsLoopbackHost(window.location.hostname);
 // How long a Connect click counts for the automatic-connect effect (it waits for the socket and the port list).
 const ConnectClickMs = 15000;
+// How long after the right arm connects the other arms may join it (never later: an arm whose setup finishes afterwards
+// connects from its setup, or with the next Connect, so it is never energised out of the blue).
+const ArmJoinMs = 15000;
 // The dev server starts a local Ollama on request (vite.config.ts).
 const OLLAMA_LAUNCH_URL = "/bridge-launch/ollama";
 // While no model is found, look again this often (and whenever the tab regains focus).
@@ -363,35 +428,43 @@ const AiSystemPromptBase = (Floor: AiFloor = DeskFloor) => [
   "1. RELATIVE: motion_proposal.move_delta_cm with left, farther, and up in centimeters. Negative left means right, negative farther means closer, and negative up means down.",
   "2. ABSOLUTE: motion_proposal.target_cm with {\"x\": ..., \"y\": ..., \"z\": ...} — the absolute tip position to move to (X positive = left, Y positive = farther, Z positive = up). Any axis you omit keeps its current value. Prefer ABSOLUTE when you know exactly where the tip should go (e.g. from MEASURED OBJECT POSITIONS).",
   "Use motion_proposal only when you are actually proposing a movement. Otherwise set motion_proposal to null.",
-  Floor.Scene ? `GRASP RULE: every tip target is the inner face of the fixed jaw. The depth camera measures the object, its support and the nearby obstacles in this capture. Use the GRASP PLAN exactly: its entry point, grasp point, opening, wrist pitch and checked withdrawal. An object centre or support height is never a grasp target. If there is no plan or the scene is not verified, reply ask with no motion and explain what the camera needs to see.` : `GRASP RULE: the tip position you are given, and every tip target you send, is the inner face of the gripper's FIXED jaw (the jaw with the red tape). Only the other jaw moves: it swings open on the far side and closes the object against the fixed jaw. So a grasp never puts the tip on an object's centre or on its top: the fixed jaw goes down just BESIDE the object and the moving jaw pushes the object onto it. For the task object the app works this out from the object's measured size and the gripper's shape and gives it in the TASK OBJECT line as a GRASP PLAN: the side the fixed jaw goes to, a HOVER POINT and a GRASP POINT, each with its wrist pitch. Use exactly those numbers. ${Floor.Surface
+  Floor.Scene ? `GRASP RULE: every tip target is the inner face of the fixed jaw. The depth camera measures the object, its support and the nearby obstacles in this capture. Use the GRASP PLAN while the image shows it working: its entry point, grasp point, opening, wrist pitch and checked withdrawal. An object centre or support height is never a grasp target. With no plan, judge from the image (JUDGEMENT RULE).` : `GRASP RULE: the tip position you are given, and every tip target you send, is the inner face of the gripper's FIXED jaw (the jaw with the red tape). Only the other jaw moves: it swings open on the far side and closes the object against the fixed jaw. So a grasp never puts the tip on an object's centre or on its top: the fixed jaw goes down just BESIDE the object and the moving jaw pushes the object onto it. For the task object the app works this out from the object's measured size and the gripper's shape and gives it in the TASK OBJECT line as a GRASP PLAN: the side the fixed jaw goes to, a HOVER POINT and a GRASP POINT, each with its wrist pitch. Use exactly those numbers. ${Floor.Surface
     ? `The task object rests ON ${SurfaceText(Floor.Surface)}, not on the table (Z=${TableZCm.toFixed(1)}): its base Z is that surface, never a grasp height; never aim the tip at that surface or below it.`
-    : `Objects rest ON the table (Z=${TableZCm.toFixed(1)}): base Z is the surface under an object, never a grasp height; never aim the tip at the table or below it.`} If the TASK OBJECT line says NOT GRASPABLE, or gives no GRASP PLAN for an object you must grasp, do not descend beside or onto it: reply ask.`,
+    : `Objects rest ON the table (Z=${TableZCm.toFixed(1)}): base Z is the surface under an object, never a grasp height; never aim the tip at the table or below it.`} If the TASK OBJECT line says NOT GRASPABLE, or gives no GRASP PLAN for an object you must grasp, do not descend beside or onto it: reply ask, unless it says TRY ANYWAY.`,
   // 2026-10-01 18:54: the NEXT STEP said "go to the hover point aimed 0.7 cm past it"; the model descended instead.
   // The refusal is said only where the app makes it: a planned grasp's step (BuildGraspGuard, NextStepReminder).
-  "NEXT STEP RULE (the most important rule): when the TASK OBJECT line gives a NEXT STEP with a \"motion_proposal\", your motion_proposal is that JSON copied exactly, every key and number. Do not skip it, reorder it, merge it with another step or improve it, and never descend unless the NEXT STEP says descend. When the message ends with a NEXT STEP TO COPY line (a grasp the app planned), the app refuses any other move that ends low beside the task object. If you think the NEXT STEP is wrong, reply task_status \"ask\" with motion_proposal null and say why.",
+  "NEXT STEP RULE (the most important rule): when the TASK OBJECT line gives a NEXT STEP with a \"motion_proposal\", your motion_proposal is that JSON copied exactly, every key and number. Do not skip it, reorder it, merge it with another step or improve it, and never descend unless the NEXT STEP says descend. When the message ends with a NEXT STEP TO COPY line (a grasp the app planned), the app warns the human about any other move that ends low beside the task object. If you think the NEXT STEP is wrong, reply task_status \"ask\" with motion_proposal null and say why.",
   // 2026-10-03 16:42: the pill bottle under the open jaws; the model asked twice to have it confirmed from the image (lib/ArmOcclusion.ts).
-  Floor.Scene ? "HIDDEN RULE: an occluded object may retain its last measurement only while the checked scene geometry remains the same. Hidden space is not observed free space. Follow the NEXT STEP, and reply ask if it says the grasp cannot be confirmed; do not invent a lift to reveal it." : "HIDDEN RULE: when the TASK OBJECT line says the object is HIDDEN BY THE GRIPPER, the arm is over or beside where the camera last measured it and covers it in the image: that is normal while grasping, not a lost object. Its last full measurement and GRASP PLAN stand: do not ask the user to confirm it from the image, and do not reply ask because you cannot see it; follow the NEXT STEP. Reply ask only if the image shows it somewhere else, clear of the gripper.",
+  Floor.Scene ? "HIDDEN RULE: an occluded object may retain its last measurement only while the checked scene geometry remains the same. Hidden space is not observed free space. Follow the NEXT STEP, and if the grasp failed, judge from the image (JUDGEMENT RULE)." : "HIDDEN RULE: when the TASK OBJECT line says the object is HIDDEN BY THE GRIPPER, the arm is over or beside where the camera last measured it and covers it in the image: that is normal while grasping, not a lost object. Its last full measurement and GRASP PLAN stand: do not ask the user to confirm it from the image, and do not reply ask because you cannot see it; follow the NEXT STEP. Reply ask only if the image shows it somewhere else, clear of the gripper.",
   Floor.Scene
-    ? `SCENE LIMITS: the depth camera measured the supporting surface and surrounding obstacles in this capture. Keep the whole gripper and any held object inside the checked free space. Unknown or hidden space is not clear. Copy only the planned NEXT STEP, including its wrist pitch; do not invent a lift or shortcut. The support floor applies locally over its measured extent, and the desk safety floor still applies elsewhere.`
+    ? `SCENE LIMITS: the depth camera measured the supporting surface and surrounding obstacles in this capture. Keep the whole gripper and any held object inside the checked free space. Unknown or hidden space is not clear. Follow the planned NEXT STEP, including its wrist pitch, while the image shows it working (JUDGEMENT RULE). The support floor applies locally over its measured extent, and the desk safety floor still applies elsewhere.`
     : Floor.Surface
     ? `HARD FLOOR: outside the black mesh basket, never propose a motion that would put the gripper tip below Z = ${Floor.FloorZ.toFixed(1)} cm (1 cm under ${SurfaceText(Floor.Surface)}, which the task object stands on)${Floor.SurfaceZ >= TableZCm ? ", anywhere in this task" : `, over that ${Floor.Surface.Kind}; elsewhere below Z = ${AiTableFloorCm.toFixed(1)} cm (1 cm under the table surface)`}. If a downward step would end lower, shrink it so the final Z stays at or above the floor. The app refuses such targets, even if the user asks. Only over the basket's open top (Y less than ${TrayFrontRimYCm.toFixed(1)}, inside its front rim) may the tip go lower; its walls and floor are collision-checked.`
     : `HARD FLOOR: outside the black mesh basket, never propose a motion that would put the gripper tip below Z = ${AiTableFloorCm.toFixed(1)} cm (1 cm under the table surface). If a downward step would end lower, shrink it so the final Z stays at or above ${AiTableFloorCm.toFixed(1)}. The app refuses such targets, even if the user asks. Only over the basket's open top (Y less than ${TrayFrontRimYCm.toFixed(1)}, inside its front rim) may the tip go lower; its walls and floor are collision-checked.`,
-  Floor.Scene ? "APPROACH RULE: use only the measured GRASP PLAN and copy its NEXT STEP. A side approach uses PREGRASP, entry, close, checked release clearance, then RETREAT. Close alone and inspect the grasp before withdrawing. Never substitute an overhead waypoint, a chained lift or a different wrist pitch in a confined space." : "APPROACH RULE: NEVER move directly to a grasp or touch target in one motion. For a grasp, the NEXT STEP takes you there one motion at a time: first the GRASP PLAN's HOVER POINT (straight above the GRASP POINT, which is beside the object, not above its centre), then, only when the NEXT STEP says descend, straight down to the GRASP POINT as its own separate motion. For any other target, first go to a waypoint directly above it (same X and Y, Z about 6 cm higher). This costs one extra motion but prevents dragging the gripper into objects or the table on the way in.",
+  Floor.Scene ? "APPROACH RULE: use the measured GRASP PLAN's NEXT STEP while it works. A side approach uses PREGRASP, entry, close, checked release clearance, then RETREAT. Close alone and inspect the grasp before withdrawing. Never substitute an overhead waypoint, a chained lift or a different wrist pitch in a confined space." : "APPROACH RULE: NEVER move directly to a grasp or touch target in one motion. For a grasp, the NEXT STEP takes you there one motion at a time: first the GRASP PLAN's HOVER POINT (straight above the GRASP POINT, which is beside the object, not above its centre), then, only when the NEXT STEP says descend, straight down to the GRASP POINT as its own separate motion. For any other target, first go to a waypoint directly above it (same X and Y, Z about 6 cm higher). This costs one extra motion but prevents dragging the gripper into objects or the table on the way in.",
   // The wrist is a preference (lib/AiTargetSnap.ts SnapRules.WristOnlyMaxChangeDeg): the app turns it to the nearest pitch that works.
   // Without one (target_cm) or "auto": GraspRules.PreferredPitchDeg, as the grasp planner prefers (parseAiResponse).
   `WRIST RULE: wrist_pitch_degrees is the wrist pitch you would like, in degrees, not a hard requirement: at your target point the app turns the wrist to the nearest pitch the arm can hold there (reached, above the floor, clear of the basket and of measured objects) whenever yours cannot be held, and says so. With target_cm, leave it out or write "wrist_pitch_degrees":"auto" to get the app's preferred ${GraspRules.PreferredPitchDeg} deg (steep, so the camera still sees what is under the gripper), or the nearest pitch to it the arm can hold there; a move_delta_cm step without it keeps the wrist as it is. Never call a target unreachable because of its wrist pitch alone. For the task object, use the wrist pitch the TASK OBJECT line gives: the GRASP PLAN was checked at it, and beside the object the app holds the wrist to it.`,
   // The snap (lib/AiTargetSnap.ts) with its caps; the figures come from SnapRules.
   AiSnapEnabled
-    ? `REACH RULE: if your target cannot be reached exactly, the app moves it to the nearest reachable target by itself and shows the human both. It first changes only the wrist angle (${SnapRules.WristOnlyMaxChangeDeg >= 180 ? "to the nearest pitch that works at your point, however far" : `by at most ${SnapRules.WristOnlyMaxChangeDeg} deg`}), otherwise it moves the tip by at most ${SnapRules.MaxCm} cm${SnapRules.WristOnlyMaxChangeDeg >= 180 ? ", with the wrist that reaches nearest" : ""} (never lower than you asked, never below the floor, never across the basket rim). The next check-in tells you where the arm actually went and why. So aim at the point you actually want and do not pre-compensate. A steep wrist reaches less far from the shoulder (the reach figures above), so expect the app to flatten it far out. Targets more than ${SnapRules.MaxCm} cm from anything reachable, below the floor, descending onto an [UNRELIABLE] object, or bringing any part of the gripper into a measured object (above all the fixed jaw onto the task object) are still refused and returned to you, with the nearest possible target when there is one.`
+    ? `REACH RULE: if your target cannot be reached exactly, the app moves it to the nearest reachable target by itself and shows the human both. It first changes only the wrist angle (${SnapRules.WristOnlyMaxChangeDeg >= 180 ? "to the nearest pitch that works at your point, however far" : `by at most ${SnapRules.WristOnlyMaxChangeDeg} deg`}), otherwise it moves the tip by at most ${SnapRules.MaxCm} cm${SnapRules.WristOnlyMaxChangeDeg >= 180 ? ", with the wrist that reaches nearest" : ""} (never lower than you asked, never below the floor, never across the basket rim). The next check-in tells you where the arm actually went and why. So aim at the point you actually want and do not pre-compensate. A steep wrist reaches less far from the shoulder (the reach figures above), so expect the app to flatten it far out. Targets more than ${SnapRules.MaxCm} cm from anything reachable or below the floor are still refused and returned to you, with the nearest possible target when there is one. A target that may bring the gripper into a measured object, or onto an [UNRELIABLE] one, is not refused: the camera measurements are estimates, so the app shows the human a warning with your move and they decide.`
     : "If your target cannot be reached exactly, the app refuses it and tells you why.",
   "You may add direct_servo_targets inside motion_proposal for slider-level actions.",
   "direct_servo_targets entries use slider names: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper. Use target_fraction from 0.0 to 1.0 or target_raw.",
   "The arm runs one move at a time: a motion_proposal changes either the tip (move_delta_cm or target_cm, with wrist_pitch_degrees) or ONE slider in direct_servo_targets, never both. The one exception is a CHAINED MOTION: one gripper action chained with one tip move.",
   // lib/AiChain.ts: the format, the order, and what is never chained (ChainRefusalReason).
-  "CHAINED MOTION: to move the gripper and the tip with ONE motion_proposal, add \"gripper_before\" (the gripper moves first, then the tip; a gripper_before that OPENS the gripper opens it WHILE the tip moves, as one motion) or \"gripper_after\" (the tip moves first, then the gripper) beside its target_cm or move_delta_cm, with the gripper fraction (0.0 closed, 0.8 open). The human approves both at once and the app runs them in that order, the second only once the first has finished (an opening gripper_before: both at once), each checked with the gripper as it will be then; you are re-prompted after both. So \"gripper_before\":0.8 added to a target_cm move opens the gripper to 80% while the tip moves there; {\"move_delta_cm\":{\"left\":0,\"farther\":0,\"up\":6},\"gripper_before\":0.0} closes the gripper and then lifts straight up; \"gripper_after\":0.8 added to a move opens the gripper where the move ends. Never chained (the app refuses them): the descent to an object's grasp point (always its own motion, so the next image shows the open jaws beside it before the close, unless the gripper hides it there), a close after a tip move, a close followed by anything but a straight lift, and opening or narrowing the gripper beside an object below its top (not one the jaws hold: putting a held object down and letting go may be chained). A chained open goes to at most 0.8: a chained fraction above 0.8 runs to 0.8. A chained motion counts as ONE of your motions.",
-  "During a task with a task object, never change wrist_roll: the GRASP PLAN and the camera's check of the tip tape assume it stays where it is, and the app refuses it. The one exception: a NEXT STEP that gives the GRASP PLAN's wrist_roll turn; copy it exactly.",
+  "CHAINED MOTION: to move the gripper and the tip with ONE motion_proposal, add \"gripper_before\" (the gripper moves first, then the tip; a gripper_before that OPENS the gripper opens it WHILE the tip moves, as one motion) or \"gripper_after\" (the tip moves first, then the gripper) beside its target_cm or move_delta_cm, with the gripper fraction (0.0 closed, 0.8 open). The human approves both at once and the app runs them in that order, the second only once the first has finished (an opening gripper_before: both at once), each checked with the gripper as it will be then; you are re-prompted after both. So \"gripper_before\":0.8 added to a target_cm move opens the gripper to 80% while the tip moves there; {\"move_delta_cm\":{\"left\":0,\"farther\":0,\"up\":6},\"gripper_before\":0.0} closes the gripper and then lifts straight up; \"gripper_after\":0.8 added to a move opens the gripper where the move ends. Never chained (the app warns the human about them): the descent to an object's grasp point (always its own motion, so the next image shows the open jaws beside it before the close, unless the gripper hides it there), a close after a tip move, a close followed by anything but a straight lift, and opening or narrowing the gripper beside an object below its top (not one the jaws hold: putting a held object down and letting go may be chained). A chained open goes to at most 0.8: a chained fraction above 0.8 runs to 0.8. A chained motion counts as ONE of your motions.",
+  "During a task with a task object, never change wrist_roll: the GRASP PLAN and the camera's check of the tip tape assume it stays where it is, and the app warns the human about it. The one exception: a NEXT STEP that gives the GRASP PLAN's wrist_roll turn; copy it exactly.",
   "GRASP SEQUENCE: open the gripper and go to the GRASP PLAN's hover point (one chained motion), descend straight down to its grasp point with the jaws open (always its own motion), then close the gripper (the moving jaw pushes the object against the fixed jaw) and lift (one chained motion: the gripper closes first, then the tip rises). You do not pick these steps: the NEXT STEP gives the one for the arm as it is now, chained or not, and repeats or corrects a step when the arm stopped off its point (the hover point aimed past it, a rise first). Never descend onto an object with the jaws closed. Report done only after lifting with the object held. To put a held object somewhere (the basket, a cup), move above that place and open the gripper there in one chained motion (\"gripper_after\":0.8 with that move) to release it, then lift.",
+  // lib/GraspPlan.ts GraspRules.PushIn (2026-11-13, Aaran: "start by getting to the object's Y level and then pushing into the object ... instead of going above and then down").
+  "PUSH-IN APPROACH: when the TASK OBJECT line gives a PUSH-IN APPROACH, the grasp does not come down at the grasp point. Its NEXT STEPS are: open the gripper and go above the APPROACH POINT (one chained motion), descend straight down to the APPROACH POINT (its own motion; it is short of the object, toward the arm), then push in level along the fingers with \"until_contact\":true in the motion_proposal (its own motion: the bridge moves slowly and stops by itself where the arm meets the object, at the latest at the PUSH STOP), then close and lift (one chained motion) wherever the arm stopped. The object being pushed a little along that move, or the tip stopping short of the PUSH STOP, is the plan working, not a failure: do not retry, re-aim or back off because of it. Copy \"until_contact\":true exactly when the NEXT STEP has it, and never add it to any other move.",
+  "GRASP CLOSE: grab objects close. Use the GRASP PLAN's grasp point exactly as given: never add standoff, clearance or \"safety\" offsets of your own to it or its hover point (the plan already keeps the gripper's margins). Never go deeper into the object than the plan either: how deep it sits in the jaws is the plan's, and with a PUSH-IN APPROACH it is set by the contact the bridge feels, not by you.",
+  // lib/GraspChoice.ts: the reply's wrist_preset and grip_strength, chosen from what the object is.
+  GraspChoiceRule,
+  "LEAVE AN OBJECT UPWARD: when the tip or the jaws are on, touching, beside or just above an object, the next motion goes straight up to its hover height, on its own, with left, farther and wrist unchanged. Only then does a separate motion go sideways. This holds in every task, after a miss, for a small correction, and at the start of a new task when the arm begins on the object: never slide sideways off or across an object.",
   "For the gripper, target_fraction 1.0 means open and target_fraction 0.0 means closed.",
+  // lib/GraspRetry.ts: a failed grasp attempt goes back to Home and is measured again from there.
+  GraspRetryPromptRule,
   "The UI accepts one motion_proposal at a time.",
   "Whenever you can tell where the target object is (especially from the camera image), set target_estimate_cm to your best guess of its ABSOLUTE position in the SAME X/Y/Z frame as the current arm position you are given (left positive, farther positive, up positive). Use null if you cannot tell. This only marks the target on screen with a blue box; it does NOT move the arm.",
   "",
@@ -408,12 +481,14 @@ const AiSystemPromptBase = (Floor: AiFloor = DeskFloor) => [
   "You have at most 8 motions per task (a chained motion counts as one), so make each one count.",
   "",
   // No wrist pitch in the examples: the model copied the -45 into grasps the arm could not reach.
-  "Reply with only JSON in this shape: {\"response_to_user\":\"short conversational response\",\"task_status\":\"continue\",\"motion_proposal\":{\"move_delta_cm\":{\"left\":3.0,\"farther\":-5.0,\"up\":2.0}},\"target_estimate_cm\":{\"left\":12.0,\"farther\":20.0,\"up\":5.0},\"notepad_update\":\"optional — only include if you have something new to write\"}.",
+  "Reply with only JSON in this shape: {\"action_line\":\"Opening the gripper above the wrapper\",\"response_to_user\":\"short conversational response\",\"task_status\":\"continue\",\"motion_proposal\":{\"move_delta_cm\":{\"left\":3.0,\"farther\":-5.0,\"up\":2.0}},\"target_estimate_cm\":{\"left\":12.0,\"farther\":20.0,\"up\":5.0},\"notepad_update\":\"optional — only include if you have something new to write\"}.",
   "Add \"wrist_pitch_degrees\" inside motion_proposal only to set the wrist: the value the TASK OBJECT line gives, or the current wrist pitch plus the change you want (the app takes the nearest pitch that works, WRIST RULE).",
   "A gripper-only step is its own motion_proposal: {\"direct_servo_targets\":[{\"name\":\"gripper\",\"target_fraction\":0.0}]}. To chain the gripper with a tip move, put gripper_before or gripper_after in that move's motion_proposal instead of direct_servo_targets.",
   "You may use any decimal precision in move_delta_cm; multiples of 0.5 cm work best (e.g. 1.0, 3.5, -7.0).",
   "To use an absolute target instead, replace move_delta_cm with target_cm, e.g. \"motion_proposal\":{\"target_cm\":{\"x\":2.0,\"y\":14.5,\"z\":5.0}}.",
   "For no movement, reply with: {\"response_to_user\":\"your message\",\"task_status\":\"done\",\"motion_proposal\":null} (or task_status \"ask\" if you need an answer).",
+  // The AI card's one-line "what Clancy is doing" (ActionLineOf).
+  "Always include action_line: one short plain sentence (at most 60 characters, no numbers or coordinates) saying what you are doing now, for the person watching, e.g. \"Picking up the red wrapper near the basket\" or \"Looking for the cup\".",
 ].join("\n");
 
 // The moving red patch uses the live gripper position. The fixed masking tape's
@@ -435,6 +510,8 @@ const AI_VISION_PROMPT_BASE = [
   "MOVING MARKER: a piece of red tape stuck to the gripper's FIXED jaw, near its tip, at the end of the white gripper. It moves with the arm and always sits at the current arm tip position you are given (the fixed jaw's inner face). Use it to see where the tip is in the photo. The red and orange cables running along the arm are servo wiring, not markers.",
   "Use the tip tape as your spatial ANCHOR: judge any object's position by how far left/right and nearer/farther it sits from the tip tape (current tip position). To grasp an object, the tip tape ends up just BESIDE it, on the side the GRASP PLAN names, never on top of it; the moving jaw (no tape) closes from the other side. Prefer MEASURED OBJECT POSITIONS when provided. Report absolute object positions as target_estimate_cm, and base move_delta_cm on the arm's current position.",
   "The human approves every move, so estimate rather than refuse, except when the app marks the task object OUT OF REACH, BLOCKED or NOT GRASPABLE: then reply ask.",
+  // Aaran, 2026-11-01: after a missed close the model asked the user to move the bottle, and a retry stopped on the desk.
+  "JUDGEMENT RULE: you can see, so use your own judgement, and you SHOULD. The image is the truth about where things are; measurements and the NEXT STEP are help, not limits, and the human approves every move. When the image shows the NEXT STEP fits, copy it. When it shows something went wrong (the jaws closed on nothing, the object was knocked or moved, a jaw stopped short of it, the object is not between the jaws), say in response_to_user what you see and why it failed, then fix it yourself: back out, open the jaws, go again, or nudge. Retry on your own; do not ask the user to move anything unless you truly cannot tell what to do. You never need the desk, a measured surface or a GRASP PLAN to move. Prefer a short relative nudge when the error is small: move_delta_cm in cm, where left is the arm's left (left in the image), negative left is right, farther is away from the robot, and up is up. For example, 2 cm to the right of where the tip is: \"motion_proposal\":{\"move_delta_cm\":{\"left\":-2,\"farther\":0,\"up\":0}}. Judge the distance from the tip tape and the gripper's size in the image (the fixed jaw is about 13 cm long, its soft finger 7 cm). If the app refuses a move it says why: take that into account and try another. When the TASK OBJECT line says TRY ANYWAY, always attempt the grab: it gives a NEXT STEP, and no checked plan is no reason to stop or to ask.",
 ].join("\n");
 
 const AI_VISION_DEPTH_PROMPT = [
@@ -589,6 +666,15 @@ function directionalCm(value: number, positiveLabel: string, negativeLabel: stri
   return `${formatCm(Math.abs(value))} cm ${label}`;
 }
 
+/** A field where Space types a space (the Stop and hold key leaves these alone): text inputs, textareas, contenteditable. */
+function TakesText(Target: EventTarget | null) {
+  if (!(Target instanceof HTMLElement)) return false;
+  return Target.isContentEditable || Target.matches("textarea, input:not([type]), input[type=text], input[type=search], input[type=number], input[type=email], input[type=password], input[type=url], input[type=tel]");
+}
+
+/** A disabled button's tooltip: why it is unavailable, then what it does. */
+const WithReason = (Reason: string | null, Tip: string) => Reason ? `${Reason} ${Tip}` : Tip;
+
 function formatServoLabel(name: ServoName) {
   return name.replace(/_/g, " ");
 }
@@ -616,13 +702,16 @@ function visualPointFromDisplayPoint<T extends Point3>(point: T): T {
   return { ...point, x: -point.x } as T;
 }
 
-// A measured object as an axis-aligned box: its footprint (display X and Y extents) from
-// its support up to its top. Null without a measured footprint and height.
+// A measured object as a box: its footprint from its support up to its top, turned to its measured
+// long side where the bridge read one (AiMeasurements MeasuredObjectBox). Null without a measured footprint and height.
 function ObjectBoxOf(Object_: LocatedObject | null): ObjectBox | null {
-  const Height = Object_?.heightCm, Size = Object_?.sizeCm;
-  if (!Object_ || !Size || Height == null || !(Height > 0) || !(Size[0] > 0) || !(Size[1] > 0)) return null;
-  const Bottom = Object_.topZ != null ? Object_.topZ - Height : Object_.z;
-  return { Center: { x: Object_.x, y: Object_.y, z: Bottom + Height / 2 }, SizeCm: [Size[0], Size[1], Height], Label: Object_.label };
+  return MeasuredObjectBox(Object_);
+}
+
+// A check-in with no fresh box (the object not measured with a size this time) keeps the last one
+// shown; a new task's first reply takes its own box, or none.
+function KeptObjectBox(Next: ObjectBox | null, Previous: ObjectBox | null, CheckIn: boolean): ObjectBox | null {
+  return Next ?? (CheckIn ? Previous : null);
 }
 
 function displayPointFromVisualPoint<T extends Point3>(point: T): T {
@@ -752,11 +841,13 @@ function captureVideoFrame(video: HTMLVideoElement | null, mirrored: boolean): s
 // bridge under "back end/captures/<date>/". Mirrored captures are un-flipped
 // server-side so the archive shows the desk in natural orientation. Failures
 // are silent — archiving must never stall or break the vision flow.
-function archiveCapture(imageDataUrl: string, kind: string, mirrored: boolean): void {
+// ArmState: the arm the moment the frame was taken (ArmAtCapture): the bridge writes every arm's joints and tool point
+// beside the photo (back end/CaptureState.py), this reading standing for the arm this page drives.
+function archiveCapture(imageDataUrl: string, kind: string, mirrored: boolean, ArmState: Record<string, unknown> | null = null): void {
   void fetch(`${API_URL}/captures`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ image: imageDataUrl, kind, mirrored }),
+    body: JSON.stringify({ image: imageDataUrl, kind, mirrored, ...(ArmState ? { arm_state: ArmState } : {}) }),
   }).catch(() => {});
 }
 
@@ -767,6 +858,8 @@ function archiveCapture(imageDataUrl: string, kind: string, mirrored: boolean): 
 // of the record. Fire-and-forget: recording never delays or breaks the AI.
 function recordSessionEvent(type: string, details: Record<string, unknown> = {}): void {
   if (navigator.webdriver) return;
+  // The same event for the bridge's training-data episode (lib/TrainingData.ts; fire and forget).
+  ForwardDatasetEvent(API_URL, { type, client_time: new Date().toISOString(), ...details });
   try {
     void fetch("/session-log/event", {
       method: "POST",
@@ -796,10 +889,14 @@ function motionRecord(motion: AiMotionProposal | null): Record<string, unknown> 
     chain: motion.chain ? { order: motion.chain.Order, gripper_raw: motion.chain.TargetRaw, gripper_fraction: motion.chain.Fraction } : null,
     constraint_issues: motion.constraintIssues,
     snap: snapRecord(motion.snap ?? null),
+    // A contact advance (lib/ContactAdvance.ts).
+    ...(motion.untilContact ? { until_contact: true } : {}),
     // The app's planned NEXT STEP, not the model's proposal.
     ...(motion.planned ? { planned: true } : {}),
     // Proposed by the app without a model call (lib/AppPlannedSteps.ts).
     ...(motion.appRun ? { app_run: true } : {}),
+    // Back to Home (lib/GraspRetry.ts): the bridge's Home route, not slider moves.
+    ...(motion.home ? { home: true } : {}),
   };
 }
 
@@ -988,9 +1085,10 @@ function chainLegs(motion: AiMotionProposal, Together = false): ChainLeg[] {
 
 // The bridge command for a tip move (model frame); GripperRaw: the gripper
 // target its route opens the jaws to on the way (a chain run together).
-function ikCommand(pose: TargetPose, GripperRaw: number | null = null, Scene?: SceneIdentity | null, Carry = false): Record<string, unknown> {
+// UntilContact: a contact advance (lib/ContactAdvance.ts), only for a bridge that reports it.
+function ikCommand(pose: TargetPose, GripperRaw: number | null = null, Scene?: SceneIdentity | null, Carry = false, UntilContact = false): Record<string, unknown> {
   return { type: "send_ik", target: { x: pose.x, y: pose.y, z: pose.z, wrist_pitch: pose.wristPitch },
-    ...(GripperRaw == null ? {} : { gripper_raw: GripperRaw }), ...SceneCommandFields(Scene, Carry) };
+    ...(GripperRaw == null ? {} : { gripper_raw: GripperRaw }), ...(UntilContact ? { until_contact: true } : {}), ...SceneCommandFields(Scene, Carry) };
 }
 
 // The chain's two legs in words (AI display frame), for the approval card, the check-in and the record.
@@ -1009,7 +1107,7 @@ function chainCardSteps(motion: AiMotionProposal, servos: Record<ServoName, Serv
   const Chain = motion.chain!;
   const Visual = proposalDisplayPointCm(motion.target);
   const Words = ChainGripperText(rawToFraction(servos.gripper, servos.gripper.targetRaw), Chain.Fraction, Chain.Asked ?? null);
-  const Gripper = `${Words[0].toUpperCase()}${Words.slice(1)} (raw ${Chain.TargetRaw})`;
+  const Gripper = `${Words[0].toUpperCase()}${Words.slice(1)}`;
   const Tip = `Move the tip to X ${formatCm(Visual.x)} Y ${formatCm(Visual.y)} Z ${formatCm(Visual.z)} cm, wrist ${formatTenths(motion.wristPitchTarget)} deg`;
   if (Together && Chain.Together) return [`${Gripper} while moving the tip to X ${formatCm(Visual.x)} Y ${formatCm(Visual.y)} Z ${formatCm(Visual.z)} cm, wrist ${formatTenths(motion.wristPitchTarget)} deg`];
   return Chain.Order === "before" ? [Gripper, Tip] : [Tip, Gripper];
@@ -1046,7 +1144,9 @@ async function locateObjects(
           ...(CarryScene ? { carrying: true, carry_scene_id: CarryScene.id } : {}) } : undefined }),
     });
     if (!response.ok) return null;
-    return ReadLocateResponse(await response.json() as unknown);
+    // The reply is kept with its reading (lib/SpatialGrounding.ts reads it again to seed a task object).
+    const Reply = await response.json() as unknown;
+    return RememberLocateReply(ReadLocateResponse(Reply), Reply);
   } catch (Failure) {
     if (Signal?.aborted) throw Failure;
     return null;
@@ -1156,7 +1256,11 @@ function extractJsonObject(text: string): unknown | null {
         try {
           return JSON.parse(source.slice(start, i + 1));
         } catch {
-          return null;
+          try {
+            return JSON.parse(RepairReplyJson(source.slice(start, i + 1)));
+          } catch {
+            return null;
+          }
         }
       }
     }
@@ -1252,6 +1356,21 @@ function hasServoTargetSource(source: Record<string, unknown>) {
 // restates where the tip is (with a gripper action, say), and the wrist stays.
 const WristChoiceCm = 1;
 
+// "motion_proposal":{"go_home":true} (lib/GraspRetry.ts): every joint to its saved Home, as the Home button sends it (the bridge's
+// certified Home route, the gripper closing once the arm is there). Its servoTargets are the saved pose, so the card shows where
+// each joint goes and the check-in reads where each stopped; null with the arm already there.
+function homeProposal(parsed: Record<string, unknown>, currentTarget: TargetPose, rawResponse: string,
+  servos: Record<ServoName, ServoState>): AiMotionProposal | null {
+  const servoTargets: AiServoProposal[] = SERVO_ORDER.map(name => ({ name, targetRaw: HOME_RAW[name] }));
+  if (!ChangingServoTargets(servoTargets, Object.fromEntries(SERVO_ORDER.map(name => [name, servos[name].targetRaw]))).length
+    && IsAtHome(Object.fromEntries(SERVO_ORDER.map(name => [name, servos[name].presentRaw])) as Record<ServoName, number>, HOME_RAW)) return null;
+  const None = { left: 0, farther: 0, up: 0 };
+  return { target: currentTarget, requestedTarget: currentTarget, reply: typeof parsed.response_to_user === "string" ? parsed.response_to_user : rawResponse,
+    rawResponse, hasTargetMotion: false, constraintIssues: [], requestedRelativeInches: None, requestedWristPitchTarget: currentTarget.wristPitch,
+    wristPitchTarget: currentTarget.wristPitch, wristPitchDelta: 0, relativeInches: None, servoTargets, chain: null, anchor: currentTarget,
+    relative: false, absoluteXY: false, home: true };
+}
+
 function parseAiMotionProposalFromObject(
   parsed: Record<string, unknown>,
   currentTarget: TargetPose,
@@ -1267,6 +1386,8 @@ function parseAiMotionProposalFromObject(
     parsed.motion,
     parsed.proposal,
   ) ?? parsed;
+  // Back to Home (lib/GraspRetry.ts): nothing else of the proposal is read.
+  if (motionSource.go_home === true || motionSource.goHome === true) return homeProposal(parsed, currentTarget, rawResponse, servos);
   const delta = firstRecord(
     motionSource.move_delta_cm,
     motionSource.moveDeltaCm,
@@ -1449,6 +1570,8 @@ function parseAiMotionProposalFromObject(
     anchor: currentTarget,
     relative: absoluteDisplayX == null || absoluteY == null || absoluteZ == null,
     absoluteXY: absoluteDisplayX != null && absoluteY != null,
+    // A contact advance (lib/ContactAdvance.ts): a tip move on its own, never chained with the gripper.
+    ...(motionSource.until_contact === true && hasEffectiveMotion && !chain && !hasServoMotion ? { untilContact: true } : {}),
   };
 }
 
@@ -1491,6 +1614,8 @@ function parseAiResponse(
       rawResponse: text,
       targetEstimate: null,
       taskStatus: null,
+      graspChoice: NoGraspChoice,
+      actionLine: ActionLineOf(null, text),
     };
   }
 
@@ -1511,6 +1636,8 @@ function parseAiResponse(
     rawResponse: text,
     targetEstimate: readTargetEstimate(parsed),
     taskStatus: readTaskStatus(parsed),
+    graspChoice: ReadGraspChoice(parsed),
+    actionLine: ActionLineOf(parsed, userMessage),
   };
 }
 
@@ -1662,11 +1789,16 @@ function validateAiMotionProposal(
   // seed) and its path checked from the live joints.
   pathFrom: Record<ServoName, ServoState> | null = null,
 ): AiProposalValidation {
+  // Back to Home (lib/GraspRetry.ts): the bridge plans and certifies Home's route itself, as for the Home button. Sent only
+  // when the NEXT STEP gave it (homeStep), never on the model's own initiative.
+  if (motion.home) return { possible: Boolean(motion.homeStep), issues: motion.homeStep ? [] : [HomeNotOfferedIssue], warnings: [], preview: null };
   const issues = [...motion.constraintIssues];
+  // Estimates, not certainties: they warn, they never refuse (AiProposalValidation).
+  const warnings: string[] = [];
   if (!Object.values(motion.requestedTarget).every(Number.isFinite)
       || !Object.values(motion.target).every(Number.isFinite)) {
     issues.push("Target coordinates must be finite numbers.");
-    return { possible: false, issues, preview: null };
+    return { possible: false, issues, warnings, preview: null };
   }
   // The bridge runs one move at a time and refuses a second while the first
   // runs, so only one thing may change. A servo restated where it already is
@@ -1683,7 +1815,7 @@ function validateAiMotionProposal(
   const RollMove = guard ? Changing.find(Item => Item.name === "wrist_roll") : undefined;
   if (RollMove) {
     const Turned = WristRollTurnReason(currentAngles(servos), RollMove.targetRaw, angleFromRawValue(servos.wrist_roll, RollMove.targetRaw), guard);
-    if (Turned) issues.push(Turned);
+    if (Turned) warnings.push(Turned);
   }
   let preview: IkPreview | null = null;
   // A CHAINED MOTION (lib/AiChain.ts): its tip move is checked with the jaws as
@@ -1704,7 +1836,7 @@ function validateAiMotionProposal(
     const floorReason = AiTableFloorReason(motion.target, motion.relativeInches.up, Floor);
     if (floorReason) issues.push(floorReason);
     const closedJawReason = ClosedJawDescentReason(motion.target, motion.relativeInches.up, TipGrasp?.Object ?? null, TipGrasp?.State ?? null, TipGrasp?.Plan ?? null);
-    if (closedJawReason) issues.push(closedJawReason);
+    if (closedJawReason) warnings.push(closedJawReason);
     // The floor holds the jaw too, which a flat wrist hangs up to 1.3 cm under the tip.
     const jawReason = preview.reachable ? AiJawFloorReason(motion.target, preview.angles, PathAngles, Floor) : null;
     if (jawReason) issues.push(jawReason);
@@ -1715,19 +1847,18 @@ function validateAiMotionProposal(
     if (motion.snap?.Kind === "refused" && !issues.includes(motion.snap.Text)) issues.push(motion.snap.Text);
     const Unreliable = unreliable.map(Object_ => UnreliableTargetReason(motion.requestedTarget, motion.absoluteXY, Object_)
       ?? UnreliableTargetReason(motion.target, motion.absoluteXY, Object_)).find(Boolean);
-    // A snap refused "unreliable" already gave this text.
-    if (Unreliable && !issues.includes(Unreliable)) issues.push(Unreliable);
+    if (Unreliable && !warnings.includes(Unreliable)) warnings.push(Unreliable);
     // Every gripper part (the fixed finger above all) clear of the measured
-    // objects on the way there, and a grasp held to its plan (lib/GraspPlan.ts).
+    // objects on the way there, and a grasp held to its plan (lib/GraspPlan.ts): camera estimates and plan rules, so warnings.
     const Guarded = preview.reachable ? GraspGuardReason(motion.target, preview.angles, PathAngles, motion.relativeInches.up, guard) : null;
-    if (Guarded && !issues.includes(Guarded)) issues.push(Guarded);
+    if (Guarded && !warnings.includes(Guarded)) warnings.push(Guarded);
     // An opening gripper_before may run as one motion (lib/AiChain.ts TOGETHER): the
     // moving jaw at every opening on the way, not only open, clear of measured objects.
     const OnTheWay = preview.reachable && !Guarded && Chain?.Together
       ? OpeningOnTheWayReason(preview.angles, PathAngles, currentAngles(servos).gripper ?? 0, angleFromRawValue(servos.gripper, Chain.TargetRaw),
         motion.relativeInches.up, guard)
       : null;
-    if (OnTheWay) issues.push(OnTheWay);
+    if (OnTheWay) warnings.push(OnTheWay);
   }
 
   for (const proposal of motion.servoTargets) {
@@ -1740,26 +1871,29 @@ function validateAiMotionProposal(
   // The moving jaw swings wide as it opens: not into a measured neighbour.
   const GripperMove = Changing.find(Item => Item.name === "gripper");
   const Swept = GripperMove ? GripperSweepReason(currentAngles(servos), angleFromRawValue(servos.gripper, GripperMove.targetRaw), guard) : null;
-  if (Swept) issues.push(Swept);
+  if (Swept) warnings.push(Swept);
   if (Chain) {
     // The chained gripper action swings the moving jaw where the arm is when it
     // runs: here (gripper_before), or at the end of the tip move (gripper_after).
     const JawFrom = Chain.Order === "before" ? currentAngles(servos)
       : preview?.reachable ? { ...preview.angles, gripper: currentAngles(servos).gripper } : null;
     const ChainSwept = JawFrom ? GripperSweepReason(JawFrom, angleFromRawValue(servos.gripper, Chain.TargetRaw), guard) : null;
-    if (ChainSwept && !issues.includes(ChainSwept)) issues.push(ChainSwept);
+    if (ChainSwept && !warnings.includes(ChainSwept)) warnings.push(ChainSwept);
     // Which two steps may follow each other without a model call (the descent never, a close only before a straight lift).
     const ChainRule = ChainRefusalReason({ Order: Chain.Order, FromFraction: CommandedFraction, ToFraction: Chain.Fraction,
       Start: mirrorDisplayPoint(motion.anchor), End: mirrorDisplayPoint(motion.target), Requested: mirrorDisplayPoint(motion.requestedTarget),
       WristTurnDeg: Math.abs(motion.requestedTarget.wristPitch - motion.anchor.wristPitch),
       // Held, it is put down and released like any move (as GraspGuardReason skips the plan's rules).
-      Task: guard?.TaskPrism && !guard.Held ? { Prism: guard.TaskPrism, Label: guard.TaskLabel } : null });
-    if (ChainRule) issues.push(ChainRule);
+      Task: guard?.TaskPrism && !guard.Held ? { Prism: guard.TaskPrism, Label: guard.TaskLabel } : null,
+      // Held, an opening gripper_before would drop it here, before the move (lib/AiChain.ts HELD).
+      Held: motion.held ?? null });
+    if (ChainRule) warnings.push(ChainRule);
   }
 
   return {
     possible: issues.length === 0,
     issues,
+    warnings,
     preview,
   };
 }
@@ -1860,6 +1994,24 @@ async function preloadAiModel(model: string): Promise<boolean> {
   }
 }
 
+// The prefix warm-up (lib/OllamaChat.ts BuildOllamaPrefixWarmBody): the next
+// check-in's system prompt and history, so Ollama's prompt cache can resume there
+// and the check-in evaluates only its own message and images. Fire and forget: it
+// changes no state, and a wrong guess only costs Ollama the prefix's evaluation.
+async function warmAiPromptPrefix(messages: AiApiMessage[], model: string): Promise<boolean> {
+  if (!CanWarmPrefix(messages)) return false;
+  try {
+    const response = await fetch(OllamaChatUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(BuildOllamaPrefixWarmBody(messages, model)),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 function buildAiUserPrompt(
   userText: string,
   currentPosition: { x: number; y: number; z: number; wristPitch: number },
@@ -1884,8 +2036,47 @@ function buildAiUserPrompt(
     ...sliderLines,
     "Gripper slider convention: present_fraction 1.0 is open and 0.0 is closed.",
     ...(visionSummary ? ["", visionSummary] : []),
-    "Return JSON only. Include response_to_user. Set motion_proposal to null if you are only talking or need clarification.",
+    "Return JSON only. Include response_to_user and action_line (one short plain sentence, at most 60 characters, saying what you are doing now). Set motion_proposal to null if you are only talking or need clarification.",
   ].join("\n");
+}
+
+// The AI card's one-line explanation of what Clancy is doing: at most this many characters.
+const ActionLineMax = 60;
+/** A short plain line: the text's first sentence; a longer one is cut at a clause end (comma, semicolon, "then", "and")
+ *  before Max, else at a word with an ellipsis. Null for no words. */
+function ShortLine(Text: string, Max = ActionLineMax): string | null {
+  const Clean = Text.replace(/\s+/g, " ").trim();
+  if (!Clean) return null;
+  const First = (Clean.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? Clean).replace(/[.!]$/, "").trim();
+  if (First.length <= Max) return First;
+  const Head = First.slice(0, Max);
+  const Clause = Math.max(Head.lastIndexOf(", "), Head.lastIndexOf("; "), Head.lastIndexOf(" then "), Head.lastIndexOf(" and "));
+  if (Clause >= 20) return Head.slice(0, Clause).trim();
+  const Word = Head.slice(0, Max - 1).replace(/\s+\S*$/, "");
+  return `${Word || Head.slice(0, Max - 1)}…`;
+}
+/** The reply's action_line, else the first part of its words. */
+function ActionLineOf(Parsed: Record<string, unknown> | null, Words: string): string | null {
+  const Given = Parsed && typeof Parsed.action_line === "string" ? Parsed.action_line : "";
+  return ShortLine(Given) ?? ShortLine(ReplyWords(Words));
+}
+/** What a reply says, never raw JSON: a reply that is a JSON object shows its response_to_user (or message, or action_line). */
+function ReplyWords(Text: string): string {
+  const Trimmed = Text.trim();
+  if (!/^(?:\{|```)/.test(Trimmed)) return Text;
+  const Parsed = extractJsonObject(Trimmed);
+  if (!isRecord(Parsed)) return Text;
+  for (const Key of ["response_to_user", "message", "action_line"]) {
+    const Value = Parsed[Key];
+    if (typeof Value === "string" && Value.trim()) return Value;
+  }
+  return "The AI replied without any words.";
+}
+/** True when the reply says nothing beyond the action line (the reply box shows it, so Clancy's line does not repeat it). */
+function ReplyIsActionLine(Reply: string, Action: string | null) {
+  if (!Action) return false;
+  const Plain = (Text: string) => Text.replace(/\s+/g, " ").trim().replace(/[.!…]+$/, "").toLowerCase();
+  return Plain(Reply) === Plain(Action);
 }
 
 function compactOutputText(text: string, maxLength = 150) {
@@ -2026,10 +2217,28 @@ const NoPitchGuide: PitchGuideSegment[] = [];
 function App() {
   const [DisplaySettings, SetDisplaySettings] = useState(ReadViewSettings);
   const [SettingsOpen, SetSettingsOpen] = useState(false);
+  const [CadReference, SetCadReference] = useState(false);
+  const [CadReferenceRecording, SetCadReferenceRecording] = useState(false);
   const [SelectedJoint, SetSelectedJoint] = useState<ServoName | null>(null);
   const [SelectedAxis, SetSelectedAxis] = useState<"x" | "y" | "z" | null>(null);
   const SelectJoint = (Name: ServoName | null) => { SetSelectedJoint(Name); SetSelectedAxis(null); };
   useEffect(() => { SaveViewSettings(DisplaySettings); }, [DisplaySettings]);
+  // The 3D view joint offsets also live on the robot's PC (lib/ViewSettings.ts LoadSharedJointOffsets): read once,
+  // then every change is written back. Nothing is written before the read, so a fresh browser never wipes them.
+  const SharedOffsetsLoaded = useRef(false);
+  useEffect(() => {
+    let Cancelled = false;
+    void LoadSharedJointOffsets().then(Saved => {
+      if (Cancelled) return;
+      SharedOffsetsLoaded.current = true;
+      // None on the PC yet: this browser's own become the saved ones.
+      if (Saved) SetDisplaySettings(Previous => ({ ...Previous, CadJointOffsets: Saved }));
+      else SetDisplaySettings(Previous => { SaveSharedJointOffsets(Previous.CadJointOffsets); return Previous; });
+    });
+    return () => { Cancelled = true; };
+  }, []);
+  const OffsetsKey = JSON.stringify(DisplaySettings.CadJointOffsets);
+  useEffect(() => { if (SharedOffsetsLoaded.current) SaveSharedJointOffsets(DisplaySettings.CadJointOffsets); }, [OffsetsKey]);
   useEffect(() => {
     let Cancelled = false;
     // Optional local operator preference, separate from distributable defaults.
@@ -2053,10 +2262,63 @@ function App() {
     SetGraspGapCm(Gap);
     SaveGraspGap(Gap);
   };
+  // The wrist preset a grasp tries first (lib/WristPreset.ts: Settings, or the task's words), as the grasp gap: set when a task is sent.
+  const [WristPresetSetting, SetWristPresetSetting] = useState(ReadWristPreset);
+  const WristPresetRef = useRef(WristPresetSetting);
+  WristPresetRef.current = WristPresetSetting;
+  const TaskWristPresetRef = useRef<WristPresetSetting>(WristPresetSetting);
+  const ChangeWristPreset = (Value: WristPresetSetting) => {
+    const Preset = NormalizeWristPreset(Value);
+    SetWristPresetSetting(Preset);
+    SaveWristPreset(Preset);
+  };
+  // Who chose the task's wrist preset (lib/WristPreset.ts ResolveWristPreset: the task's words, Settings, the AI for the
+  // object, else Auto by shape), and what the task's words and Settings said when it was sent: the AI's wrist_preset is
+  // resolved against those when its reply names one (lib/GraspChoice.ts).
+  const TaskWristChoiceRef = useRef<WristChoice>({ Preset: WristPresetSetting, By: "auto" });
+  const TaskGraspWordsRef = useRef<{ Wrist: ReturnType<typeof TaskWristPreset>; WristSetting: WristPresetSetting; Grip: GripStrengthName | null; GripSetting: GripStrengthSetting }>(
+    { Wrist: null, WristSetting: WristPresetSetting, Grip: null, GripSetting: "auto" });
+  // The AI's choices for the task's object so far (lib/GraspChoice.ts): its wrist preset once taken, its latest grip strength.
+  const TaskAiChoiceRef = useRef<GraspChoice>(NoGraspChoice);
+  // The grip strength a gripper close runs with (lib/GripStrength.ts: Settings > Grasp, the task's words, or the AI's for
+  // the object): the task's, set when it is sent and when the AI names one. Level null: none, full strength as before.
+  const [GripStrengthSetting, SetGripStrengthSetting] = useState(ReadGripStrength);
+  const GripStrengthRef = useRef(GripStrengthSetting);
+  GripStrengthRef.current = GripStrengthSetting;
+  const TaskGripRef = useRef<GripChoice>({ Level: null, By: null });
+  // Shown on the approval card of a move that closes the gripper.
+  const [TaskGrip, SetTaskGrip] = useState<GripChoice>({ Level: null, By: null });
+  const SetTaskGripChoice = (Choice: GripChoice) => { TaskGripRef.current = Choice; SetTaskGrip(Choice); };
+  const ChangeGripStrength = (Value: GripStrengthSetting) => {
+    const Level = NormalizeGripStrength(Value);
+    SetGripStrengthSetting(Level);
+    SaveGripStrength(Level);
+  };
+  // The bridge's grip_strength_version: a gripper close carries "grip" only to a bridge that reports the one this page knows.
+  const BridgeGripVersionRef = useRef<unknown>(null);
+  // The bridge's contact advance (lib/ContactAdvance.ts): whether the running bridge has it (contact_stop_version: a grasp
+  // is planned with the push-in approach only then, and "until_contact" is sent only then), and how its last one ended
+  // (contact_advance: null once any other motion started).
+  const ContactBridgeRef = useRef(false);
+  const ContactAdvanceRef = useRef<BridgeContactAdvance | null>(null);
+  // The bridge's last recorded fault, trip or abort (state.last_bridge_event): a motion_abort newer than the one read when
+  // a task motion was sent says the bridge stopped that motion (lib/AiTaskLoop.ts BridgeStoppedSince).
+  const LastBridgeEventRef = useRef<BridgeEventMark | null>(null);
+  // The grip a gripper move from fraction From to To is sent with (lib/GripStrength.ts CloseGrip): in a task, the task's;
+  // outside one, a Settings choice other than Auto. Null for an opening, for no choice, or for a bridge that does not take it.
+  const GripForMove = (From: number, To: number): GripStrengthName | null => CloseGrip(
+    aiTaskRef.current ? TaskGripRef.current : ResolveGripStrength({ Setting: GripStrengthRef.current }), From, To, BridgeGripVersionRef.current);
   const ChangeDepthOverlay = useCallback((Value: boolean) => SetDisplaySettings(Previous => NormalizeViewSettings({ ...Previous, DepthOverlay: Value })), []);
   const [ControlMode, SetControlMode] = useState(ReadDashboardMode);
   const ControlModeRef = useRef(ControlMode);
   const [AiStats, SetAiStats] = useState(EmptyAiStatistics);
+  // What filled the model's window on its last call, and auto-compaction (lib/AiContext.ts; the choice is saved in this browser).
+  const [AiContextUsage, SetAiContextUsage] = useState<ContextUsage | null>(null);
+  const [AutoCompactSetting, SetAutoCompactSetting] = useState(ReadAutoCompact);
+  const AutoCompactRef = useRef(AutoCompactSetting);
+  AutoCompactRef.current = AutoCompactSetting;
+  const ChangeAutoCompact = (Choice: AutoCompactChoice) => { SetAutoCompactSetting(Choice); SaveAutoCompact(Choice); };
+  const [AiCompactions, SetAiCompactions] = useState<{ Count: number; Last: Compaction | null }>({ Count: 0, Last: null });
   const AiRequestAbortRef = useRef<AbortController | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -2079,7 +2341,7 @@ function App() {
   const [RemoteRefusal, SetRemoteRefusal] = useState<AccessProblem | null>(null);
   const [AccessCardOpen, SetAccessCardOpen] = useState(false);
   const AccessCardDismissedRef = useRef(false);
-  const pendingServoTargetsRef = useRef<Partial<Record<ServoName, { raw: number; updatedAt: number; scene?: SceneIdentity | null; carry?: boolean }>>>({});
+  const pendingServoTargetsRef = useRef<Partial<Record<ServoName, { raw: number; updatedAt: number; scene?: SceneIdentity | null; carry?: boolean; grip?: GripStrengthName | null }>>>({});
   const lastServoCommandAtRef = useRef<Partial<Record<ServoName, number>>>({});
   const servoCommandTimersRef = useRef<Partial<Record<ServoName, number>>>({});
   const previewRequestIdRef = useRef(0);
@@ -2110,6 +2372,11 @@ function App() {
   // gripper_before then runs as one motion (lib/AiChain.ts TOGETHER); an older bridge runs two legs.
   const [GripperWithTip, SetGripperWithTip] = useState(false);
   const GripperWithTipRef = useRef(false);
+  // The bridge plans a send_ik route ahead (route_preplan_version, POST /ik/preplan): lib/RoutePrePlan.ts.
+  const RoutePrePlanRef = useRef(false);
+  const [RoutePrePlan, SetRoutePrePlan] = useState<PrePlanStatus>("idle");
+  // The bridge plans Home's route ahead too (home_preplan_version, POST /home/preplan).
+  const HomePrePlanRef = useRef(false);
   // The gripper's present raw from each bridge state (Date.now() ms), the last few seconds:
   // a chain's tip move waits until a gripper leg's jaws hold still (ChainGripperStill).
   const GripperSamplesRef = useRef<{ At: number; Raw: number }[]>([]);
@@ -2146,13 +2413,75 @@ function App() {
   const SerialLinkDownRef = useRef(false);
   const LastSerialNoteRef = useRef<string | null>(null);
   const [RouteActive, SetRouteActive] = useState(false);
+  // Acknowledge: a confirmed stall or overload the bridge refuses every move past until Clear fault (protection.acknowledge).
   const [ProtectionState, SetProtectionState] = useState({ Loaded: false, Reason: "", CoastConfirmed: false, Hottest: null as number | null,
-    Temperatures: {} as Partial<Record<ServoName, number>>, LimitC: 60 });
+    Temperatures: {} as Partial<Record<ServoName, number>>, LimitC: 60, Acknowledge: "" });
   const LastProtectionSeen = useRef<number | null>(null);
   const [elbowMode, setElbowMode] = useState<"up" | "down">("up");
   const [status, setStatus] = useState("Local preview");
   const [ports, setPorts] = useState<string[]>([]);
   const [selectedPort, setSelectedPort] = useState("");
+  // Which port is which arm, by USB serial (lib/ArmPorts.ts; null until the bridge answered), whether the user picked
+  // the port select's value (only a pick counts for a Connect click: the page's own choice is the primary arm's port),
+  // and the last "primary arm not plugged in" note logged, so it is said once.
+  const [PortListingState, SetPortListingState] = useState<PortListing | null>(null);
+  const UserPickedPortRef = useRef(false);
+  // The same pick as state, for Settings' port override (Advanced): "" is automatic (the adapter found by its USB serial).
+  const [PortPicked, SetPortPicked] = useState(false);
+  // The last Connect arms click's per-arm replies (lib/ConnectArms.ts): the right arm's connect answer (the first status
+  // reply after it is sent), each other arm's own; the top bar says per arm how its connect went.
+  const [ConnectReplyState, SetConnectReplies] = useState<ConnectReplies | null>(null);
+  const RightConnectPendingRef = useRef(false);
+  const JoinPendingRef = useRef<Set<string>>(new Set());
+  const PrimaryMissingNoteRef = useRef<string | null>(null);
+  // The other arms the bridge drives (lib/SecondArm.ts; null: none, or a bridge that does not), and the bridge's last
+  // answer to each one's commands.
+  const [SecondArms, SetSecondArms] = useState<Record<string, ArmState> | null>(null);
+  const SecondArmsRef = useRef<Record<string, ArmState> | null>(null);
+  // The bottle demo (lib/BottleDemo.ts): the bridge's state of it, or null from a bridge that does not run it.
+  const [BottleDemo, SetBottleDemo] = useState<BottleDemoState | null>(null);
+  const BottleDemoRef = useRef<BottleDemoState | null>(null);
+  // Qwen + Skills (lib/Skills.ts): the bridge's skill run, or null from a bridge that does not run skills.
+  const [Skills, SetSkills] = useState<SkillsState | null>(null);
+  const SkillsRef = useRef<SkillsState | null>(null);
+  // How many skill runs this page started: each run that may move the arm is a training-data episode of its own (RunSkills).
+  const SkillRunCountRef = useRef(0);
+  const [ArmReplies, SetArmReplies] = useState<Record<string, { Ok: boolean; Text: string }>>({});
+  // Two arms by default (2026-11-17), one arm selector since 2026-11-18 (.claude/TwoArmUi.md): the top bar's choice of
+  // arm (one by id, or both; kept in this browser), which the Joints, Current position, Target and Motion panels follow,
+  // the last single arm picked (what Joints shows while both are chosen), the primary arm's setup from the bridge
+  // (arm_setup: its offsets, its Hold block), the arm whose Arm setup is open (null: closed), the other arm's selected
+  // joint and its sliders' latest drags (raw and when, until the bridge's target catches up), and their throttled sends
+  // (as queueServoMove's, 90 ms).
+  const [ArmScopeChoice, SetArmScopeChoice] = useState<ArmScope>(() => ReadArmScope());
+  const [LastSingleArm, SetLastSingleArm] = useState<string>(() => { const Saved = ReadArmScope(); return Saved === "both" ? PrimaryArmId : Saved; });
+  const ChooseArmScope = (Scope: ArmScope) => {
+    SetArmScopeChoice(Scope); SaveArmScope(Scope);
+    if (Scope !== "both") SetLastSingleArm(Scope);
+  };
+  const [PrimarySetupState, SetPrimarySetupState] = useState<PrimarySetup | null>(null);
+  const [ArmSetupOpen, SetArmSetupOpen] = useState<string | null>(null);
+  // The selector's arm, as the panels take it: an arm this bridge does not have (or a bridge with one arm) is both.
+  const MotionScope: MotionScopeName = !SecondArms || ArmScopeChoice === "both" || ArmScopeChoice === PrimaryArmId || SecondArms[ArmScopeChoice]
+    ? (SecondArms ? ArmScopeChoice : "both") : "both";
+  const JointsArmId = MotionScope === "both" ? (LastSingleArm === PrimaryArmId || SecondArms?.[LastSingleArm] ? LastSingleArm : PrimaryArmId) : MotionScope;
+  const JointsArm = JointsArmId === PrimaryArmId ? null : JointsArmId;
+  const [OtherSelectedJoint, SetOtherSelectedJoint] = useState<ServoName | null>(null);
+  // Another arm's Cartesian target, by arm (its own model frame, lib/OtherArmTarget.ts; set once the user edits it, else
+  // the bridge's staged one), and the bridge's preview of it.
+  const [OtherTargets, SetOtherTargets] = useState<Record<string, TargetPose>>({});
+  const [OtherPreview, SetOtherPreview] = useState<OtherArmPreview | null>(null);
+  const OtherPreviewGenerationRef = useRef(0);
+  const [ArmDrafts, SetArmDrafts] = useState<Record<string, Partial<Record<ServoName, { Raw: number; At: number }>>>>({});
+  const ArmMoveRef = useRef<Record<string, { Raw: number; Timer?: number; SentAt: number }>>({});
+  // A Home for both arms whose other arm was refused only because the right one was moving (WaitsForOtherArm): that
+  // arm's Home is sent once more when neither moves, within a minute; Stop, Coast, Disconnect and the emergency stop drop it.
+  const HomeRetryRef = useRef<{ Arms: Set<string>; Retry: Set<string>; Until: number } | null>(null);
+  const [HomeRetryTick, SetHomeRetryTick] = useState(0);
+  // The other arms join the right arm's connect: once per connect, within ArmJoinMs of it, only when ready (Setup);
+  // a Connect click sends theirs as explicit too.
+  const ArmJoinRef = useRef<{ At: number; Tried: Set<string> } | null>(null);
+  const JoinClickedAtRef = useRef<number | null>(null);
   const [target, setTarget] = useState<TargetPose>(HOME_MODEL_TARGET_CM);
   const [TargetEditing, SetTargetEditing] = useState(false);
   const [TargetSnapping, SetTargetSnapping] = useState(false);
@@ -2168,10 +2497,9 @@ function App() {
   const TargetContextRef = useRef<TargetWorkspaceContext>({ Servos: servos, ElbowMode: elbowMode });
   TargetContextRef.current = { Servos: servos, ElbowMode: elbowMode, Limits: bridgeIkLimits ?? undefined };
   useEffect(() => () => { TargetWorkerRef.current?.terminate(); WarmTargetWorkerRef.current?.terminate(); }, []);
-  const [log, setLog] = useState<StatusEntry[]>([
-    { id: 1, level: "info", text: "Standalone UI ready" },
-    { id: 2, level: "warn", text: "Hardware commands require the FastAPI bridge" },
-  ]);
+  // Notices (HudNotice): problems and what the user did, never routine start-up news (the annunciators show the
+  // bridge and the arm).
+  const [log, setLog] = useState<StatusEntry[]>([]);
   const [aiInput, setAiInput] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
   const [aiModel, setAiModel] = useState<string | null>(null);
@@ -2181,6 +2509,11 @@ function App() {
   const [AiRouteStatus, SetAiRouteStatus] = useState("Nimble picks what each prompt needs: prompt only, camera, or camera and depth");
   const PromptRouterRef = useRef(new AiPromptRouter());
   const [aiLastReply, setAiLastReply] = useState("");
+  // The AI card's one-line "what Clancy is doing" (ActionLineOf); cleared by Stop task, Reset AI context and a task's end.
+  const [aiActionLine, SetAiActionLine] = useState<string | null>(null);
+  // How the last capture went, on one status line in the AI card instead of a notice every step: color or color + depth,
+  // measured or estimated positions (Tip: the reason, for its tooltip).
+  const [AiCaptureLine, SetAiCaptureLine] = useState<{ Text: string; Warn: boolean; Tip: string } | null>(null);
   const [aiMessages, setAiMessages] = useState<AiChatMessage[]>([]);
   const [aiProposal, setAiProposal] = useState<AiMotionProposal | null>(null);
   // Mirror for the socket handler: whether anything is still approvable.
@@ -2199,6 +2532,17 @@ function App() {
   // wait for the arm to stop moving before the automatic re-prompt.
   const [aiTask, setAiTask] = useState<AiTaskState | null>(null);
   const aiTaskRef = useRef<AiTaskState | null>(null);
+  // QUEUED MESSAGES (lib/QueuedMessages.ts): what the user typed while a task ran, waiting for the AI's next prompt (the
+  // ref is what async code reads; the state draws the chips). TaskNotesRef: those the AI was told in this task, said
+  // again in its later prompts. QueueSent: the last delivery, shown under the box. LastEndSourceRef: how the last task
+  // ended (null: none since the last typed prompt), which decides whether what is still queued is sent or put back.
+  const [QueuedMessages, SetQueuedMessages] = useState<QueuedMessage[]>([]);
+  const QueuedRef = useRef<QueuedMessage[]>([]);
+  const QueueIdRef = useRef(0);
+  const TaskNotesRef = useRef<string[]>([]);
+  const [QueueSent, SetQueueSent] = useState<{ Texts: string[]; Where: string } | null>(null);
+  const LastEndSourceRef = useRef<TaskEndSource | null>(null);
+  const SetQueue = (Next: QueuedMessage[]) => { QueuedRef.current = Next; SetQueuedMessages(Next); };
   const aiContinueOnApproveRef = useRef(false);
   const [aiSettleWait, setAiSettleWait] = useState<TaskSettleWait | null>(null);
   const AiSettleWaitRef = useRef(aiSettleWait);
@@ -2209,7 +2553,11 @@ function App() {
   const LastTaskMotionRef = useRef<{ Step: number; StartTip: Point3; Target: Point3 | null; ServoTargets: AiServoProposal[];
     Snap: TaskMotionSnap | null; Record: Record<string, unknown> | null; Chain?: ChainRun | null; Planned?: boolean; AppRun?: boolean;
     // The GRASP PLAN's own NEXT STEP: the app's (AppRun) or the model's exact copy of it (lib/AppPlannedSteps.ts).
-    FollowsPlan?: boolean } | null>(null);
+    FollowsPlan?: boolean;
+    // Sent as a contact advance (lib/ContactAdvance.ts): stopped short on contact, it went as planned.
+    UntilContact?: boolean;
+    // The bridge's last event when it was sent (LastBridgeEventRef): a newer motion_abort means the bridge stopped it.
+    BridgeEvent?: BridgeEventMark | null } | null>(null);
   // The app's own steps approved since the model's last call (lib/AppPlannedSteps.ts): its next call is told of them.
   const AppStepsSinceModelRef = useRef<AppRunStep[]>([]);
   // How long the task's last model call took (ms): what a step the app proposes itself saves, as the record estimates it.
@@ -2220,6 +2568,24 @@ function App() {
   const ChainProposalRef = useRef<AiMotionProposal | null>(null);
   // CheckIn: how the motion a check-in follows went (lib/AppPlannedSteps.ts), when one did.
   const runAiRequestRef = useRef<(promptText: string, CheckIn?: AppCheckIn) => void>(() => {});
+  // The arm moved while the camera image was measured: the same request runs again once the arm is still, up to
+  // CameraMoveRetries times in a row, instead of ending the task (Aaran 2026-11-20: "just let it restart the task").
+  const CameraMoveRetriesRef = useRef(0);
+  // Auto-approve (the checkbox by the task box, Aaran 2026-11-20 "set it up to not need my approval"): every move the app
+  // offers for approval is approved by itself after AutoApproveDelayMs, through approveAiMotion's own checks, exactly
+  // as a click on Approve. Only what would be offered on the card: a proposal the checks refuse is never offered.
+  const [AutoApprove, SetAutoApprove] = useState(() => { try { return localStorage.getItem("SO101.AutoApprove") === "true"; } catch { return false; } });
+  const ApproveAiMotionRef = useRef<() => Promise<void> | void>(() => {});
+  // With Auto-approve on, a model that stops to ask is answered "go ahead" by the app (Aaran 2026-11-20: "just let anything
+  // fly unless the servos are detecting an overload"), at most AutoAnswerLimit times per typed task.
+  const AutoApproveRef = useRef(false);
+  const AutoAnswersRef = useRef(0);
+  // Auto-approve: objects a task gave up on (out of reach), so the next check-in picks another one; cleared by a typed task.
+  const SkippedObjectsRef = useRef<{ x: number; y: number }[]>([]);
+  const LastTypedTaskRef = useRef<string | null>(null);
+  const RunAiRequestLatestRef = useRef<(promptText: string, options?: { auto?: boolean; checkIn?: AppCheckIn }) => Promise<void>>(async () => {});
+  // A task check-in that came due in Manual mode: sent when the app is back in AI mode with hand guiding off, if its task still runs.
+  const DeferredCheckInRef = useRef<{ Task: AiTaskState; Prompt: string; CheckIn?: AppCheckIn } | null>(null);
   // The socket handler outlives renders, so it stops tasks through this ref,
   // and hands a refusal of the approved motion to the task through the next.
   const StopTaskWithReasonRef = useRef<(Reason: string, Advice: string) => void>(() => {});
@@ -2231,6 +2597,9 @@ function App() {
   // touches the gripper tip to the table, freezes a frame, and clicks the tip
   // pixel — pairing pixels with real FK positions until a homography is fitted.
   const [calOpen, setCalOpen] = useState(false);
+  // The calibration panel's method (Automatic, Semi-automatic, Manual): one at a time, kept in this browser.
+  const [CalMethod, SetCalMethod] = useState<"auto" | "semi" | "manual">(() => { try { const Saved = localStorage.getItem("SO101.CalMethod"); return Saved === "semi" || Saved === "manual" ? Saved : "auto"; } catch { return "auto"; } });
+  const ChangeCalMethod = (Method: "auto" | "semi" | "manual") => { SetCalMethod(Method); try { localStorage.setItem("SO101.CalMethod", Method); } catch { /* Optional. */ } };
   const [calFrame, setCalFrame] = useState<{ url: string; width: number; height: number; mirrored: boolean } | null>(null);
   const [calStatus, setCalStatus] = useState<CalibrationStatus | null>(null);
   const [calMessage, setCalMessage] = useState("");
@@ -2289,7 +2658,7 @@ function App() {
   const TaskEndReasonRef = useRef<string | null>(null);
   // The task the model last asked a question in: the next prompt may answer it (ContinueAskedTask).
   const AskedTaskRef = useRef<AskedTask | null>(null);
-  const EndAiTaskRef = useRef<(Reason: string, Source: TaskEndSource, Options?: { Advice?: string; Status?: string }) => boolean>(() => false);
+  const EndAiTaskRef = useRef<(Reason: string, Source: TaskEndSource, Options?: { Advice?: string; Status?: string; Quiet?: boolean }) => boolean>(() => false);
   const [markerCheck, setMarkerCheck] = useState<{ busy: boolean; text: string; ok: boolean | null }>({
     busy: false, text: "", ok: null,
   });
@@ -2356,9 +2725,22 @@ function App() {
   // sent with: a close chained with its lift is judged a miss where it closed (AiMeasurements
   // ClosedOnNothing), not where the lift left the tip. Null once an approved step opens the gripper.
   const TaskCloseRef = useRef<TaskClose | null>(null);
+  // The task's re-home retries (lib/GraspRetry.ts): a failed grasp attempt goes back to Home and is measured again from there.
+  const GraspRetryRef = useRef<GraspRetryState>(NewGraspRetry());
+  // The motions the task may make: MAX_AI_TASK_STEPS and the retries' own (each rise and Home, approved); Offering: a retreat's motion is on the card.
+  const TaskStepLimit = (Offering = false) => TaskMotionLimit(GraspRetryRef.current, MAX_AI_TASK_STEPS, Offering);
   // The bridge holds the gripper where a close stopped on an object (its grasp
   // hold): a chained close has then settled short of its target on purpose.
   const GripperGraspHoldRef = useRef(false);
+  // The task object a close was last sent on (NoteTaskGripperMove), kept past the task's end while the jaws
+  // may hold it: the next task's "drop it" is checked against it (HeldObjectNow). Null once they open.
+  const HeldLabelRef = useRef<string | null>(null);
+  // The object the jaws hold now, whichever task closed them (lib/AiChain.ts HELD): the bridge's grasp hold
+  // (a close stopped by an object, kept until a gripper command, Stop, a trip, Coast or a disconnect, so it
+  // outlives the task: 2026-10-30 22:04 "drop it into the basket" came after the grab task had ended "done",
+  // which clears TaskGripperClosedRef), or this task's close with the jaws stopped short (the guard's Held).
+  const HeldObjectNow = (Servos: Record<ServoName, ServoState>): ChainHeld | null =>
+    ReadHeldObject(GripperGraspHoldRef.current, TaskGripperClosedRef.current, rawToFraction(Servos.gripper, Servos.gripper.presentRaw), HeldLabelRef.current);
   // The grasp as the NEXT STEP line and the closed-jaw rule see it: the task
   // object's last measurement, how far open the gripper is, and whether a
   // close was approved in this task; and its GRASP PLAN, whose prism the closed-jaw rule uses.
@@ -2367,8 +2749,11 @@ function App() {
     const Seen = aiTaskRef.current ? TaskObjectRef.current?.LastSeen?.Object : null;
     if (!Seen) return null;
     const Held = BridgeTargetRef.current;
+    // The bridge's last contact advance, while it is the arm's last motion (a push-in's way in: lib/GraspPlan.ts GraspRules.PushIn).
+    const Advance = ContactAdvanceRef.current;
     return { Object: Seen, State: { GripperFraction: rawToFraction(Servos.gripper, Servos.gripper.presentRaw), Closed: TaskGripperClosedRef.current,
-      Held: Held ? { Point: mirrorDisplayPoint(Held), Pitch: Held.wristPitch } : null, RollRaw: Servos.wrist_roll.presentRaw },
+      Held: Held ? { Point: mirrorDisplayPoint(Held), Pitch: Held.wristPitch } : null, RollRaw: Servos.wrist_roll.presentRaw,
+      Advance: Advance ? { Target: mirrorDisplayPoint(Advance.Target), Contact: Advance.Contact } : null },
       Plan: TaskObjectRef.current?.Plan?.Reach.Plan ?? null };
   };
   const [captureCountdown, setCaptureCountdown] = useState<number | null>(null);
@@ -2497,7 +2882,8 @@ function App() {
   // The AI target estimate arrives in the display frame; convert it to the scene
   // frame the canvas projects (same transform the target marker uses).
   const aiObjectBoxVisual = useMemo(
-    () => (aiObjectBox ? { ...aiObjectBox, Center: visualPointFromDisplayPoint(aiObjectBox.Center) } : null),
+    // (The visual frame negates X, so a long side YawDeg from display +X runs -YawDeg there.)
+    () => (aiObjectBox ? { ...aiObjectBox, Center: visualPointFromDisplayPoint(aiObjectBox.Center), YawDeg: -(aiObjectBox.YawDeg ?? 0) } : null),
     [aiObjectBox],
   );
   const aiTargetEstimateVisual = useMemo(
@@ -2829,6 +3215,40 @@ function App() {
     }
   };
 
+  // A command for another arm: only to a bridge that drives it (lib/SecondArm.ts: an older one would run it on the right arm).
+  const SendArmCommand = (Arm: string, Message: Record<string, unknown>) => {
+    if (!SecondArmsRef.current?.[Arm]) {
+      SetArmReplies(Previous => ({ ...Previous, [Arm]: { Ok: false, Text: "This bridge does not drive that arm: nothing sent." } }));
+      return false;
+    }
+    return sendCommand({ ...Message, arm: Arm });
+  };
+
+  // Another arm's slider (the Joints panel's Left side): its latest drag shows at once (ArmDrafts) and goes to the bridge
+  // at most every 90 ms per joint, as the right arm's do (queueServoMove). Its gate (ArmMoveBlock) is said, not sent.
+  const MoveArmServo = (Arm: string, Name: ServoName, Raw: number) => {
+    const State = SecondArmsRef.current?.[Arm] ?? null;
+    const Block = ArmMoveBlock(State);
+    if (Block) { setStatus(Block); return; }
+    if (!State!.Torque) { setStatus(`Press Hold for the ${State!.Label} first`); return; }
+    SetArmDrafts(Previous => ({ ...Previous, [Arm]: { ...Previous[Arm], [Name]: { Raw, At: Date.now() } } }));
+    const Key = `${Arm}:${Name}`, Now = window.performance.now();
+    const Entry = ArmMoveRef.current[Key] ?? (ArmMoveRef.current[Key] = { Raw, SentAt: 0 });
+    Entry.Raw = Raw;
+    const SendLatest = () => {
+      Entry.Timer = undefined; Entry.SentAt = window.performance.now();
+      SendArmCommand(Arm, { type: "move_servo", name: Name, raw: Entry.Raw });
+    };
+    const WaitMs = Math.max(0, 90 - (Now - Entry.SentAt));
+    if (WaitMs <= 0) { window.clearTimeout(Entry.Timer); SendLatest(); }
+    else if (Entry.Timer === undefined) Entry.Timer = window.setTimeout(SendLatest, WaitMs);
+  };
+  const ClearArmMoves = () => {
+    for (const Entry of Object.values(ArmMoveRef.current)) window.clearTimeout(Entry.Timer);
+    ArmMoveRef.current = {};
+    HomeRetryRef.current = null;
+  };
+
   const ClearMotionSpeedTimers = () => {
     window.clearTimeout(SpeedSendTimerRef.current);
     window.clearTimeout(SpeedAckTimerRef.current);
@@ -2889,29 +3309,37 @@ function App() {
   // approved AI move is one command (Immediate): it is sent now, so the
   // approval's command range holds it and a refusal of it reaches the task,
   // and it returns whether it was really sent.
-  const queueServoMove = (name: ServoName, raw: number, Immediate = false, Scene?: SceneIdentity | null, Carry = false) => {
-    if (!BasketCompatibleRef.current) { setStatus("Restart the bridge to enable basket avoidance"); return false; }
-    if (selfCalRunningRef.current) return false;
+  // Grip: the grip strength a gripper close runs with (lib/GripStrength.ts), sent as the command's "grip".
+  const queueServoMove = (name: ServoName, raw: number, Immediate = false, Scene?: SceneIdentity | null, Carry = false, Grip: GripStrengthName | null = null) => {
+    // Each refusal names itself (NotSentReasons): an approved gripper step that stops here ends its task with it.
+    if (!BasketCompatibleRef.current) {
+      CommandFailureRef.current = NotSentReasons.BasketMissing;
+      setStatus("Restart the bridge to enable basket avoidance"); return false;
+    }
+    if (selfCalRunningRef.current) { CommandFailureRef.current = NotSentReasons.Calibrating; return false; }
     if (!torqueRef.current) {
       // Coasted: never queue motion across a Hold press. A throttled timer
       // firing after torque enables would otherwise drive a stale drag.
       delete pendingServoTargetsRef.current[name];
+      CommandFailureRef.current = NotSentReasons.TorqueOff;
       return false;
     }
     const socket = socketRef.current;
     if (!socket || socket.readyState !== WebSocket.OPEN) {
+      CommandFailureRef.current = NotSentReasons.Offline;
       return false;
     }
 
     const now = window.performance.now();
-    pendingServoTargetsRef.current[name] = { raw, updatedAt: Date.now(), scene: Scene, carry: Carry };
+    pendingServoTargetsRef.current[name] = { raw, updatedAt: Date.now(), scene: Scene, carry: Carry, grip: Grip };
     const sendLatest = () => {
       const pending = pendingServoTargetsRef.current[name];
       if (!pending) return false;
       lastServoCommandAtRef.current[name] = window.performance.now();
       servoCommandTimersRef.current[name] = undefined;
-      if (SceneFreshnessIssue(pending.scene, LatestSceneRef.current)) return false;
-      return sendCommand({ type: "move_servo", name, raw: pending.raw, ...SceneCommandFields(pending.scene, pending.carry) });
+      // A newer scene is no reason to drop the move: it goes with the newest (SceneToSend).
+      return sendCommand({ type: "move_servo", name, raw: pending.raw, ...(pending.grip ? { grip: pending.grip } : {}),
+        ...SceneCommandFields(SceneToSend(pending.scene, LatestSceneRef.current), pending.carry) });
     };
 
     const lastSent = lastServoCommandAtRef.current[name] ?? 0;
@@ -2931,17 +3359,23 @@ function App() {
 
   const loadPorts = async () => {
     try {
-      const response = await fetch(`${API_URL}/ports`);
-      const Listed = await response.json() as unknown;
+      // detail=1: each port with the arm its adapter's USB serial says it is (back end/ArmPorts.py); an older bridge
+      // ignores it and sends the names only, and then the page keeps its old rule (lib/ArmPorts.ts).
+      const response = await fetch(`${API_URL}/ports?detail=1`);
       // A refusal (another device without the arm password: {ok: false, access, error}) is no port list; taken as one,
       // it crashed the page (ports.map).
-      if (!response.ok || !Array.isArray(Listed)) { pushLog("warn", "Could not load serial ports"); return; }
-      const nextPorts = Listed.filter((Port): Port is string => typeof Port === "string");
+      const Listing = response.ok ? ReadPortListing(await response.json() as unknown) : null;
+      if (!Listing) { pushLog("warn", "Could not load serial ports"); return; }
+      const nextPorts = Listing.Devices;
       setPorts(nextPorts);
-      setSelectedPort((current) => current || nextPorts[0] || "");
+      SetPortListingState(Listing);
+      setSelectedPort((current) => NextSelectedPort(Listing, current, UserPickedPortRef.current));
       if (!nextPorts.length) {
         pushLog("warn", "No serial ports found");
       }
+      const Missing = PrimaryMissingNote(Listing);
+      if (Missing && Missing !== PrimaryMissingNoteRef.current) pushLog("warn", Missing);
+      PrimaryMissingNoteRef.current = Missing;
     } catch {
       pushLog("warn", "Could not load serial ports");
     }
@@ -2959,11 +3393,8 @@ function App() {
     setSocketState("connecting");
     setStatus("Connecting to bridge");
     const bridgeReady = await startBridgeFromPageLoad();
-    if (bridgeReady) {
-      pushLog("ok", "Python bridge ready");
-    } else {
-      pushLog("warn", "Python bridge auto-start unavailable");
-    }
+    // Only a problem is a notice: the BRIDGE annunciator shows a bridge that started.
+    if (!bridgeReady) pushLog("warn", "Python bridge auto-start unavailable");
     const nextSocket = socketRef.current;
     if (
       nextSocket
@@ -2986,7 +3417,6 @@ function App() {
       Live = true;
       setSocketState("live");
       setStatus("Bridge connected");
-      pushLog("ok", "WebSocket bridge connected");
       void loadPorts();
     };
 
@@ -3023,8 +3453,14 @@ function App() {
           const PerServo = Object.fromEntries(Object.entries(message.protection?.telemetry ?? {}).sort(([A], [B]) => A.localeCompare(B))
             .map(([Name, Item]: [string, any]) => [Name, Item?.temperature_c]).filter(([, Value]) => typeof Value === "number" && Number.isFinite(Value))) as Partial<Record<ServoName, number>>;
           const LimitC = typeof message.protection?.temperature_limit_c === "number" ? message.protection.temperature_limit_c : 60;
+          // Confirmed stalls and overloads waiting for Clear fault: "wrist roll overload (stopped at raw 2590, short of 2128)".
+          const Acknowledge = (Array.isArray(message.protection?.acknowledge) ? message.protection.acknowledge : []).filter(isRecord)
+            .map((Trip: any) => `${String(Trip.joint ?? "joint").replace(/_/g, " ")} ${String(Trip.cause ?? "trip")}`
+              + (typeof Trip.present_raw === "number" ? ` (stopped at raw ${Trip.present_raw}${typeof Trip.target_raw === "number"
+                && Trip.target_raw !== Trip.present_raw ? `, short of ${Trip.target_raw}` : ""})` : "")).join("; ");
           const Protection = { Loaded: message.protection_version === "auto-coast-v2-confirmed", Reason: String(message.protection?.trip?.reason ?? message.motion_fault ?? ""),
-            CoastConfirmed: message.protection?.trip?.coast_confirmed === true, Hottest: Temperatures.length ? Math.max(...Temperatures) : null, Temperatures: PerServo, LimitC };
+            CoastConfirmed: message.protection?.trip?.coast_confirmed === true, Hottest: Temperatures.length ? Math.max(...Temperatures) : null, Temperatures: PerServo, LimitC,
+            Acknowledge };
           SetProtectionState(Previous => JSON.stringify(Previous) === JSON.stringify(Protection) ? Previous : Protection);
           HottestRef.current = Protection.Hottest;
           if (Protection.Reason && typeof message.protection?.trip?.at_s === "number" && message.protection.trip.at_s !== LastProtectionSeen.current) {
@@ -3040,6 +3476,12 @@ function App() {
           SetSpeedCompatible(SpeedCompatibleRef.current);
           GripperWithTipRef.current = message.gripper_with_tip_version === GripperWithTipVersion;
           SetGripperWithTip(GripperWithTipRef.current);
+          BridgeGripVersionRef.current = message.grip_strength_version ?? null;
+          ContactBridgeRef.current = message.contact_stop_version === ContactStopVersion;
+          ContactAdvanceRef.current = ReadContactAdvance(message.contact_advance);
+          LastBridgeEventRef.current = ReadBridgeEvent(message.last_bridge_event);
+          RoutePrePlanRef.current = message.route_preplan_version === RoutePrePlanVersion;
+          HomePrePlanRef.current = message.home_preplan_version === HomePrePlanVersion;
           BridgeVersionRef.current = typeof message.bridge_version === "string" ? message.bridge_version : null;
           const UpdateReason = BridgeUpdateReason(BasketCompatibleRef.current, CadCompatibleRef.current, SpeedCompatibleRef.current,
             BridgeVersionRef.current);
@@ -3116,7 +3558,7 @@ function App() {
             // the latched fault before it starts a task or takes a camera frame.
             if (aiTaskRef.current || AiProposalRef.current || AiSettleWaitRef.current) {
               EndAiTaskRef.current(`${Kind === "protection_trip" ? "the bridge's motor protection tripped" : "the bridge reported a motion fault"}: ${Fault.replace(/\.$/, "")}.`,
-                "motion_fault", { Advice: "Fix the cause, press Hold to clear the fault, then send the task again.", Status: "Stopped by a bridge fault" });
+                "motion_fault", { Advice: "Fix the cause, press Hold to clear the fault (and Clear fault after a stall or overload), then send the task again.", Status: "Stopped by a bridge fault" });
             }
             if (selfCalRunningRef.current && !(SelfCalPreparingRef.current
                 && Fault.startsWith("Motion settling timed out"))) {
@@ -3176,6 +3618,19 @@ function App() {
             });
           }
           setArmConnected(Boolean(message.arm_connected));
+          // The other arms (lib/SecondArm.ts): null from a bridge that does not drive them, which then gets no command for one.
+          const Arms = ReadArms(message);
+          SecondArmsRef.current = Arms;
+          SetSecondArms(Previous => JSON.stringify(Previous) === JSON.stringify(Arms) ? Previous : Arms);
+          const PrimarySetupNow = ReadPrimarySetup(message);
+          SetPrimarySetupState(Previous => JSON.stringify(Previous) === JSON.stringify(PrimarySetupNow) ? Previous : PrimarySetupNow);
+          const Demo = ReadBottleDemo(message);
+          if (Demo?.Text && Demo.Text !== BottleDemoRef.current?.Text && !Demo.Busy) pushLog(Demo.State === "failed" ? "warn" : "info", `Bottle demo: ${Demo.Text}`);
+          BottleDemoRef.current = Demo;
+          SetBottleDemo(Previous => JSON.stringify(Previous) === JSON.stringify(Demo) ? Previous : Demo);
+          const SkillRun = ReadSkills(message);
+          SkillsRef.current = SkillRun;
+          SetSkills(Previous => JSON.stringify(Previous) === JSON.stringify(SkillRun) ? Previous : SkillRun);
           const OnPurpose = isRecord(message.disconnected_on_purpose) ? message.disconnected_on_purpose : null;
           const OnPurposeText = OnPurpose ? `${String(OnPurpose.by ?? "someone")}, ${String(OnPurpose.at ?? "")}` : null;
           if (OnPurposeText !== DisconnectedOnPurposeRef.current) {
@@ -3214,7 +3669,10 @@ function App() {
             HandGuideBeatAtRef.current = performance.now();
             try { socket.send(JSON.stringify({ type: "hand_guide_heartbeat" })); } catch { /* the socket's close says so */ }
           }
-          GripperGraspHoldRef.current = message.servos?.gripper?.grasp_hold === true;
+          const GraspHold = message.servos?.gripper?.grasp_hold === true;
+          // The hold ended (a gripper command, Stop, a trip, Coast) with no close of this task left: nothing is named as held.
+          if (GripperGraspHoldRef.current && !GraspHold && !TaskGripperClosedRef.current) HeldLabelRef.current = null;
+          GripperGraspHoldRef.current = GraspHold;
           // A chained motion's second leg never follows a Coast (lib/AiChain.ts): the arm
           // may then be moved by hand, and a Hold makes wherever it is the target.
           if (!message.torque && AiSettleWaitRef.current?.Chain?.Next) {
@@ -3278,7 +3736,30 @@ function App() {
           }
         } else if (message.type === "status") {
           const Reply = ++StatusRepliesRef.current;
+          // Another arm's answer (the bridge tags it with the arm): its panel shows it, and the log; never the right arm's
+          // status, nor an AI task's refusal.
+          if (typeof message.arm === "string") {
+            const Arm = message.arm, Text = String(message.text ?? "");
+            SetArmReplies(Previous => ({ ...Previous, [Arm]: { Ok: Boolean(message.ok), Text } }));
+            // Its answer to a Connect arms click's join: the top bar's result for it.
+            if (JoinPendingRef.current.delete(Arm))
+              SetConnectReplies(Previous => Previous ? { ...Previous, Others: { ...Previous.Others, [Arm]: { Ok: Boolean(message.ok), Text } } } : Previous);
+            // Its Home of a Home for both, refused only while the right arm moved: sent again once neither moves.
+            const Retry = HomeRetryRef.current;
+            if (Retry?.Arms.has(Arm)) {
+              Retry.Arms.delete(Arm);
+              if (!message.ok && WaitsForOtherArm(Text)) { Retry.Retry.add(Arm); SetHomeRetryTick(Tick => Tick + 1); }
+            }
+            pushLog(message.ok ? "ok" : "warn", `${SecondArmsRef.current?.[Arm]?.Label ?? `${Arm} arm`}: ${Text}`);
+            return;
+          }
           if (message.ok && String(message.text).startsWith("Motion speed set to ")) return;
+          // The right arm's answer to a Connect arms click's connect: the top bar's result for it.
+          if (RightConnectPendingRef.current) {
+            RightConnectPendingRef.current = false;
+            const Answer = { Ok: Boolean(message.ok), Text: String(message.text ?? "") };
+            SetConnectReplies(Previous => Previous ? { ...Previous, Right: Answer } : Previous);
+          }
           setStatus(String(message.text ?? "Bridge status"));
           pushLog(message.ok ? "ok" : "warn", String(message.text ?? "Bridge status"));
           if (!message.ok && NeedsCalibration(String(message.text ?? ""))) SetHandGuideStale(true);
@@ -3320,6 +3801,10 @@ function App() {
         BasketCompatibleRef.current = false;
         GripperWithTipRef.current = false;
         SetGripperWithTip(false);
+        BridgeGripVersionRef.current = null;
+        ContactBridgeRef.current = false;
+        ContactAdvanceRef.current = null;
+        LastBridgeEventRef.current = null;
         // Unknown until the next bridge state says.
         MotionFaultRef.current = null;
         BridgeVersionRef.current = null;
@@ -3328,6 +3813,9 @@ function App() {
         autoArmRef.current = null;
         setSocketState("offline");
         setArmConnected(false);
+        SecondArmsRef.current = null;
+        SetSecondArms(null);
+        SetPrimarySetupState(null);
         setTorque(false);
         setBridgeJoints(null);
         setBridgeIkPreview(null);
@@ -3342,9 +3830,15 @@ function App() {
   // auto-connects (see the effect below) once the socket is live and a serial
   // port is known. There is intentionally no "connect bridge" vs "connect arm"
   // split anymore — it all comes up together.
+  // Both arms: the other arms join the right one once it is connected (the effect after the automatic connect), each
+  // only when its setup is done; this click makes their connect explicit too.
   const connectAll = async () => {
     if (BridgeRestartingRef.current) return;
     ConnectClickedAtRef.current = performance.now();
+    JoinClickedAtRef.current = performance.now();
+    ArmJoinRef.current = null;
+    RightConnectPendingRef.current = false; JoinPendingRef.current = new Set();
+    SetConnectReplies({ At: performance.now(), Right: null, Others: {} });
     ManualDisconnectRef.current = false;
     try { localStorage.setItem("SO101.ManualDisconnect", "false"); } catch { /* Storage optional. */ }
     autoArmRef.current = null;
@@ -3355,21 +3849,29 @@ function App() {
   const DisconnectArm = () => {
     ConnectClickedAtRef.current = null;
     ManualDisconnectRef.current = true;
+    RightConnectPendingRef.current = false; JoinPendingRef.current = new Set(); SetConnectReplies(null);
     try { localStorage.setItem("SO101.ManualDisconnect", "true"); } catch { /* Storage optional. */ }
     if (aiTaskRef.current) recordSessionEvent("ai_stopped", { reason: "arm disconnected", task: aiTaskRef.current.task });
     EndAiTask("the arm was disconnected.", "disconnect", { Advice: "Connect it again, then send the task again." });
     selfCalAbortRef.current = true;
     clearServoCommandTimers(); pendingServoTargetsRef.current = {};
+    ClearArmMoves(); JoinClickedAtRef.current = null;
     const Sent = sendCommand({ type: "disconnect" });
-    pushLog(Sent ? "info" : "warn", Sent ? "Disconnect requested · automatic reconnection paused" : "Bridge unavailable; disconnect could not be confirmed");
+    // Every other connected arm too: one Disconnect for both (each then waits for a Connect click).
+    const Others = Object.values(SecondArmsRef.current ?? {}).filter(Arm => Arm.Connected);
+    for (const Arm of Others) SendArmCommand(Arm.Arm, { type: "disconnect" });
+    pushLog(Sent ? "info" : "warn", Sent ? `Disconnect requested${Others.length ? " for both arms" : ""} · automatic reconnection paused`
+      : "Bridge unavailable; disconnect could not be confirmed");
   };
 
   // Reload the Python process only after a supported-arm disconnect. The server
   // independently checks actual hardware state before replacing the process.
   const restartBridge = async () => {
     if (BridgeRestartingRef.current) return;
-    if (armConnected || torque) {
-      const Reason = "Support the arm and click Disconnect before restarting the bridge; disconnecting releases torque.";
+    if (armConnected || torque || Object.values(SecondArmsRef.current ?? {}).some(Arm => Arm.Connected)) {
+      const Reason = SecondArmsRef.current && Object.keys(SecondArmsRef.current).length
+        ? "Support the arms and click Disconnect before restarting the bridge; disconnecting releases torque."
+        : "Support the arm and click Disconnect before restarting the bridge; disconnecting releases torque.";
       setStatus(Reason); pushLog("warn", Reason); return;
     }
     BridgeRestartingRef.current = true; SetBridgeRestarting(true);
@@ -3429,20 +3931,56 @@ function App() {
   // by autoArmRef) so a failed connect never loops. Only on this PC, and not after
   // anyone disconnected the arm on purpose: then, and on every other device, only a
   // Connect click connects it, sent as an explicit connect (the bridge refuses any
-  // other; Aaran's decision 2, 2026-10-07 audit 2 M2).
+  // other; Aaran's decision 2, 2026-10-07 audit 2 M2). Which port: by itself only the one the bridge identified as the
+  // primary arm's adapter by its USB serial, never ports[0] (lib/ArmPorts.ts: both arms share one hub since 2026-11-17);
+  // a click, the port the user picked, else that one.
   useEffect(() => {
     if (socketState !== "live" || armConnected || ManualDisconnectRef.current) return;
     const Clicked = ConnectClickedAtRef.current !== null && performance.now() - ConnectClickedAtRef.current < ConnectClickMs;
     if (!Clicked && (!ThisPc || DisconnectedOnPurpose)) return;
-    const port = selectedPort || ports[0];
+    const Listing = PortListingState ?? (ports.length ? ReadPortListing(ports) : null);
+    const port = ConnectPort(Listing, selectedPort, UserPickedPortRef.current, Clicked);
     if (!port || autoArmRef.current === port) return;
     autoArmRef.current = port;
     ConnectClickedAtRef.current = null;
     if (!selectedPort) setSelectedPort(port);
     setStatus(`Connecting arm on ${port}`);
     pushLog("info", `Connecting arm on ${port}`);
-    sendCommand({ type: "connect", port, ...(Clicked ? { explicit: true } : {}) });
-  }, [socketState, armConnected, ports, selectedPort, DisconnectedOnPurpose]);
+    const Sent = sendCommand({ type: "connect", port, ...(Clicked ? { explicit: true } : {}) });
+    RightConnectPendingRef.current = Clicked && Sent;
+  }, [socketState, armConnected, ports, selectedPort, DisconnectedOnPurpose, PortListingState]);
+
+  // The other arms join the right arm's connect ("with_primary"; the bridge's SecondArmController.ConnectRefusal checks
+  // it again): once per connect, within ArmJoinMs of it, and only an arm whose setup is done (its servos surveyed clean,
+  // its zero pose, its mount). By itself only on this PC, never after anyone disconnected it on purpose; a Connect click
+  // sends its connect as explicit. An arm not ready stays off and shows its setup state (its lamp, the Motion banner).
+  useEffect(() => {
+    if (socketState !== "live" || !armConnected) { ArmJoinRef.current = null; return; }
+    const Join = ArmJoinRef.current ?? (ArmJoinRef.current = { At: performance.now(), Tried: new Set() });
+    if (performance.now() - Join.At > ArmJoinMs) return;
+    const Clicked = JoinClickedAtRef.current !== null && performance.now() - JoinClickedAtRef.current < ConnectClickMs + ArmJoinMs;
+    for (const Arm of Object.values(SecondArms ?? {})) {
+      if (Arm.Connected || !Arm.Setup.Ready || Join.Tried.has(Arm.Arm)) continue;
+      if (!Clicked && (!ThisPc || ManualDisconnectRef.current || Arm.DisconnectedOnPurpose)) continue;
+      Join.Tried.add(Arm.Arm);
+      pushLog("info", `Connecting the ${Arm.Label} with the right arm`);
+      if (Clicked) JoinPendingRef.current.add(Arm.Arm);
+      SendArmCommand(Arm.Arm, { type: "connect", with_primary: true, ...(Clicked ? { explicit: true } : {}) });
+    }
+  }, [socketState, armConnected, SecondArms]);
+
+  // A Home for both arms: an arm refused only while the other moved goes once neither moves (HomeRetryRef).
+  useEffect(() => {
+    const Retry = HomeRetryRef.current;
+    if (!Retry || !Retry.Retry.size) return;
+    if (performance.now() > Retry.Until) { HomeRetryRef.current = null; return; }
+    if (RouteActive || Object.values(SecondArms ?? {}).some(Arm => Arm.Moving)) return;
+    HomeRetryRef.current = null;
+    for (const Arm of Retry.Retry) {
+      pushLog("info", `${SecondArms?.[Arm]?.Label ?? `${Arm} arm`}: Home sent again now that the other arm has stopped`);
+      SendArmCommand(Arm, { type: "go_home" });
+    }
+  }, [RouteActive, SecondArms, HomeRetryTick]);
 
   // Another device: the robot's PC refused one of this page's requests (lib/RemoteAccess.ts raises the event): ask
   // for the password, unless the user put the card away.
@@ -3483,6 +4021,7 @@ function App() {
 
   const emergencyShutoff = () => {
     ConnectClickedAtRef.current = null;
+    JoinClickedAtRef.current = null; ClearArmMoves();
     ManualDisconnectRef.current = true;
     try { localStorage.setItem("SO101.ManualDisconnect", "true"); } catch { /* Storage optional. */ }
     selfCalAbortRef.current = true;
@@ -3600,10 +4139,36 @@ function App() {
     };
   }, [currentPreviewKey, elbowMode, previewRefreshNonce, socketState, target]);
 
+  // Plan the manual target's route ahead once it settles (lib/RoutePrePlan.ts), so Send starts the motion at once. Only
+  // when a Send would go now and the bridge's preview is for this very target (send_ik warm-starts from it). The
+  // bridge checks every input again on Send and plans afresh on any difference.
+  const PrePlanRef = useRef<PrePlanScheduler | null>(null);
+  if (!PrePlanRef.current) {
+    PrePlanRef.current = new PrePlanScheduler({
+      Request: Message => fetch(`${API_URL}/ik/preplan`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Message) }).then(Response => Response.json() as Promise<PrePlanReply>),
+      OnStatus: Status => SetRoutePrePlan(Status),
+    });
+  }
+  useEffect(() => () => PrePlanRef.current?.Cancel(), []);
+  useEffect(() => {
+    const Eligible = RoutePrePlanRef.current && socketState === "live" && armConnected && torque && ControlMode === "Manual"
+      && !TargetEditing && !TargetSnapping && !RouteActive && !MovingRef.current && MotionHealthRef.current
+      && !selfCalRunningRef.current && !BridgeRestartingRef.current && !HandGuideRef.current.On && !HandGuideRef.current.Calibrating
+      && CadCompatibleRef.current && BasketCompatibleRef.current && !!currentBridgePreview && ikPreview.reachable;
+    PrePlanRef.current!.Update(Eligible ? {
+      Key: PrePlanKey(target, elbowMode, LastMotionEpochRef.current, ServerMotionSpeedRef.current),
+      Message: ikCommand(target),
+    } : null);
+  });
+
   // Returns whether the move went to the bridge, so an approved gripper step
   // can wait for it like any other motion. Approved moves are Immediate.
-  const updateServo = (name: ServoName, raw: number, Immediate = false, Scene?: SceneIdentity | null, Carry = false) => {
+  const updateServo = (name: ServoName, raw: number, Immediate = false, Scene?: SceneIdentity | null, Carry = false, Grip: GripStrengthName | null = null) => {
+    // A reason from an earlier command must not stand for this one (NotSentText reads it after a false).
+    CommandFailureRef.current = null;
     if (socketState === "live" && !armConnected) {
+      CommandFailureRef.current = NotSentReasons.ArmNotConnected;
       pushLog("warn", "Connect Arm before moving servos");
       setStatus("Arm not connected");
       return false;
@@ -3612,7 +4177,7 @@ function App() {
       ...prev,
       [name]: { ...prev[name], targetRaw: raw },
     }));
-    const Queued = queueServoMove(name, raw, Immediate, Scene, Carry);
+    const Queued = queueServoMove(name, raw, Immediate, Scene, Carry, Grip);
     if (!Queued && !Immediate) {
       setStatus(`Preview target set: ${name}`);
     }
@@ -3688,25 +4253,136 @@ function App() {
       { Advice: "Check where the arm is, then send the task again." });
   };
 
+  // Motion's scope (the top bar's arm selector, lib/SecondArm.ts): whether the right arm is in it, the other arms in it
+  // that are connected, and whether every arm in it holds (Hold/Coast's meaning: Coast only when all hold).
+  const ScopeHasPrimary = !SecondArms || MotionScope === "both" || MotionScope === PrimaryArmId || !SecondArms[MotionScope];
+  // The Target panel's arm (Aaran, 2026-11-18: the IK controls follow the arm picked in Manual): Right or Left as picked,
+  // Both the last single arm picked, as Joints does. Another arm's only on a bridge that runs its Cartesian moves
+  // (ArmIkVersion: its state carries "ik"); otherwise the right arm's, as before.
+  const IkOther = JointsArm && SecondArms?.[JointsArm]?.Ik ? SecondArms[JointsArm] : null;
+  const OtherTarget: TargetPose | null = IkOther?.Ik
+    ? OtherTargets[IkOther.Arm] ?? { ...IkOther.Ik.Target, wristPitch: IkOther.Ik.WristPitch } : null;
+  const OtherTargetKey = IkOther?.Ik && OtherTarget
+    ? `${IkOther.Arm}:${[OtherTarget.x, OtherTarget.y, OtherTarget.z, OtherTarget.wristPitch].map(Value => Value.toFixed(3)).join(",")}:${IkOther.Ik.Elbow}` : "";
+  useEffect(() => {
+    if (!OtherTargetKey || socketState !== "live" || !IkOther?.Ik || !OtherTarget) return;
+    const Generation = ++OtherPreviewGenerationRef.current, Arm = IkOther.Arm, Key = OtherTargetKey;
+    const Body = JSON.stringify({ arm: Arm, x: OtherTarget.x, y: OtherTarget.y, z: OtherTarget.z, wrist_pitch: OtherTarget.wristPitch,
+      elbow_mode: IkOther.Ik.Elbow });
+    const Timer = window.setTimeout(() => {
+      fetch(`${API_URL}/ik/preview`, { method: "POST", headers: { "Content-Type": "application/json" }, body: Body })
+        .then(Response => Response.json() as Promise<unknown>)
+        .then(Data => { if (Generation === OtherPreviewGenerationRef.current) SetOtherPreview(ReadOtherPreview(Data, Arm, Key)); })
+        .catch(() => { if (Generation === OtherPreviewGenerationRef.current) SetOtherPreview(null); });
+    }, PREVIEW_THROTTLE_MS);
+    return () => window.clearTimeout(Timer);
+  }, [OtherTargetKey, socketState]);
+  const OtherPreviewNow = OtherPreview && OtherPreview.Key === OtherTargetKey ? OtherPreview : null;
+  // Its target in the panels' convention (about its own base), and back.
+  const OtherVisualTarget = OtherTarget ? { ...proposalDisplayPointCm(OtherTarget), wristPitch: OtherTarget.wristPitch } : null;
+  const SetOtherVisualTarget = (Visual: TargetPose) => {
+    if (!IkOther) return;
+    const Model = modelPointFromVisualPoint(Visual);
+    SetOtherTargets(Previous => ({ ...Previous, [IkOther.Arm]: { ...Model, wristPitch: Visual.wristPitch } }));
+  };
+  const ScopeOthers = Object.values(SecondArms ?? {}).filter(Arm => Arm.Connected && (MotionScope === "both" || MotionScope === Arm.Arm));
+  const ScopeTorques = [...(ScopeHasPrimary && (armConnected || socketState !== "live") ? [torque] : []), ...ScopeOthers.map(Arm => Arm.Torque)];
+  const ScopeHolding = ScopeTorques.length > 0 && ScopeTorques.every(Boolean);
+  const ScopeName = !SecondArms || !Object.keys(SecondArms).length ? "the arm" : MotionScope === "both" ? "both arms"
+    : ScopeHasPrimary ? "the right arm" : SecondArms[MotionScope]?.Label ?? "the arm";
+  // Why Hold is not offered for the arms in scope (an arm whose servo offsets are not 0: Hold's sag corrections switch a
+  // joint to velocity mode, which ignores register 31, so it jumps; the bridge refuses it too), or null.
+  const PrimaryHoldBlock = SecondArms && armConnected ? HoldBlockOf({ Label: "right arm", Connected: true, Offsets: PrimarySetupState?.Offsets ?? null,
+    HoldBlock: PrimarySetupState?.HoldBlock ?? null }) : null;
+  const ScopeHoldBlocks = [...(ScopeHasPrimary && PrimaryHoldBlock ? [PrimaryHoldBlock] : []),
+    ...ScopeOthers.filter(Arm => !Arm.Torque).map(HoldBlockOf).filter((Text): Text is string => Boolean(Text))];
+  const ScopeHoldBlock = !ScopeHolding && ScopeHoldBlocks.length
+    ? `${ScopeHoldBlocks.join(" ")}${MotionScope === "both" ? " Pick the other arm in the top bar to hold it alone." : ""}` : null;
+  // Set Home saves one arm's Home: with both chosen, it waits for one (it never overwrites both).
+  const SetHomeBlock = SecondArms && Object.keys(SecondArms).length && MotionScope === "both"
+    ? "Set Home saves one arm's Home: pick Left or Right in the top bar first." : null;
+
+  // Home's route planned ahead (lib/RoutePrePlan.ts, the bridge's PrePlanHome): while an arm holds still and a Home press
+  // for it would go, the bridge plans Home's route from where it is, so the press starts at once instead of planning
+  // first (seconds, around the basket). The right arm always (the AI's Home is its too), another arm while Home's scope
+  // has it. Only a hint: the bridge checks everything again at the press and plans afresh on any difference.
+  const HomePrePlansRef = useRef(new Map<string, PrePlanScheduler>());
+  useEffect(() => () => { for (const Each of HomePrePlansRef.current.values()) Each.Cancel(); }, []);
+  useEffect(() => {
+    const Bridge = HomePrePlanRef.current && BasketCompatibleRef.current, Live = socketState === "live";
+    const Blocked = selfCalRunningRef.current || BridgeRestartingRef.current || HandGuideRef.current.On || HandGuideRef.current.Calibrating;
+    const Others = Object.values(SecondArms ?? {});
+    // One arm moving is a reason to wait for every arm: its Home is planned beside where the others stand.
+    const AnyMoving = RouteActive || MovingRef.current || Others.some(Arm => Arm.Moving);
+    const Eligible: Record<string, boolean> = { [PrimaryArmId]: HomePrePlanEligible({ Bridge, Live, Connected: armConnected, Torque: torque,
+      Moving: AnyMoving, Healthy: MotionHealthRef.current, HomeSaved: true, Blocked }) };
+    for (const Arm of Others) {
+      Eligible[Arm.Arm] = HomePrePlanEligible({ Bridge, Live, Connected: Arm.Connected && ScopeOthers.some(Each => Each.Arm === Arm.Arm),
+        Torque: Arm.Torque, Moving: AnyMoving, Healthy: !Arm.MotionFault && !Arm.Trip && !Arm.SerialLinkDown, HomeSaved: Arm.HomeSaved,
+        Blocked: Blocked || Boolean(ArmMoveBlock(Arm)) });
+    }
+    for (const Arm of new Set([...Object.keys(Eligible), ...HomePrePlansRef.current.keys()])) {
+      let Scheduler = HomePrePlansRef.current.get(Arm);
+      if (!Scheduler) {
+        if (!Eligible[Arm]) continue;
+        Scheduler = new PrePlanScheduler({
+          Request: Message => fetch(`${API_URL}/home/preplan`, { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(Message) }).then(Response => Response.json() as Promise<PrePlanReply>),
+          OnStatus: () => undefined, RefreshMs: HomePrePlanRefreshMs,
+        });
+        HomePrePlansRef.current.set(Arm, Scheduler);
+      }
+      Scheduler.Update(Eligible[Arm] ? { Key: HomePrePlanKey(Arm, ServerMotionSpeedRef.current),
+        Message: Arm === PrimaryArmId ? {} : { arm: Arm } } : null);
+    }
+  });
+
   const goHome = () => {
-    EndPendingChain("Home");
-    // Snap the IK target pose to home too, so the preview, Send, and the AI's
-    // "current target" agree with where the arm is going instead of pointing at
-    // the stale pre-Home target.
-    updateTarget({ ...HOME_MODEL_TARGET_CM });
-    // The bridge brings every joint Home, the wrist roll and the gripper included (the gripper closes only once
-    // the arm has arrived, and an object it holds is kept); without it the preview shows the whole saved pose.
-    if (sendCommand({ type: "go_home" })) return;
-    setServos((prev) => {
-      const next = cloneServos(prev);
-      for (const name of SERVO_ORDER) next[name].targetRaw = HOME_RAW[name];
-      return next;
-    });
-    setStatus("Home preview");
-    pushLog("info", "Home pose loaded in preview");
+    const Others = ScopeOthers.map(Arm => Arm.Arm);
+    HomeRetryRef.current = null;
+    if (ScopeHasPrimary) {
+      EndPendingChain("Home");
+      // Snap the IK target pose to home too, so the preview, Send, and the AI's
+      // "current target" agree with where the arm is going instead of pointing at
+      // the stale pre-Home target.
+      updateTarget({ ...HOME_MODEL_TARGET_CM });
+      // The bridge brings every joint Home, the wrist roll and the gripper included (the gripper closes only once
+      // the arm has arrived, and an object it holds is kept); without it the preview shows the whole saved pose.
+      if (!sendCommand({ type: "go_home" })) {
+        setServos((prev) => {
+          const next = cloneServos(prev);
+          for (const name of SERVO_ORDER) next[name].targetRaw = HOME_RAW[name];
+          return next;
+        });
+        setStatus("Home preview");
+        pushLog("info", "Home pose loaded in preview");
+        return;
+      }
+    }
+    // The other arms in scope, each to its own saved Home on its own checked route (the bridge checks it beside the
+    // right arm's). Refused only because the right arm is moving, it goes once neither moves (HomeRetryRef).
+    const Sent = new Set<string>();
+    for (const Id of Others) {
+      const Arm = SecondArmsRef.current?.[Id];
+      if (!Arm) continue;
+      const Block = !Arm.HomeSaved ? `The ${Arm.Label} has no saved Home yet: Set Home for it (its Arm setup: the wrench on its card) first.` : ArmMoveBlock(Arm);
+      if (Block) { pushLog("warn", `${ArmName(Arm)} arm not sent Home: ${Block}`); if (!ScopeHasPrimary) setStatus(Block); continue; }
+      if (SendArmCommand(Id, { type: "go_home" })) Sent.add(Id);
+    }
+    if (ScopeHasPrimary && Sent.size) HomeRetryRef.current = { Arms: new Set(Sent), Retry: new Set(), Until: performance.now() + 60000 };
+    if (!ScopeHasPrimary && !Others.length) setStatus(`The ${MotionScope} arm is not connected`);
   };
 
+  // Set Home saves one arm's Home: the selector's arm. With both chosen it saves none (SetHomeBlock), so a press never
+  // overwrites both, nor one the user did not mean.
   const setHome = () => {
+    if (SetHomeBlock) { setStatus(SetHomeBlock); pushLog("warn", SetHomeBlock); return; }
+    if (!ScopeHasPrimary) {
+      const Arm = ScopeOthers[0];
+      if (!Arm) { setStatus(`The ${MotionScope} arm is not connected`); return; }
+      SendArmCommand(Arm.Arm, { type: "set_home" });
+      return;
+    }
     if (!sendCommand({ type: "set_home" })) {
       pushLog("info", "Home save is available through the bridge");
     }
@@ -3714,46 +4390,68 @@ function App() {
 
   const toggleTorque = () => {
     if (BridgeRestartingRef.current) return;
-    if (socketState === "live" && !armConnected) {
-      pushLog("warn", "Connect Arm before toggling torque");
-      setStatus("Arm not connected");
-      return;
+    // The button's meaning for every arm in scope, not a toggle: the bridge runs it ahead of a route still planning
+    // (2026-10-07 audit M2), and a second press cannot undo the first.
+    const Enable = !ScopeHolding;
+    if (!Enable) HomeRetryRef.current = null;
+    // Hold is not sent to an arm whose servo offsets are not 0 (ScopeHoldBlock; the bridge refuses it as well).
+    if (Enable && ScopeHoldBlock) { setStatus(ScopeHoldBlock); pushLog("warn", ScopeHoldBlock); return; }
+    const Others = ScopeOthers.map(Arm => Arm.Arm);
+    if (ScopeHasPrimary) {
+      if (socketState === "live" && !armConnected) {
+        if (!Others.length) {
+          pushLog("warn", "Connect Arm before toggling torque");
+          setStatus("Arm not connected");
+          return;
+        }
+      } else {
+        EndPendingChain(Enable ? "Hold" : "Coast");
+        if (!sendCommand({ type: "toggle_torque", enable: Enable })) {
+          setTorque(Enable);
+          setStatus(Enable ? "Hold preview" : "Coast preview");
+        }
+      }
     }
-    EndPendingChain(torque ? "Coast" : "Hold");
-    // The button's meaning, not a toggle: the bridge runs it ahead of a route still planning (2026-10-07 audit M2),
-    // and a second press cannot undo the first.
-    if (sendCommand({ type: "toggle_torque", enable: !torque })) return;
-    setTorque((value) => !value);
-    setStatus(torque ? "Coast preview" : "Hold preview");
+    for (const Id of Others) SendArmCommand(Id, { type: "toggle_torque", enable: Enable });
+    if (!ScopeHasPrimary && !Others.length) setStatus(`The ${MotionScope} arm is not connected`);
   };
 
   // GripperRaw: a gripper target the route opens the jaws to on the way (a chain run together);
   // the move is then previewed with the jaws there, as it ends.
-  const sendTargetPose = (pose: TargetPose, source = "IK command", GripperRaw: number | null = null, Scene?: SceneIdentity | null, Carry = false) => {
-    const SceneIssue = SceneFreshnessIssue(Scene, LatestSceneRef.current);
-    if (SceneIssue) { setStatus(SceneIssue); pushLog("warn", SceneIssue); return false; }
-    if (TargetEditRef.current) { setStatus("Finish placing the target before sending"); return false; }
+  const sendTargetPose = (pose: TargetPose, source = "IK command", GripperRaw: number | null = null, Scene?: SceneIdentity | null, Carry = false,
+    UntilContact = false) => {
+    // A newer scene is no collision: the move goes with the newest one (SceneToSend), and the bridge routes around that.
+    if (SceneFreshnessIssue(Scene, LatestSceneRef.current)) pushLog("warn", "The scene changed since this move was checked: sent with the newest scene.");
+    Scene = SceneToSend(Scene, LatestSceneRef.current);
+    // Every refusal below names itself in CommandFailureRef (NotSentReasons), cleared first so an earlier command's
+    // reason never stands for this one: an approved task motion that stops here ends its task with it (NotSentText).
+    CommandFailureRef.current = null;
+    const NotSent = (Reason: string) => { CommandFailureRef.current = Reason; return false; };
+    if (TargetEditRef.current) { setStatus("Finish placing the target before sending"); return NotSent(NotSentReasons.TargetBeingPlaced); }
     const Preview = solveIkPreview(pose, elbowMode, GripperRaw == null ? servosRef.current : servosWithGripper(servosRef.current, GripperRaw),
       bridgeIkLimits ?? undefined);
-    if (Preview.collisionReason) { setStatus(Preview.collisionReason); pushLog("warn", Preview.collisionReason); return false; }
-    if (!Preview.reachable) { setStatus("Target is outside the reachable workspace"); return false; }
+    if (Preview.collisionReason) {
+      setStatus(Preview.collisionReason); pushLog("warn", Preview.collisionReason);
+      return NotSent(`this page's IK check refused it: ${NotSentClause(Preview.collisionReason)}`);
+    }
+    if (!Preview.reachable) { setStatus("Target is outside the reachable workspace"); return NotSent(NotSentReasons.Unreachable); }
     const BlockReason = CommandBlockReason({ type: "send_ik" }, { SocketOpen: socketRef.current?.readyState === WebSocket.OPEN,
       BasketCompatible: BasketCompatibleRef.current, CadCompatible: CadCompatibleRef.current,
       SpeedCompatible: SpeedCompatibleRef.current, Calibrating: selfCalRunningRef.current, Restarting: BridgeRestartingRef.current,
       HandGuiding: HandGuideRef.current.On || HandGuideRef.current.Calibrating });
-    if (BlockReason) { setStatus(BlockReason); pushLog("warn", BlockReason); return false; }
+    if (BlockReason) { setStatus(BlockReason); pushLog("warn", BlockReason); return NotSent(BlockReason); }
     if (socketState === "live" && !armConnected) {
       setStatus("Arm not connected");
       pushLog("warn", "Pick a port and click Connect Arm first");
-      return false;
+      return NotSent(NotSentReasons.ArmNotConnected);
     }
     if (socketState === "live" && !torque) {
       setStatus("Enable torque first");
       pushLog("warn", "Hold/torque must be on before Send");
-      return false;
+      return NotSent(NotSentReasons.TorqueOff);
     }
-    if (sendCommand(ikCommand(pose, GripperRaw, Scene, Carry))) {
-      pushLog("info", `${source} sent to bridge${GripperRaw == null ? "" : `, opening the gripper to raw ${GripperRaw} on the way`}`);
+    if (sendCommand(ikCommand(pose, GripperRaw, Scene, Carry, UntilContact))) {
+      pushLog("info", `${source} sent to bridge${GripperRaw == null ? "" : `, opening the gripper to raw ${GripperRaw} on the way`}${UntilContact ? " as a contact advance (slow, until the arm meets resistance)" : ""}`);
       return true;
     }
     const Reason = CommandFailureRef.current ?? "The command was not sent. Check the bridge status and try again.";
@@ -3777,7 +4475,23 @@ function App() {
   };
 
   const sendTarget = () => {
+    if (IkOther) { SendOtherTarget(); return; }
     sendTargetPose(target);
+  };
+
+  // Send with another arm in the Target panel: its tip to its target, a plain send_ik for that arm (the bridge checks it
+  // as it checks the right arm's: its zero pose, mount, offsets, Hold, the other arm, a certified route).
+  const SendOtherTarget = () => {
+    if (!IkOther || !OtherTarget) return false;
+    const Block = OtherSendBlock(IkOther, OtherPreviewNow) ?? CommandBlockReason({ type: "send_ik" }, { SocketOpen: socketRef.current?.readyState === WebSocket.OPEN,
+      BasketCompatible: BasketCompatibleRef.current, CadCompatible: CadCompatibleRef.current,
+      SpeedCompatible: SpeedCompatibleRef.current, Calibrating: selfCalRunningRef.current, Restarting: BridgeRestartingRef.current,
+      HandGuiding: HandGuideRef.current.On || HandGuideRef.current.Calibrating });
+    if (Block) { setStatus(Block); pushLog("warn", Block); return false; }
+    const Sent = SendArmCommand(IkOther.Arm, { type: "send_ik",
+      target: { x: OtherTarget.x, y: OtherTarget.y, z: OtherTarget.z, wrist_pitch: OtherTarget.wristPitch } });
+    if (Sent) pushLog("info", `${ArmName(IkOther)} arm: IK command sent to bridge`);
+    return Sent;
   };
 
   // The Motion panel's hand-guide button (lib/HandGuide.ts HandGuideButton): its first use in a session says what it does
@@ -3798,10 +4512,27 @@ function App() {
   const RecalibrateHandGuide = () => PressHandGuide({ ...HandGuideButton({ ...HandGuideRef.current, Calibrated: false }, HandGuideContext()),
     Label: "Calibrate hand guiding again" });
 
+  // Every arm: a stop naming no arm stops the other arms too (the bridge's RunArmCommand), whatever Motion's switch says.
+  // The bottle demo's two steps (lib/BottleDemo.ts): the bridge plans and runs every move, checked as any other; Stop and
+  // hold (stop_motion) ends it, as do Hold, Coast, a disconnect and the emergency stop.
+  const SendBottleDemo = (Action: "place" | "start") => {
+    if (!BottleDemoRef.current) {
+      setStatus("This bridge does not run the bottle demo: load the bridge update.");
+      return false;
+    }
+    const Sent = sendCommand({ type: "bottle_demo", action: Action });
+    if (Sent) {
+      setStatus(Action === "place" ? "Bottle demo: showing where the bottle goes" : "Bottle demo: opening the bottle");
+      pushLog("info", Action === "place" ? "Bottle demo: the right jaws go to where the bottle stands" : "Bottle demo: opening the bottle");
+    }
+    return Sent;
+  };
+
   const StopAndHold = () => {
     selfCalAbortRef.current = true;
     clearServoCommandTimers();
     pendingServoTargetsRef.current = {};
+    ClearArmMoves();
     // Over the socket when it is open (the bridge runs it ahead of any queued command), else over POST /motion, as the
     // emergency stop and the calibration hold do: a press while the socket reconnects only set a status, and the bridge
     // keeps a route running when its socket drops (2026-10-08 safety review).
@@ -3823,12 +4554,21 @@ function App() {
   };
 
   const toggleElbow = () => {
+    if (IkOther) { SendArmCommand(IkOther.Arm, { type: "toggle_elbow" }); return; }
     const next = elbowMode === "down" ? "up" : "down";
     setElbowMode(next);
     sendCommand({ type: "toggle_elbow" });
   };
 
   const setCurrentTarget = () => {
+    if (IkOther) {
+      const Tip = IkOther.Ik?.Tip;
+      if (!Tip) { setStatus(`Where the ${IkOther.Label}'s tip is is not known: connect it (with its zero pose recorded) first`); return; }
+      SetOtherTargets(Previous => ({ ...Previous, [IkOther.Arm]: { x: Number(Tip.x.toFixed(3)), y: Number(Tip.y.toFixed(3)),
+        z: Number(Tip.z.toFixed(3)), wristPitch: Number((IkOther.Ik!.TipPitch ?? OtherTarget?.wristPitch ?? 0).toFixed(1)) } }));
+      pushLog("info", `${ArmName(IkOther)} arm target matched to its tip`);
+      return;
+    }
     // Prefer the bridge's live joints — the same data the 3D view renders. The
     // local FK's zero offsets can disagree with the bridge's, which used to land
     // the target visibly away from the on-screen tip when the arm was connected.
@@ -3857,7 +4597,9 @@ function App() {
   // at the moment the frame is taken. TaskObject goes to /locate with the frame.
   const captureVisionAttachment = async (
     Signal: AbortSignal,
-    options?: { skipCountdown?: boolean; needsPositions?: boolean; OnFrame?: () => void; TaskObject?: TaskObjectQuery | null },
+    options?: { skipCountdown?: boolean; needsPositions?: boolean; OnFrame?: () => void; TaskObject?: TaskObjectQuery | null;
+      // The re-measure after a re-home (lib/GraspRetry.ts FreshFrame): only a frame taken after the arm stopped at Home is captured.
+      Fresh?: { AfterSeq: number | null } | null },
   ): Promise<VisionAttachment | null> => {
     const NeedsPositions = Boolean(options?.needsPositions);
     const Unmeasured = (Title: string) => new CameraMovedError({ Code: "camera_unavailable", Title, Detail: "" });
@@ -3880,6 +4622,16 @@ function App() {
       }
       Signal.throwIfAborted();
       setCaptureCountdown(null);
+      if (options?.Fresh) {
+        setAiStatus("Waiting for a new camera frame after the arm went Home");
+        for (const Started = performance.now(); ;) {
+          Signal.throwIfAborted();
+          const Verdict = FreshFrame(DepthSequenceFor(videoRef.current), options.Fresh.AfterSeq, performance.now() - Started);
+          if (Verdict === "ready") break;
+          if (Verdict === "timeout") throw Unmeasured("No new camera frame arrived after the arm went back to Home, so the object could not be measured again: check the depth camera, then send the task again.");
+          await sleep(50);
+        }
+      }
       setAiStatus("Capturing camera frame");
       // One capture, one mirroring for everything it is sent with.
       const mirrored = CameraMirroredRef.current;
@@ -3892,7 +4644,10 @@ function App() {
         return null;
       }
       options?.OnFrame?.();
-      archiveCapture(originalImageUrl, "vision", mirrored);
+      // The arm with these pixels (before any await): its joints go beside the archived photo, its tool point into the
+      // vision record, so a frame can be asked about relative to the gripper (2026-11-18: it was only in prompt text).
+      const AtCapture = ArmAtCapture(depthSeq);
+      archiveCapture(originalImageUrl, "vision", mirrored, AtCapture.Sidecar);
 
       // Calibrated object measurement (bridge /locate). The bridge first checks
       // the camera pose against the calibration; a moved camera stops here,
@@ -3901,16 +4656,26 @@ function App() {
       const TaskObject = options?.TaskObject ?? null;
       const CarryScene = TaskGripperClosedRef.current && (GripperGraspHoldRef.current
         || rawToFraction(servosRef.current.gripper, servosRef.current.gripper.presentRaw) >= HeldFraction) ? LatestSceneRef.current : null;
-      const located = await WithTimeout(LocateSignal => locateObjects(originalImageUrl, depthSeq, aiModel, mirrored, LocateSignal, TaskObject, CarryScene),
+      const LocatedBase = await WithTimeout(LocateSignal => locateObjects(originalImageUrl, depthSeq, aiModel, mirrored, LocateSignal, TaskObject, CarryScene),
         Signal, LocateTimeoutMs, "the object measurement (bridge /locate)");
       Signal.throwIfAborted();
+      // Qwen + Spatial (Settings > AI framework): a pointing stage verifies or picks the task object among these
+      // measurements (lib/SpatialGrounding.ts). Base Qwen skips it: the locator's result goes on untouched.
+      const located = GetAiFramework() === "spatial"
+        ? await ApplySpatialFramework(API_URL, LocatedBase, { Image: originalImageUrl, DepthSeq: depthSeq, Mirrored: mirrored,
+          TaskObject: TaskObject ? { Phrase: TaskObject.Phrase, Name: TaskObject.Name } : null, Model: GetSpatialModel() || aiModel },
+          Signal, pushLog, Details => recordSessionEvent("spatial_grounding", Details))
+        : LocatedBase;
       const PreviousScene = LatestSceneRef.current;
       LatestSceneRef.current = located?.scene ?? null;
       if (PreviousScene?.revision !== located?.scene?.revision) ArmClearRef.current.clear();
       recordSessionEvent("vision", { camera_source: depthSeq != null ? "depth" : "webcam", depth_seq: depthSeq, mirrored,
         measured_objects: located?.objects ?? null, measurement_error: located?.error ?? null,
         error_code: located?.errorCode ?? null, scene_note: located?.sceneNote ?? null, camera_check: located?.cameraCheck ?? null, withheld: located?.withheld ?? null,
-        calibration_rms_cm: located?.rmsCm ?? null, task_object: TaskObject ? { phrase: TaskObject.Phrase, label: TaskObject.Name } : null });
+        calibration_rms_cm: located?.rmsCm ?? null, task_object: TaskObject ? { phrase: TaskObject.Phrase, label: TaskObject.Name } : null,
+        tip_at_capture: AtCapture.Tip, joints_raw_at_capture: AtCapture.Sidecar.joints_raw,
+        // The re-measure after a re-home: the depth frame on screen when the arm stopped at Home (this capture's is a later one).
+        ...(options?.Fresh ? { fresh_after_seq: options.Fresh.AfterSeq } : {}) });
       CameraVerifiedRef.current = located?.cameraCheck?.Ok === true && !located.error;
       const Gate = CameraGateFailure(located, NeedsPositions, depthSeq != null ? "depth" : "webcam");
       if (Gate) throw new CameraMovedError(Gate);
@@ -3920,11 +4685,17 @@ function App() {
       // No desk in view: the gripper tip verified the camera, or it is assumed where it was calibrated (a warning).
       const RobotNote = RobotCheckNote(located?.cameraCheck ?? null);
       if (RobotNote) pushLog(RobotNote.Level, RobotNote.Text);
-      if (!located || located.error) pushLog("warn", `No measured object positions (${compactOutputText(located?.error ?? "the bridge did not answer", 90)}): the AI is estimating from the image`);
-      if (located && located.objects.length) {
-        const depthCount = located.objects.filter(object => object.depthMeasured).length;
-        pushLog("ok", `Measured ${located.objects.length} object position(s) via calibrated camera${depthCount ? `, ${depthCount} in 3D from depth` : ""}`);
-      }
+      // How this capture went goes on the AI card's one capture line (AiCaptureLine), not a notice every step.
+      const NoPositions = !located || located.error ? `No measured object positions (${compactOutputText(located?.error ?? "the bridge did not answer", 90)}): the AI is estimating from the image` : null;
+      const DepthCount = located ? located.objects.filter(object => object.depthMeasured).length : 0;
+      const Positions = NoPositions ? "positions estimated from the image"
+        : located && located.objects.length ? `${located.objects.length} object position${located.objects.length === 1 ? "" : "s"} measured${DepthCount ? `, ${DepthCount} in 3D` : ""}`
+        : "no objects measured";
+      const CaptureLine = (Images: string, Problems: (string | null)[]) => {
+        const Notes = Problems.filter((Item): Item is string => Boolean(Item));
+        SetAiCaptureLine({ Text: `Camera: ${Images} · ${Positions}`, Warn: Notes.length > 0, Tip: Notes.length ? Notes.join(" ") : `Camera: ${Images} · ${Positions}` });
+        for (const Note of Notes) console.warn(Note);
+      };
 
       // The depth map is a bonus, not a requirement. If the depth server is
       // unreachable we STILL send the color photo so the vision model can see
@@ -3933,16 +4704,16 @@ function App() {
         setAiStatus("Creating depth image");
         const withDepth = await createDepthAttachment(originalImageUrl, depthSeq, mirrored, Signal);
         if (withDepth) {
-          pushLog("ok", "Color + depth images attached");
+          CaptureLine("color + depth", [NoPositions]);
           return { ...withDepth, located };
         }
+        CaptureLine("color only, no depth", [NoPositions]);
       } catch (depthError) {
         if (Signal.aborted) throw depthError;
         const text = depthError instanceof Error ? depthError.message : String(depthError);
-        pushLog("warn", `Depth unavailable, sending color image only: ${compactOutputText(text)}`);
+        CaptureLine("color only, no depth", [NoPositions, `Depth unavailable, sending color image only: ${compactOutputText(text)}`]);
       }
 
-      pushLog("ok", "Camera image attached (color only, no depth)");
       return {
         originalImageUrl,
         depthImageUrl: null,
@@ -4705,15 +5476,31 @@ function App() {
   // keeps its TaskIdRef, so only a new task or the end changes the recording.
   const TaskVideoRef = useRef<TaskVideoSignals | null>(null);
   TaskVideoRef.current ??= new TaskVideoSignals();
+  // The training-data episode (lib/TrainingData.ts): the same signals to the bridge's recorder, with the AI framework
+  // (lib/AiFramework.ts) the task runs on, which the task log says as the task starts.
+  const DatasetTaskRef = useRef<TaskVideoSignals | null>(null);
+  const FrameworkNoticeRef = useRef<string | null>(null);
+  DatasetTaskRef.current ??= new TaskVideoSignals(DatasetTaskSender(API_URL, GetAiFramework));
   useEffect(() => {
     TaskVideoRef.current!.Update(aiTask ? TaskIdRef.current : null, aiTask?.task ?? "", TaskEndReasonRef.current);
+    const Before = DatasetTaskRef.current!.Running;
+    DatasetTaskRef.current!.Update(aiTask ? TaskIdRef.current : null, aiTask?.task ?? "", TaskEndReasonRef.current);
+    if (aiTask && DatasetTaskRef.current!.Running !== Before) {
+      // The notice once per framework (not again every task on the same one); the session event every task.
+      if (FrameworkNoticeRef.current !== GetAiFramework()) {
+        FrameworkNoticeRef.current = GetAiFramework();
+        pushLog("info", `AI framework: ${AiFrameworkLabel(GetAiFramework())}`);
+      }
+      recordSessionEvent("ai_framework", { framework: GetAiFramework(), task: aiTask.task });
+    }
   }, [aiTask]);
   useEffect(() => {
     // A page closed or reloaded mid-task says so on its way out (keepalive), instead of going quiet for 3 minutes;
     // one the browser brings back from its back/forward cache with the task still on starts recording it again.
-    const Leave = () => TaskVideoRef.current?.End("the page was closed or reloaded");
+    const Leave = () => { TaskVideoRef.current?.End("the page was closed or reloaded"); DatasetTaskRef.current?.End("the page was closed or reloaded"); };
     const Back = (Event: PageTransitionEvent) => {
       if (Event.persisted && aiTaskRef.current) TaskVideoRef.current?.Update(TaskIdRef.current, aiTaskRef.current.task, null);
+      if (Event.persisted && aiTaskRef.current) DatasetTaskRef.current?.Update(TaskIdRef.current, aiTaskRef.current.task, null);
     };
     window.addEventListener("pagehide", Leave);
     window.addEventListener("pageshow", Back);
@@ -4725,20 +5512,21 @@ function App() {
   const RecordTaskEnd = (Reason: string, Source: TaskEndSource, Task = aiTaskRef.current) => {
     if (TaskEndRecordedRef.current === TaskIdRef.current) return;
     TaskEndRecordedRef.current = TaskIdRef.current;
+    LastEndSourceRef.current = Source;
     TaskEndReasonRef.current = compactOutputText(Reason, 160);
     recordSessionEvent("task_end", { reason: Reason, source: Source, task: Task?.task ?? null, step: Task?.step ?? null });
   };
 
   // Every way a task ends comes through here: Stop task, Stop and hold, the
   // emergency stop, a bridge fault, a configuration change, calibration,
-  // Disconnect, Manual mode, Block, a time limit or failed request, and the
+  // Disconnect, Block, a time limit or failed request, and the
   // app's own stops (StopTaskWithReason). A model or /locate call in flight
   // is aborted (its reply used to become an approvable proposal after Stop
   // task, and faults dropped replies without a word), nothing is left
   // approvable, the record gets one task_end and the chat says why. With no
   // task, request or proposal left it does nothing, so the fault handler may
   // call it on every state frame. True when a task or request was ended.
-  const EndAiTask = (Reason: string, Source: TaskEndSource, Options: { Advice?: string; Status?: string } = {}) => {
+  const EndAiTask = (Reason: string, Source: TaskEndSource, Options: { Advice?: string; Status?: string; Quiet?: boolean } = {}) => {
     const Task = aiTaskRef.current, Busy = AiRequestAbortRef.current !== null;
     if (!Task && !Busy && !AiProposalRef.current && !AiSettleWaitRef.current) return false;
     // A chained motion waiting to send its second leg (lib/AiChain.ts): the
@@ -4769,6 +5557,7 @@ function App() {
     setAiDisplayedIssues([]);
     setAiTargetEstimate(null); setAiObjectBox(null);
     setCaptureCountdown(null);
+    SetAiActionLine(null);
     if (!Task && !Busy) {
       // A chain with no task left (approved without one) was still running.
       if (!PendingChain) return false;
@@ -4784,7 +5573,8 @@ function App() {
     }
     setAiLastReply(`Stopped: ${Reason}${Options.Advice ? ` ${Options.Advice}` : ""}${ChainNote}`);
     setAiStatus(Options.Status ?? "Task stopped");
-    pushLog("warn", `Task stopped: ${compactOutputText(Reason, 110)}`);
+    // The user's own stop (Block) needs no notice: the reply says it.
+    if (!Options.Quiet) pushLog("warn", `Task stopped: ${compactOutputText(Reason, 110)}`);
     return true;
   };
   EndAiTaskRef.current = EndAiTask;
@@ -4850,6 +5640,11 @@ function App() {
       pushLog("warn", `Bridge refused the second part of the chained motion: ${compactOutputText(Text, 110)}. Asking the AI again.`);
       ChainProposalRef.current = null;
       if (Run) Run.Why = `the bridge refused it: ${Text}`;
+      // The refused part was its tip move (the gripper acted first): that move never ran, so asking for its target
+      // again is a retry, not a repeat (as below for a whole motion). 2026-10-03 14:47: open to 80% then the hover;
+      // the hover was refused ("Arm moved during planning"), the model asked for the same hover again, and the task
+      // ended as "the same target as its previous motion". A refused closing after the tip move leaves the mark.
+      if (Run && ChainPartIsTip(Run.Order, 2)) LastFinalTargetRef.current = null;
       // (Its check-in reads the refusal in the chain's run: lib/AppPlannedSteps.ts MotionAnomaly.)
       TaskCheckIn();
       return;
@@ -4871,11 +5666,15 @@ function App() {
     TaskMotionsRef.current = TaskMotionsRef.current.slice(0, -1);
     // An app's step the bridge refused did not run (lib/AppPlannedSteps.ts).
     AppStepsSinceModelRef.current = AppStepsSinceModelRef.current.filter(Step => Step.Step !== Motion.Step);
+    // It never ran, so asking for the same target again is a retry, not a repeat (the second refusal ends the task).
+    LastFinalTargetRef.current = null;
     LastTaskMotionRef.current = null;
     ChainRunRef.current = null;
     ChainProposalRef.current = null;
+    // A refused Home after a failed grasp attempt (lib/GraspRetry.ts) used no retry: the check-in offers it again.
+    GraspRetryRef.current = HomeRefused(GraspRetryRef.current);
     runAiRequestRef.current(BuildTaskCheckInPrompt(Rewound, TaskMotionsRef.current,
-      DescribeBridgeRefusal(Motion.Step, Text, Motion.Snap, Motion.Chain ? DescribeChainRun(Motion.Chain) : null)),
+      DescribeBridgeRefusal(Motion.Step, Text, Motion.Snap, Motion.Chain ? DescribeChainRun(Motion.Chain) : null), false, TaskStepLimit()),
       { Why: `the bridge refused the last approved motion (${compactOutputText(Text, 100)})` });
   };
   BridgeRefusedTaskMotionRef.current = BridgeRefusedTaskMotion;
@@ -4889,6 +5688,14 @@ function App() {
     return { Tip, WristPitch: wristPitchFromAngles(Angles) };
   };
 
+  // The arm when a frame is captured (lib/CaptureState.ts): the joints read with the pixels for the photo's sidecar
+  // (the bridge's FK of them, back end/CaptureState.py), and the tool point in the AI's frame for the vision record.
+  const ArmAtCapture = (DepthSeq: number | null) => {
+    const { Tip, WristPitch } = LiveTip();
+    return CaptureArmState(SERVO_ORDER.map(Name => [Name, servosRef.current[Name].presentRaw] as [string, number]),
+      mirrorDisplayPoint(Tip), WristPitch, DepthSeq, new Date());
+  };
+
   // An approved gripper move of the task sent from fraction From to To: whether the jaws count as
   // closed from now on (GripperClosedAfter), and for a close where the tip is and which GRASP PLAN it is
   // closing with (TaskCloseRef).
@@ -4897,6 +5704,16 @@ function App() {
       TaskObjectRef.current?.Plan?.Reach.Plan ?? null);
     TaskGripperClosedRef.current = Noted.Closed;
     TaskCloseRef.current = Noted.Close;
+    // What the jaws may hold from now on (HeldObjectNow): the task object a close is sent on; nothing once they open.
+    if (!Noted.Closed) HeldLabelRef.current = null;
+    else if (To <= CloseTargetFraction) HeldLabelRef.current = TaskObjectRef.current?.Label ?? null;
+  };
+  // An approved gripper close went to the bridge with a grip strength (lib/GripStrength.ts): logged and recorded.
+  const NoteGripSent = (Grip: GripStrengthName) => {
+    const Choice: GripChoice = aiTaskRef.current ? TaskGripRef.current : { Level: Grip, By: "setting" };
+    pushLog("info", `Gripper closing ${Grip}: ${GripChoiceText({ ...Choice, Level: Grip }) ?? "grip strength"}`);
+    recordSessionEvent("grip_strength", { level: Grip, by: Choice.By, torque_limit: GripStrengthLimits[Grip],
+      task: aiTaskRef.current?.task ?? null, step: aiTaskRef.current?.step ?? null });
   };
 
   // The camera check failed: stop before any model call. The model context
@@ -4925,6 +5742,129 @@ function App() {
     }
   };
 
+  // The skills frameworks (Clancy + SmolVLA, Clancy + π0.5; lib/Skills.ts, Settings > AI framework): the bridge runs the
+  // task (back end/SkillRunner.py), every move one of the arms' own checked ones; the page only starts it, naming the
+  // skill policy the framework runs on, waits for it (Stop and the other task stops abort the wait and stop the run) and
+  // never sends motion for it. "base": the Base loop runs the same prompt (handed back, failed, or it could not start,
+  // each said in the log); "finished": the run ended the task (done, a dry run, stopped). The log, the status and the
+  // session record say which of the two ran.
+  // QUEUED MESSAGES (lib/QueuedMessages.ts): these were put in a prompt (Where: whose), so they leave the queue, count as
+  // told in this task, and show under the box as sent.
+  const DeliverQueued = (Delivered: QueuedMessage[], Where: string) => {
+    if (!Delivered.length) return;
+    const Ids = new Set(Delivered.map(Each => Each.Id)), Texts = Delivered.map(Each => Each.Text);
+    SetQueue(QueuedRef.current.filter(Each => !Ids.has(Each.Id)));
+    TaskNotesRef.current = [...TaskNotesRef.current, ...Texts];
+    SetQueueSent({ Texts, Where });
+    pushLog("info", `Your message${Texts.length === 1 ? "" : "s"} reached ${Where}: ${compactOutputText(Texts.map(Text => `"${Text}"`).join(", "), 140)}`);
+    recordSessionEvent("queued_messages_delivered", { texts: Texts, to: Where, task: aiTaskRef.current?.task ?? null, task_step: aiTaskRef.current?.step ?? null });
+  };
+
+  const RunSkills = async (Prompt: string, Model: string, Signal: AbortSignal, Framework: "skills" | "pi05"): Promise<"base" | "finished"> => {
+    const Policy = SkillPolicyOf(Framework)!, Label = AiFrameworkLabel(Framework);
+    // Connected but coasting: hold it first, as a Base task does, and wait for the bridge to say so (Aaran 2026-11-22:
+    // skills never started after a reconnect, "hold the right arm (torque on)", and every task ran Base).
+    const NeedsHold = () => (SkillsRef.current ? SkillsFor(SkillsRef.current, Policy).Needs : []).some(Need => /^hold the .*\(torque on\)$/.test(Need));
+    if (armLiveRef.current && NeedsHold()) {
+      if (!torqueRef.current) sendCommand({ type: "toggle_torque", enable: true });
+      for (let Waited = 0; Waited < 3000 && NeedsHold() && !Signal.aborted; Waited += 100) await new Promise(Done => setTimeout(Done, 100));
+    }
+    const Raw = SkillsRef.current;
+    // The state as this framework's policy sees it: its own server, training state and sign-off.
+    const Before = Raw ? SkillsFor(Raw, Policy) : null;
+    const Cannot = !Before ? "this bridge does not run skills (load the bridge update)"
+      : Before.Busy ? `a skill run is already under way (${Before.State})`
+      : Before.Needs.length ? Before.Needs.join("; ") : null;
+    // Split reach (Settings > AI framework; back end/SkillReach.py): the bridge's own IK does the reach to a pre-pose before
+    // each skill's policy takes over, unless it is switched off, at the standoff chosen; a pick's pre-pose tries the wrist
+    // preset a Base task would plan with (the task's words, else Settings, else Auto by the object's height).
+    const SplitReach = GetSplitReach(), StandoffCm = GetSkillStandoffCm();
+    const Wrist = ResolveWristPreset({ Words: TaskWristPreset(Prompt), Setting: WristPresetRef.current }).Preset;
+    if (Cannot || !sendCommand({ type: "skill", action: "start", task: Prompt, model: Model, policy: Policy, split_reach: SplitReach,
+      standoff_cm: StandoffCm, wrist_preset: Wrist })) {
+      const Why = Cannot ?? "the start could not be sent to the bridge";
+      pushLog("warn", `${Label} cannot start: ${Why}. Running Base.`);
+      recordSessionEvent("skills", { stage: "not_started", task: Prompt, policy: Policy, reason: Why });
+      return "base";
+    }
+    // The run's own fields, to tell a new run's end from the last run's state still showing.
+    const RunKey = (Run: SkillsState) => JSON.stringify([Run.State, Run.Task, Run.Text, Run.HandBack, Run.Chunks, Run.History]);
+    const BeforeKey = RunKey(Raw!);
+    const DryWhy = Before!.SignedOff ? "" : Before!.Trained === false ? " (dry run: not trained yet, nothing moves)" : " (dry run: not signed off, nothing moves)";
+    setAiStatus(`${Label}: Qwen is choosing the first skill`);
+    pushLog("info", `${Label} started: "${Prompt}"${DryWhy}`);
+    recordSessionEvent("skills", { stage: "start", task: Prompt, model: Model, policy: Policy, signed_off: Before!.SignedOff, trained: Before!.Trained,
+      split_reach: Before!.SplitReach === null ? null : SplitReach, standoff_cm: StandoffCm, wrist_preset: Wrist });
+    // A run that may move the arm is a training-data episode of its own, tagged with the framework (so with the skill
+    // policy that ran): without it the recorder kept a policy's moves as untagged manual motion. A dry run moves nothing
+    // and gets none. It ends with the run, whichever way that is; a hand-back's Base task then opens its own.
+    SkillRunCountRef.current += 1;
+    if (Before!.SignedOff) DatasetTaskRef.current?.Update(-SkillRunCountRef.current, Prompt, null);
+    const Episode = Before!.SignedOff ? DatasetTaskRef.current?.Running ?? null : null;
+    let EndedAs = "the skill run ended";
+    const Started = performance.now();
+    let SeenBusy = false, Said = "", NotesKey = "[]";
+    try {
+      for (;;) {
+        if (Signal.aborted) {
+          sendCommand({ type: "skill", action: "stop" });
+          recordSessionEvent("skills", { stage: "end", task: Prompt, policy: Policy, outcome: "aborted" });
+          EndedAs = `${Label}: stopped`;
+          return "finished";
+        }
+        const Now = SkillsRef.current;
+        if (!Now || performance.now() - LastStateAtRef.current > SkillStateLostMs) {
+          const Why = !Now ? "the bridge stopped reporting skills" : "no state from the bridge for a while";
+          pushLog("warn", `${Label}: ${Why}. Task ended; check the bridge.`);
+          setAiStatus(`${Label}: lost the bridge's state`);
+          recordSessionEvent("skills", { stage: "end", task: Prompt, policy: Policy, outcome: "lost", reason: Why });
+          EndedAs = `${Label}: ${Why}`;
+          return "finished";
+        }
+        if (Now.Busy) SeenBusy = true;
+        // QUEUED MESSAGES: the bridge holds what is queued (the whole list, so a removed chip goes there too) and tells its
+        // planner at the next skill it chooses (notes_told). A bridge without notes: they wait for the Base loop, or the end.
+        if (Now.NotesTold) {
+          const Told = QueuedRef.current.filter(Each => Now.NotesTold!.includes(Each.Id));
+          if (Told.length) DeliverQueued(Told, `${Label}'s skill planner`);
+          const Key = JSON.stringify(QueuedRef.current.map(Each => Each.Id));
+          if (Now.Busy && Key !== NotesKey && sendCommand({ type: "skill", action: "notes",
+            notes: QueuedRef.current.map(Each => ({ id: Each.Id, text: Each.Text })) })) NotesKey = Key;
+        }
+        const Line = SkillsLine(Now);
+        if (Now.Busy && Line !== Said) { Said = Line; setAiStatus(`${Label}: ${Line}`); }
+        const Outcome = SkillOutcome(Now);
+        if (Outcome !== "busy" && (SeenBusy || RunKey(Now) !== BeforeKey)) {
+          recordSessionEvent("skills", { stage: "end", task: Prompt, policy: Policy, ran_policy: Now.Policy || null, outcome: Outcome, state: Now.State, text: Now.Text,
+            hand_back: Now.HandBack, chunks: Now.Chunks, moved: Now.Moved, dry_run: Now.DryRun, history: Now.History,
+            // Split reach: the last pre-pose and each skill's phase times (planning, reach, settle, the policy's part), as the
+            // bridge measured them (it keeps each skill's own record too: recording/skills.jsonl, kind "skill_phases").
+            ...SkillPhasesRecord(Now) });
+          if (Outcome === "fallback") {
+            pushLog("warn", `${Label} handed back to Base: ${Now.HandBack || Now.Text || Now.State}`);
+            EndedAs = `${Label} handed back to Base: ${Now.HandBack || Now.Text || Now.State}`;
+            return "base";
+          }
+          setAiStatus(`${Label}: ${Now.Text || Now.State}`);
+          setAiLastReply(Now.Text);
+          pushLog(Now.State === "done" ? "ok" : "info", `${Label}: ${Now.Text || Now.State}${Now.State === "dry_run" ? " (dry run: nothing moved)" : ""}`);
+          EndedAs = `${Label}: ${Now.Text || Now.State}`;
+          return "finished";
+        }
+        if (!SeenBusy && performance.now() - Started > SkillStartWaitMs) {
+          pushLog("warn", `${Label}: the bridge did not start the run (its reply is in the log). Running Base.`);
+          recordSessionEvent("skills", { stage: "not_started", task: Prompt, policy: Policy, reason: "the bridge did not start the run" });
+          EndedAs = `${Label}: the bridge did not start the run`;
+          return "base";
+        }
+        await sleep(100);
+      }
+    } finally {
+      // Only the episode this run opened: a task that took its place meanwhile keeps its own.
+      if (Episode && DatasetTaskRef.current?.Running === Episode) DatasetTaskRef.current.End(EndedAs.slice(0, 280));
+    }
+  };
+
   const runAiRequest = async (promptText: string, options?: { auto?: boolean; checkIn?: AppCheckIn }) => {
     // An answer to the model's question goes on with the asked task, its question included.
     const Answered = options?.auto ? null : ContinueAskedTask(promptText, AskedTaskRef.current);
@@ -4935,8 +5875,26 @@ function App() {
       pushLog("warn", "AI request not started: hand guiding is on. Press Hold here first.");
       return;
     }
+    // "Open the water bottle": the bottle demo (lib/BottleDemo.ts), not a model task. The bridge runs its bounded sequence
+    // (it places the right jaws first when they are not at the bottle yet), checked step by step; Stop and hold ends it.
+    if (!options?.auto && AsksForBottleDemo(prompt)) {
+      const Demo = BottleDemoRef.current;
+      if (!Demo) {
+        setAiStatus("Not started: this bridge does not run the bottle demo");
+        pushLog("warn", "Open the bottle: this bridge does not run the bottle demo. Load the bridge update.");
+      } else if (Demo.Busy) {
+        setAiStatus(`Bottle demo already running: ${Demo.Step || Demo.State}`);
+      } else if (SendBottleDemo("start")) {
+        setAiStatus("Bottle demo: opening the bottle");
+        recordSessionEvent("prompt", { prompt, model: null, task: "bottle_demo", task_step: 1 });
+      } else {
+        setAiStatus("Not started: the bottle demo could not be sent");
+      }
+      return;
+    }
     const RequestEpoch = ++AiEpochRef.current;
     let PreviousEnd: string | null = null;
+    let RetryAfterStill = false;
 
     const requestModel = aiModel;
     if (!requestModel) {
@@ -4945,7 +5903,12 @@ function App() {
     }
     const RequestAbort = new AbortController();
     AiRequestAbortRef.current = RequestAbort;
-    const RecordUsage = (Usage: AiUsage) => SetAiStats(Previous => AddAiUsage(Previous, Usage));
+    const RecordUsage = (Usage: AiUsage) => {
+      SetAiStats(Previous => AddAiUsage(Previous, Usage));
+      SetAiContextUsage(Previous => Previous && WithReportedUsage(Previous, Usage));
+    };
+    const ContextWindow = aiContextLength ?? OllamaOptions.NumCtx;
+    const NoteContext = (Messages: AiApiMessage[], Marks: ContextMarks) => SetAiContextUsage(BuildContextUsage(Messages, Marks, ContextWindow));
     // A task (awaiting approval, settling, a chained leg) or arm motion still under way as the prompt is sent,
     // read before a new prompt ends that task: the router keeps such a prompt on the task path (camera_depth).
     const TaskOngoing = Boolean(aiTaskRef.current || AiSettleWaitRef.current || AiProposalRef.current || RouteActiveRef.current);
@@ -4959,9 +5922,14 @@ function App() {
     // A fresh user prompt starts (or replaces) the autonomous task; auto check-ins
     // continue the existing one. Either way any stale settle-wait is cancelled.
     if (!options?.auto) {
+      if (!Answered && prompt !== LastTypedTaskRef.current) { AutoAnswersRef.current = 0; SkippedObjectsRef.current = []; }
+      if (!Answered) LastTypedTaskRef.current = prompt;
       // A task still waiting for approval or for its motion ends here, and a
       // chained motion's second leg is not sent.
       if (aiTaskRef.current) RecordTaskEnd("it was replaced by a new task.", "new_task");
+      // A new task: the messages the last one was told are not this one's, and no task of this request has ended yet.
+      LastEndSourceRef.current = null;
+      TaskNotesRef.current = [];
       const PendingChain = AiSettleWaitRef.current?.Chain?.Next ? AiSettleWaitRef.current.Chain : null;
       if (PendingChain) {
         recordSessionEvent("chain_aborted", { reason: "a new task was sent.", source: "new_task", part: PendingChain.Part, dropped: PendingChain.Next!.Kind });
@@ -4983,11 +5951,15 @@ function App() {
     setAiStatus(`Routing with ${PromptRouterOptions.Model}`);
     SetAiRouteStatus("Choosing what this prompt needs");
     setAiLastReply("");
+    if (!options?.auto) SetAiActionLine(null);
     AiProposalRef.current = null;
     setAiProposal(null);
     setAiDisplayedProposal(null);
     setAiDisplayedIssues([]);
-    setAiTargetEstimate(null); setAiObjectBox(null);
+    // A check-in keeps the last measured object box (and estimate) in the 3D view until a new
+    // measurement replaces it or the task ends (Aaran 2026-11-10: it kept disappearing between
+    // motions). Only a new prompt clears them here.
+    if (!options?.auto) { setAiTargetEstimate(null); setAiObjectBox(null); }
 
     try {
       // What the main model gets (lib/AiPromptRouter.ts): text, camera, or camera_depth (everything below).
@@ -5009,7 +5981,7 @@ function App() {
             setAiStatus("Capturing camera frame");
             const Frame = await waitForCamera() ? captureVideoFrame(videoRef.current, Mirrored) : null;
             if (RequestEpoch !== AiEpochRef.current) return null;
-            if (Frame) archiveCapture(Frame, "vision", Mirrored);
+            if (Frame) archiveCapture(Frame, "vision", Mirrored, ArmAtCapture(DepthSequenceFor(videoRef.current)).Sidecar);
             else pushLog("warn", "Camera unavailable; answering without the image");
             recordSessionEvent("camera_frame", { route: Route.Mode, captured: Boolean(Frame), mirrored: Mirrored,
               camera_source: DepthSequenceFor(videoRef.current) != null ? "depth" : "webcam" });
@@ -5017,16 +5989,17 @@ function App() {
           },
           Ask: Messages => {
             setAiStatus(`Asking ${requestModel} (${Route.Mode === "text" ? "text only" : "camera image"})`);
+            NoteContext(Messages, { HistoryCount: 0 });
             return WithTimeout(Signal => requestAiCompletion(Messages, requestModel, 512, RecordUsage, Signal),
               RequestAbort.signal, AiModelTimeoutMs, `the model (${requestModel})`).finally(() => { ModelWarmAtRef.current = Date.now(); });
           },
           ViewNote: AI_VISION_DEPTHWISE[Mirrored ? "Facing" : "Behind"],
         });
         if (RequestEpoch !== AiEpochRef.current) return;
-        setAiLastReply(Answer.Reply);
+        setAiLastReply(ReplyWords(Answer.Reply));
+        SetAiActionLine(ActionLineOf(null, Answer.Reply));
         setAiStatus(Route.Mode === "text" ? "AI replied (text only)" : Answer.Image ? "AI replied (camera image, no measurements)" : "AI replied (no camera image)");
         recordSessionEvent("reply", { reply: Answer.Reply, mode: Route.Mode, image: Answer.Image, motion: null, possible: null });
-        pushLog("info", `AI: ${compactOutputText(Answer.Reply)}`);
         return;
       }
       // camera_depth from here on: the task path.
@@ -5059,8 +6032,18 @@ function App() {
         pushLog("warn", `Task not started: ${compactOutputText(NotReady.Reason, 110)}`);
         return;
       }
+      // The skills frameworks, Clancy + SmolVLA and Clancy + π0.5 (RunSkills): the bridge runs the task first, on the
+      // framework's skill policy; handed back or unable to start, the Base loop below runs the same prompt, otherwise the
+      // task ends here.
+      const SkillsFramework = GetAiFramework();
+      if (!options?.auto && IsSkillsFramework(SkillsFramework)) {
+        const Ran = await RunSkills(prompt, requestModel, RequestAbort.signal, SkillsFramework);
+        if (RequestEpoch !== AiEpochRef.current || Ran === "finished") return;
+        setAiStatus(`${AiFrameworkLabel(SkillsFramework)}: running Base`);
+      }
       if (!options?.auto) {
         const startedTask: AiTaskState = { task: prompt, step: 1 };
+        SetAiCompactions({ Count: 0, Last: null });
         // The motions of the task this one replaces: a carried measurement counts them as before this one (lib/ArmOcclusion.ts).
         const MotionsBefore = TaskMotionsRef.current.length;
         TaskMotionsRef.current = [];
@@ -5070,6 +6053,8 @@ function App() {
         aiTaskRef.current = startedTask;
         setAiTask(startedTask);
         startTaskRecording(prompt);
+        // Connected but coasting: hold it where it is, or the task's first approved move could not be sent (2026-11-01).
+        if (armConnected && !torqueRef.current) sendCommand({ type: "toggle_torque", enable: true });
         AskedTaskRef.current = null;
         const Query = Answered ? Answered.Query : ParseTaskObject(prompt);
         // A go-ahead after the app's stop keeps where the stopped task left its object (its last measurement
@@ -5093,9 +6078,23 @@ function App() {
         TaskEndsAfterApprovalRef.current = false;
         LastTaskMotionRef.current = null;
         BridgeRefusalsRef.current = 0;
+        GraspRetryRef.current = NewGraspRetry();
         // The grasp gap this task plans with: a change in Settings meanwhile applies to the next task,
         // so it never re-plans a grasp whose object the gripper hides.
         TaskGraspGapRef.current = GraspGapRef.current;
+        // The wrist preset: the task's words ("grab the can from above"), else a Settings choice, else the AI's for the object
+        // once its reply names one (lib/GraspChoice.ts), else Auto by the object's shape. The grip strength the same way
+        // (lib/GripStrength.ts: "gently grab the bag", Settings, the AI's; none: full strength). A task that goes on from
+        // the last one (a go-ahead or an answer) keeps that task's words and the AI's choices for the object.
+        const TaskWords = aiTaskRef.current?.task ?? prompt, Earlier = Kept ? TaskGraspWordsRef.current : null;
+        if (!Kept) TaskAiChoiceRef.current = NoGraspChoice;
+        TaskGraspWordsRef.current = { Wrist: TaskWristPreset(TaskWords) ?? Earlier?.Wrist ?? null, WristSetting: WristPresetRef.current,
+          Grip: TaskGripStrength(TaskWords) ?? Earlier?.Grip ?? null, GripSetting: GripStrengthRef.current };
+        TaskWristChoiceRef.current = ResolveWristPreset({ Words: TaskGraspWordsRef.current.Wrist, Setting: TaskGraspWordsRef.current.WristSetting,
+          Ai: TaskAiChoiceRef.current.Wrist });
+        TaskWristPresetRef.current = TaskWristChoiceRef.current.Preset;
+        SetTaskGripChoice(ResolveGripStrength({ Words: TaskGraspWordsRef.current.Grip, Setting: TaskGraspWordsRef.current.GripSetting,
+          Ai: TaskAiChoiceRef.current.Grip }));
       }
       const NeedsPositions = TaskNeedsPositions(aiTaskRef.current?.task ?? prompt);
       // The arm's pose is read once it is still. The 22:46 task read it at
@@ -5111,6 +6110,31 @@ function App() {
         "arm_moving", { Advice: "Send the task again when the arm has stopped." });
         return;
       }
+      // RE-HOME RETRY (lib/GraspRetry.ts): this check-in follows the Home the app sent after a failed grasp attempt. With the
+      // arm standing at Home, nothing measured of the object so far is kept (every reading was taken with the arm near it, or
+      // before the gripper pushed it): its last measurement, its GRASP PLAN and the readings kept clear of the gripper go, and
+      // the jaws count as not closed. The capture below waits for a camera frame taken after the arm stopped (Fresh).
+      let Fresh: { AfterSeq: number | null } | null = null;
+      if (options?.auto && GraspRetryRef.current.Phase === "homing") {
+        const Label = TaskObjectRef.current?.Label ?? "object";
+        if (!IsAtHome(Object.fromEntries(SERVO_ORDER.map(Name => [Name, servosRef.current[Name].presentRaw])) as Record<ServoName, number>, HOME_RAW)) {
+          StopTaskWithReason(`the arm did not reach Home after the failed grasp attempt, so the ${Label} could not be measured again from there.`,
+            "Check the arm for a stall or an obstruction, press Home, then send the task again.");
+          return;
+        }
+        if (TaskObjectRef.current) Object.assign(TaskObjectRef.current, { DetectedNow: false, Binding: null, Candidates: [], LastSeen: null, Occluded: null,
+          Reachability: null, Plan: null, Carried: null });
+        ArmClearRef.current.clear();
+        TaskGripperClosedRef.current = false;
+        TaskCloseRef.current = null;
+        LastFinalTargetRef.current = null;
+        TaskRejectedTargetsRef.current.clear();
+        GraspRetryRef.current = HomeReached(GraspRetryRef.current, (aiTaskRef.current?.step ?? 1) - 1);
+        Fresh = { AfterSeq: DepthSequenceFor(videoRef.current) };
+        recordSessionEvent("grasp_retry", { phase: "rehomed", rehomes: GraspRetryRef.current.Rehomes, after_depth_seq: Fresh.AfterSeq,
+          task: aiTaskRef.current?.task ?? null, task_step: aiTaskRef.current?.step ?? null });
+        pushLog("info", `Back at Home after the failed grasp attempt: measuring the ${Label} again with a new camera frame (retry ${GraspRetryRef.current.Rehomes})`);
+      }
       const Frame: { Tip: Point3 | null } = { Tip: null };
       let visionAttachment: VisionAttachment | null;
       try {
@@ -5119,9 +6143,19 @@ function App() {
           needsPositions: NeedsPositions,
           OnFrame: () => { Frame.Tip = LiveTip().Tip; },
           TaskObject: TaskObjectRef.current?.Query ?? null,
+          Fresh,
         });
       } catch (Failure) {
         if (!(Failure instanceof CameraMovedError)) throw Failure;
+        // Demo band-aid (Aaran 2026-11-20 06:4x): a capture that came without a depth frame is measured again (up to 3 times,
+        // as an arm-moved capture is) instead of stopping the task.
+        if (/no depth frame|belongs to the other camera/i.test(JSON.stringify(Failure.Gate ?? {})) && CameraMoveRetriesRef.current < 3 && RequestEpoch === AiEpochRef.current) {
+          CameraMoveRetriesRef.current += 1;
+          RetryAfterStill = true;
+          recordSessionEvent("camera_move_retry", { no_depth: true, retry: CameraMoveRetriesRef.current });
+          pushLog("info", `The capture had no depth frame: measuring again (retry ${CameraMoveRetriesRef.current})`);
+          return;
+        }
         if (RequestEpoch === AiEpochRef.current) StopForCameraGate(Failure.Gate);
         return;
       }
@@ -5133,12 +6167,22 @@ function App() {
       const Live = LiveTip();
       const MovedCm = Frame.Tip ? Math.hypot(Live.Tip.x - Frame.Tip.x, Live.Tip.y - Frame.Tip.y, Live.Tip.z - Frame.Tip.z) : 0;
       if (MovedCm > ArmMovedDuringCaptureCm || RouteActiveRef.current) {
+        if (CameraMoveRetriesRef.current < 3) {
+          CameraMoveRetriesRef.current += 1;
+          RetryAfterStill = true;
+          recordSessionEvent("camera_move_retry", { moved_cm: Math.round(MovedCm * 10) / 10, route_active: RouteActiveRef.current, retry: CameraMoveRetriesRef.current });
+          pushLog("info", `The arm moved ${MovedCm.toFixed(1)} cm while the camera image was measured: measuring again once it is still (retry ${CameraMoveRetriesRef.current})`);
+          setAiStatus("Arm moved during the camera image: measuring again once it is still");
+          return;
+        }
+        CameraMoveRetriesRef.current = 0;
         EndAiTask(MovedCm > ArmMovedDuringCaptureCm
           ? `the arm moved ${MovedCm.toFixed(1)} cm while the camera image was measured, so the image no longer shows where it is.`
           : "the arm started moving while the camera image was measured, so the image no longer shows where it is.",
         "arm_moving", { Advice: "Send the task again when the arm has stopped." });
         return;
       }
+      CameraMoveRetriesRef.current = 0;
       const requestServos = cloneServos(servosRef.current);
       const requestElbowMode = ElbowModeRef.current;
       // One set of joint limits for the snap, the checks, the feedback hints
@@ -5172,13 +6216,6 @@ function App() {
       // reach it. A renamed object ("USB drive", then "small black object")
       // stays the task object, so it is not reported lost.
       const TaskObject = TaskObjectRef.current;
-      // Cached occluded positions and plans belong to their measured geometry, not to the next view.
-      if (TaskObject) {
-        const Previous = TaskObject.Plan?.Source.scene ?? TaskObject.LastSeen?.Object.scene;
-        if (Previous && Previous.revision !== visionAttachment?.located?.scene?.revision) {
-          TaskObject.Plan = null; TaskObject.LastSeen = null; TaskObject.Carried = null; TaskObject.Occluded = null;
-        }
-      }
       // A reading that is the gripper itself (its top the gripper's underside: lib/ArmMadeObjects.ts) is no object:
       // not an obstacle, a neighbour or the task object, and the measured list gives it as not measurable. The object
       // keeps its last reading with the gripper clear of it (ArmClearRef), or is left out without one.
@@ -5205,7 +6242,8 @@ function App() {
       // How the GRASP PLAN fared at this check-in's binding: kept (with the verdict's note and corridor, and whether the
       // camera's tape check corrected it) or made again. The app proposes its own next step only after a clean keep.
       let PlanCheck: { Kept: boolean; Note: string | null; Corridor: boolean; Tape: boolean } | null = null;
-      const BindTaskObject = async (State: TaskObjectState, Binding: TaskObjectBinding): Promise<boolean> => {
+      // Again: why the GRASP PLAN is made again whatever the last one (ReplanForWrist: with the AI's wrist preset); the plan's note.
+      const BindTaskObject = async (State: TaskObjectState, Binding: TaskObjectBinding, Again: string | null = null): Promise<boolean> => {
         const Planned = async (Planned_?: ReachPlanned) => {
           const Reach = await PlanReachability(Binding.Object, Context, Planned_, RequestAbort.signal);
           if (RequestEpoch !== AiEpochRef.current || RequestAbort.signal.aborted) return null;
@@ -5221,13 +6259,17 @@ function App() {
         // held to the floor of the surface the object stands on (lib/AiMeasurements.ts TaskSupport; the desk's as always).
         // (On a frame that registered no scene, a desk object keeps the solids its last plan was made clear of: KeptDeskFloor.)
         const Floor = KeptDeskFloor(TaskSupport(Binding.Object, State.Label).Floor, Binding.Object, State.Plan?.Source ?? null);
-        const Context: ReachContext = { Servos: requestServos, ElbowMode: requestElbowMode, Limits: requestLimits, ClearanceCm: TaskGraspGapRef.current,
+        const Context: ReachContext = { Servos: requestServos, ElbowMode: requestElbowMode, Limits: requestLimits, ClearanceCm: TaskGraspGapRef.current, WristPreset: TaskWristPresetRef.current, WristPresetBy: TaskWristChoiceRef.current.By,
+          // The push-in approach (lib/GraspPlan.ts GraspRules.PushIn), for a bridge that runs its contact advance.
+          PushIn: ContactBridgeRef.current,
           ...(Floor.Surface || Floor.Solids?.length ? { Floor } : {}) };
         if (!CameraVerifiedRef.current) State.Reachability = null;
         else if (State.Intent === "grasp") {
           const Key = GraspPlanKey(requestServos, requestElbowMode, requestLimits);
-          if (State.Plan && State.Plan.Source.scene?.revision !== Binding.Object.scene?.revision) State.Plan = null;
-          const Verdict = KeepOrReplan(State.Plan ?? null, Binding.Object, mirrorDisplayPoint(requestTip), TaskGripperClosedRef.current, Key, JawsMissed);
+          // Every capture is a new scene revision: the plan stands unless the object moved (the check-in at the pregrasp
+          // threw away a +6 deg plan for a -24 deg one, 2026-11-01). The bridge checks each route against the current scene.
+          const Verdict: ReturnType<typeof KeepOrReplan> = Again ? { Keep: false, Note: Again }
+            : KeepOrReplan(State.Plan ?? null, Binding.Object, mirrorDisplayPoint(requestTip), TaskGripperClosedRef.current, Key, JawsMissed);
           const Started = performance.now();
           if (Verdict.Keep && State.Plan) {
             PlanKept = true;
@@ -5281,8 +6323,21 @@ function App() {
             // How far the fixed finger and the moving jaw reach past its centre where the jaws close (GraspPlan.ts StraddleOf).
             straddle_cm: Plan?.Straddle ? [Number(Plan.Straddle.FixedCm.toFixed(2)), Number(Plan.Straddle.MovingCm.toFixed(2))] : null,
             diameter_cm: Plan?.Prism.Round ? [Plan.Prism.Round.LoCm, Plan.Prism.Round.HiCm] : null,
+            // TURNED OBJECTS: the long side it was planned with, how far off its narrow side the jaws close, and the wrist roll
+            // the plan turns to (null: the roll the arm held) from the one it held (.claude/NoRotation-2026-11-18.md).
+            object_yaw_deg: Plan?.Prism.Oriented?.YawDeg ?? null, oriented_size_cm: Plan?.Prism.Oriented?.SizeCm ?? null,
+            jaw_turn_deg: Plan?.JawTurnDeg ?? null, roll_raw: Plan?.RollRaw ?? null, roll_from_raw: Plan?.RollFromRaw ?? null,
             // The grasp gap the plan put the fixed pad at (the task's setting), and the setting it was asked with.
             clearance_cm: Plan?.ClearanceCm ?? null, grasp_gap_cm: TaskGraspGapRef.current,
+            // The push-in approach (GraspPlan.ts GraspRules.PushIn): its approach point and stop, or why the plan has none though it was asked for.
+            push_in: Plan?.PushIn ? { approach: Point(Plan.PushIn.Start), above: Point(Plan.PushIn.Above), stop: Point(Plan.PushIn.Stop),
+              short_cm: Plan.PushIn.ShortCm, push_cm: Plan.PushIn.PushCm } : null,
+            push_in_missed: Plan?.PushInMissed ?? null, push_in_asked: ContactBridgeRef.current,
+            // The wrist preset it was planned with (GraspPlan.ts GraspRules.WristPresets), the task's setting, and the presets tried first.
+            wrist_preset: Plan?.WristPreset?.Name ?? null, wrist_preset_setting: TaskWristPresetRef.current, wrist_preset_auto: Plan?.WristPreset?.Auto ?? null,
+            // Who chose that setting (lib/WristPreset.ts ResolveWristPreset): the task's words, Settings, the AI for the object, or Auto.
+            wrist_preset_by: TaskWristChoiceRef.current.By,
+            wrist_preset_why: Plan?.WristPreset?.Why ?? null, wrist_preset_missed: Plan?.WristPreset?.Missed ?? null,
             // A best-effort plan (GraspPlan.ts GraspRules.BestEffort): what the app is not sure of.
             warnings: Plan?.Warnings ?? null,
             // What it was told of the object's measurement (GraspPlan.ts Caveats: a solid against it not measured apart).
@@ -5309,11 +6364,21 @@ function App() {
           distance_cm: Binding.DistanceCm == null ? null : Number(Binding.DistanceCm.toFixed(2)) });
         return true;
       };
+      // RE-HOME RETRY (lib/GraspRetry.ts): the retreat's next motion while a failed grasp attempt goes back to Home (null otherwise).
+      let Retreat: RetreatAction | null = null;
       if (TaskObject) {
         // After a gripper close it may be in the jaws: whatever is left at its spot is not it.
-        const Resolution = Measured && TaskObject.Query
-          ? ResolveTaskObject(TaskObject.Query, Measured, { LastSeen: TaskObject.LastSeen?.Object ?? null, Track: !TaskGripperClosedRef.current, Tip: mirrorDisplayPoint(requestTip) })
-          : { Binding: null, Candidates: [] };
+        const Skipped = (Object_: LocatedObject) => SkippedObjectsRef.current.some(Point => Math.hypot(Point.x - Object_.x, Point.y - Object_.y) <= 4);
+        const Resolve = (LastSeen: LocatedObject | null) => ResolveTaskObject(TaskObject.Query!, Measured!.filter(Object_ => !Skipped(Object_)),
+          { LastSeen, Track: !TaskGripperClosedRef.current, Tip: mirrorDisplayPoint(requestTip) });
+        let Resolution = Measured && TaskObject.Query ? Resolve(TaskObject.LastSeen?.Object ?? null) : { Binding: null, Candidates: [] };
+        // The re-measure from Home after a failed attempt keeps no measurement, so the object is picked as at the task's
+        // start (its name, the task query); only when that picks none, the one measured where it was last read (the
+        // retry's Hint: which object it is, never where the grasp is planned).
+        if (!Resolution.Binding && Measured && TaskObject.Query && !TaskObject.LastSeen && GraspRetryRef.current.Remeasured && GraspRetryRef.current.Hint) {
+          const Hinted = Resolve(GraspRetryRef.current.Hint);
+          if (Hinted.Binding) Resolution = Hinted;
+        }
         // The arm over or beside where it was last measured hides it (lib/ArmOcclusion.ts): not measured, or measured
         // only partly, its last full measurement and GRASP PLAN stay the working ones. Judged on a measured frame only.
         const Hidden = (Seen: TaskObjectState["LastSeen"], Plan: TaskObjectState["Plan"]) => Measured
@@ -5323,8 +6388,54 @@ function App() {
         // Measured only partly with the arm over it on a go-ahead or an answer: from the carried measurement and plan too.
         const Carried = TaskObject.LastSeen ? null : TaskObject.Carried;
         if (Resolution.Binding && Carried && Hidden(Carried.LastSeen, Carried.Plan)) Object.assign(TaskObject, { LastSeen: Carried.LastSeen, Plan: Carried.Plan });
-        TaskObject.Occluded = Resolution.Binding ? Hidden(TaskObject.LastSeen, TaskObject.Plan) : null;
-        if (Resolution.Binding) {
+        // RE-HOME RETRY (lib/GraspRetry.ts): whether the grasp attempt under way has failed (the jaws closed on nothing, the lift
+        // shows no object, the object was pushed, the descent overshot, or no progress), judged here from the arm and the
+        // measurements, not by the model. A failed attempt is not corrected beside the object: nothing is planned from this
+        // check-in's reading (taken with the arm near it), the tip rises clear and the arm goes all the way back to Home, where
+        // the object is measured again. With every retry used, the task stops and says what failed each time.
+        const AttemptPlan = TaskObject.Plan?.Reach.Plan ?? null;
+        if (options?.auto && TaskObject.Intent === "grasp") {
+          const TipNow = mirrorDisplayPoint(requestTip), Fraction = rawToFraction(requestServos.gripper, requestServos.gripper.presentRaw);
+          const Reading = Resolution.Binding?.Object ?? null, Source = TaskObject.Plan?.Source ?? null;
+          // Still on its support where it stood (not lifted with the jaws: its top would be up with them).
+          const Left = Source ? (Measured ?? []).find(Object_ => TaskObject.Query && NamesQuery(TaskObject.Query, Object_.label)
+            && Math.hypot(Object_.x - Source.x, Object_.y - Source.y) <= AppStepRules.LeftBehindCm && Math.abs(Object_.z - Source.z) <= AppStepRules.LeftBehindZCm
+            && (Object_.topZ == null || Source.topZ == null || Object_.topZ <= Source.topZ + AppStepRules.LeftBehindZCm)) : undefined;
+          // (Once the jaws held it through the lift the grasp succeeded: carrying it off and letting it go is no failed attempt.)
+          let Retry = NoteAttempt(GraspRetryRef.current, AttemptPlan, TipNow, TaskGripperClosedRef.current,
+            GripperGraspHoldRef.current || Fraction >= HeldFraction, Boolean(Left));
+          if (Retry.Phase === "grasping" && AttemptPlan && Source) {
+            const LastTarget = LastTaskMotionRef.current?.Target ?? null;
+            const Failure = DetectGraspFailure({ Label: TaskObject.Label, Plan: AttemptPlan, Tip: TipNow, GripperFraction: Fraction, Closed: TaskGripperClosedRef.current,
+              GraspHold: GripperGraspHoldRef.current, JawsMissed, Source,
+              Measured: Reading ? { x: Reading.x, y: Reading.y, Partial: PartlyMeasured(Reading, Source), Near: GripperNear(AttemptPlan.Prism, TipNow) } : null,
+              Left: Left ?? null, LastTarget: LastTarget && mirrorDisplayPoint(LastTarget), Engaged: Retry.Engaged, Succeeded: Retry.Succeeded,
+              AttemptMotions: (aiTaskRef.current?.step ?? 1) - 1 - Retry.AttemptStart });
+            if (Failure) {
+              const Attempt = Retry.Failures.length + 1, Stop = RetriesUsed(Retry) ? RetryStop(TaskObject.Label, Retry, Failure) : null;
+              recordSessionEvent("grasp_retry", { phase: Stop ? "stopped" : "failed", kind: Failure.Kind, why: Failure.Text, attempt: Attempt, rehomes: Retry.Rehomes,
+                tip_cm: { x: TipNow.x, y: TipNow.y, z: TipNow.z }, gripper_fraction: Number(Fraction.toFixed(3)), grasp_hold: GripperGraspHoldRef.current,
+                planned_from: { x: Source.x, y: Source.y }, measured_now: Reading ? { x: Reading.x, y: Reading.y, size_cm: Reading.sizeCm ?? null } : null,
+                task: aiTaskRef.current?.task ?? null, task_step: aiTaskRef.current?.step ?? null });
+              if (Stop) {
+                StopTaskWithReason(Stop.Reason, Stop.Advice);
+                return;
+              }
+              Retry = BeginRetreat(Retry, Failure, Reading ?? TaskObject.LastSeen?.Object ?? null);
+              pushLog("warn", `Grasp attempt ${Attempt} failed (${compactOutputText(Failure.Text, 110)}): going back to Home to measure the ${TaskObject.Label} again`);
+            }
+          }
+          if (Retry.Phase === "retreating") {
+            if (Reading) Retry = { ...Retry, Hint: Reading };
+            Retreat = NextRetreat(Retry, AttemptPlan, TipNow, TaskGrasp(requestServos)?.State ?? { GripperFraction: Fraction, Closed: TaskGripperClosedRef.current });
+            if (Retreat.Kind === "rise") Retry = RiseOffered(Retry);
+            // The plan of the failed attempt is stale: the guard holds the object where it was measured, without it.
+            if (TaskObject.Plan) TaskObject.Plan.Missed = true;
+          }
+          GraspRetryRef.current = Retry;
+        }
+        TaskObject.Occluded = Resolution.Binding && !Retreat ? Hidden(TaskObject.LastSeen, TaskObject.Plan) : null;
+        if (Resolution.Binding && !Retreat) {
           if (!await BindTaskObject(TaskObject, Resolution.Binding)) return;
         } else {
           Object.assign(TaskObject, { Binding: null, Candidates: Resolution.Candidates, DetectedNow: false, Reachability: null });
@@ -5357,12 +6468,27 @@ function App() {
           const Stop = WithheldTaskStop(Withheld, TaskObject.Label);
           recordSessionEvent("task_object_withheld", { label: TaskObject.Label, measured_label: Withheld.Label, reason: Withheld.Reason,
             task_query_only: Withheld.TaskQueryOnly ?? false, undeclared_support_z: Withheld.UndeclaredSupportZ ?? null });
-          StopTaskWithReason(Stop.Reason, Stop.Advice);
-          return;
+          if (WithheldStopsTask(Withheld)) {
+            StopTaskWithReason(Stop.Reason, Stop.Advice);
+            return;
+          }
         }
         const Found = Resolution.Binding?.Object ?? null;
         const Seen = TaskObject.LastSeen;
-        if (Found && TaskObject.Reachability?.Kind === "out-of-reach" && !IsUnreliable(Found, Found)) {
+        // Auto-approve: an object out of reach is skipped and the task goes on to another one (the next check-in), not stopped.
+        const LetGo = (Why: string, Skip: boolean) => {
+          if (Skip && Found) SkippedObjectsRef.current.push({ x: Found.x, y: Found.y });
+          Object.assign(TaskObject, { DetectedNow: false, Binding: null, Candidates: [], LastSeen: null, Occluded: null, Reachability: null, Plan: null });
+          recordSessionEvent("task_object_let_go", { label: TaskObject.Label, why: Why, skipped: Skip });
+          pushLog("info", `Auto-approve: ${Why}; looking for another ${TaskObject.Label}`);
+          const Again = { Prompt: promptText, Options: options };
+          window.setTimeout(() => void RunAiRequestLatestRef.current(Again.Prompt, Again.Options), 800);
+        };
+        if (Found && TaskObject.Reachability?.Kind === "out-of-reach" && !TaskObject.Reachability.Try && !IsUnreliable(Found, Found) && AutoApproveRef.current) {
+          LetGo(`the ${TaskObject.Label} at X ${Found.x.toFixed(1)}, Y ${Found.y.toFixed(1)} is out of reach`, true);
+          return;
+        }
+        if (Found && TaskObject.Reachability?.Kind === "out-of-reach" && !TaskObject.Reachability.Try && !IsUnreliable(Found, Found)) {
           // A grasp's verdict says how many cm closer the app planned it (computed, not guessed).
           StopTaskWithReason(`the ${TaskObject.Label} measured at X ${Found.x.toFixed(1)}, Y ${Found.y.toFixed(1)} is out of the right arm's reach (${TaskObject.Reachability.BaseDistanceCm.toFixed(1)} cm from its shoulder).`,
             TaskObject.Reachability.Advice ?? TaskStopAdvice(true, TaskObject.Label));
@@ -5371,8 +6497,13 @@ function App() {
         const Tip = mirrorDisplayPoint(requestTip);
         // Not graspable by this gripper (too wide, too flat, a neighbour in the
         // fixed finger's way...), measured cleanly with the gripper away from it.
-        const Refusal = TaskObject.Reachability?.Kind === "ungraspable" ? TaskObject.Reachability.Refusal ?? null : null;
+        const Refusal = TaskObject.Reachability?.Kind === "ungraspable" && !TaskObject.Reachability.Try ? TaskObject.Reachability.Refusal ?? null : null;
         const FoundBox = Found ? ObjectPrism(Found) : null;
+        if (Found && Refusal && Refusal.Code !== "unmeasured" && !IsUnreliable(Found, Found) && !(FoundBox && GripperNear(FoundBox, Tip))
+          && AutoApproveRef.current) {
+          LetGo(`the ${TaskObject.Label} at X ${Found.x.toFixed(1)}, Y ${Found.y.toFixed(1)} is not graspable (${compactOutputText(Refusal.Text, 80)})`, true);
+          return;
+        }
         if (Found && Refusal && Refusal.Code !== "unmeasured" && !IsUnreliable(Found, Found) && !(FoundBox && GripperNear(FoundBox, Tip))) {
           StopTaskWithReason(`the ${TaskObject.Label} measured at X ${Found.x.toFixed(1)}, Y ${Found.y.toFixed(1)} is not graspable by this gripper: ${Refusal.Text}.`, Refusal.Advice);
           return;
@@ -5384,7 +6515,11 @@ function App() {
         const PlannedAt = TaskObject.Plan?.Reach.Plan?.Grasp ?? null;
         const Away = Seen ? Math.min(Math.hypot(Tip.x - Seen.Object.x, Tip.y - Seen.Object.y),
           PlannedAt ? Math.hypot(Tip.x - PlannedAt.x, Tip.y - PlannedAt.y) : Infinity) : 0;
-        if (options?.auto && !Found && Seen && CameraVerifiedRef.current && Away > 8 && !TaskGripperClosedRef.current && !TaskObject.Occluded) {
+        if (options?.auto && !Found && Seen && CameraVerifiedRef.current && Away > 8 && !TaskGripperClosedRef.current && !TaskObject.Occluded && !Retreat && AutoApproveRef.current) {
+          LetGo(`the ${TaskObject.Label} was not seen again`, false);
+          return;
+        }
+        if (options?.auto && !Found && Seen && CameraVerifiedRef.current && Away > 8 && !TaskGripperClosedRef.current && !TaskObject.Occluded && !Retreat) {
           StopTaskWithReason(`the ${TaskObject.Label} has not been detected since ${new Date(Seen.At).toTimeString().slice(0, 8)}, and the gripper is ${Away.toFixed(1)} cm from where it was last measured.`,
             `Make sure the ${TaskObject.Label} is in view of the camera and not hidden by the arm, then send the task again.`);
           return;
@@ -5412,10 +6547,14 @@ function App() {
       // A reply's tip target, moved to the nearest reachable one by the snap
       // (in the worker, awaited). It carries what Approve needs to check it
       // the same way; the snap's outcome goes to the record.
-      const TaskLine = TaskObject ? TaskObjectLine(TaskObject, mirrorDisplayPoint(requestTip), TaskGrasp(requestServos)?.State) : null;
+      // (While a failed grasp attempt goes back to Home, lib/GraspRetry.ts: what failed, and the retreat's step.)
+      // (let: planned again with the AI's wrist preset, the line, its step and the reminder are made again: ReplanForWrist.)
+      let TaskLine = TaskObject && Retreat ? RetreatLine(TaskObject.Label, GraspRetryRef.current, Retreat, mirrorDisplayPoint(requestTip),
+        TaskGrasp(requestServos)?.State ?? { GripperFraction: rawToFraction(requestServos.gripper, requestServos.gripper.presentRaw), Closed: TaskGripperClosedRef.current })
+        : TaskObject ? TaskObjectLine(TaskObject, mirrorDisplayPoint(requestTip), TaskGrasp(requestServos)?.State) : null;
       // The line's NEXT STEP, read as a reply would be from the same anchor: repeated as the
       // prompt's last line, and (a planned grasp's) the only move the guard accepts near the object.
-      const LineStep = PlannedStepOf(TaskLine, mirrorDisplayPoint(requestTarget), requestTarget.wristPitch);
+      let LineStep = PlannedStepOf(TaskLine, mirrorDisplayPoint(requestTarget), requestTarget.wristPitch);
       // The objects every gripper part keeps clear of and the task object's
       // GRASP PLAN or refusal, as of this frame; whether the jaws hold it now;
       // and, with a plan, its NEXT STEP (GraspPlan.ts NextStepReason).
@@ -5424,7 +6563,9 @@ function App() {
       const SnapResponse = async (Response: AiParsedResponse): Promise<AiParsedResponse> => {
         if (!Response.motion) return Response;
         const Motion: AiMotionProposal = { ...Response.motion, snapSeed: requestSeed, snapContextKey: requestSnapKey, unreliable: UnreliableObjects,
-          guard: GuardNow(), scene: Located?.scene ?? null, sceneCarry: Boolean(GuardNow()?.Held),
+          guard: GuardNow(), scene: Located?.scene ?? null, sceneCarry: Boolean(GuardNow()?.Held), held: HeldObjectNow(requestServos),
+          // Home is sent only as the retreat's NEXT STEP (lib/GraspRetry.ts).
+          ...(Response.motion.home ? { homeStep: Retreat?.Kind === "home" } : {}),
           constraintIssues: Response.motion.constraintIssues };
         if (!Motion.hasTargetMotion || !AiSnapEnabled) return { ...Response, motion: Motion };
         setAiStatus("Checking the proposed target's reach");
@@ -5437,7 +6578,69 @@ function App() {
         return { ...Response, motion: applyAiSnap(Motion, Snap) };
       };
       // Only a step the guard holds the moves near the object to (BuildGraspGuard): the reminder says the app refuses the others.
-      const Reminder = TaskObject ? NextStepReminder(GuardNow()?.Step ?? null, TaskObject.Label) : null;
+      let Reminder = TaskObject ? NextStepReminder(GuardNow()?.Step ?? null, TaskObject.Label) : null;
+
+      // GRASP CHOICES (lib/GraspChoice.ts): what a reply's grip_strength and wrist_preset change for the task.
+      // The grip strength: the gripper's next close of the task runs with it, unless the task's words or Settings chose one.
+      // The wrist preset: the task plans with it from now on, unless the task's words or Settings chose one, the jaws are
+      // closed on the object, or the AI named another earlier in the task (the first one stands: one re-plan a task).
+      // Returns the preset when it is newly taken: the GRASP PLAN the model was shown is then made again (ReplanForWrist).
+      const TakeGraspChoice = (Choice: GraspChoice): WristPresetName | null => {
+        const Task = aiTaskRef.current;
+        if (!Task || (!Choice.Wrist && !Choice.Grip)) return null;
+        const Words = TaskGraspWordsRef.current;
+        let Taken: WristPresetName | null = null, Verdict: string | null = null;
+        if (Choice.Grip) {
+          TaskAiChoiceRef.current = { ...TaskAiChoiceRef.current, Grip: Choice.Grip };
+          SetTaskGripChoice(ResolveGripStrength({ Words: Words.Grip, Setting: Words.GripSetting, Ai: Choice.Grip }));
+        }
+        if (Choice.Wrist) {
+          const Earlier = TaskAiChoiceRef.current.Wrist;
+          const After = ResolveWristPreset({ Words: Words.Wrist, Setting: Words.WristSetting, Ai: Choice.Wrist });
+          Verdict = Earlier && Earlier !== Choice.Wrist ? "first-kept"
+            : WristChoiceVerdict(TaskWristChoiceRef.current, After, Choice.Wrist, TaskGripperClosedRef.current);
+          if (Verdict === "take" || Verdict === "same") {
+            TaskAiChoiceRef.current = { ...TaskAiChoiceRef.current, Wrist: Choice.Wrist };
+            TaskWristChoiceRef.current = After;
+            TaskWristPresetRef.current = After.Preset;
+          }
+          if (Verdict === "take") Taken = Choice.Wrist;
+        }
+        recordSessionEvent("grasp_choice", { wrist_preset: Choice.Wrist, grip_strength: Choice.Grip, wrist_verdict: Verdict,
+          wrist_preset_setting: TaskWristPresetRef.current, wrist_preset_by: TaskWristChoiceRef.current.By,
+          grip: TaskGripRef.current.Level, grip_by: TaskGripRef.current.By, task: Task.task, task_step: Task.step });
+        pushLog("info", `AI's grasp choices: ${GraspChoiceText(Choice)}${Verdict === "overruled" ? ` (wrist: the task's words or Settings chose ${TaskWristPresetRef.current})`
+          : Verdict === "closed" ? " (wrist: not taken, the jaws are closed)" : Verdict === "first-kept" ? ` (wrist: its earlier ${TaskAiChoiceRef.current.Wrist} stands)` : ""}${
+          Choice.Grip && TaskGripRef.current.By !== "ai" ? ` (grip: the task's words or Settings chose ${TaskGripRef.current.Level})` : ""}`);
+        return Taken;
+      };
+      // THE AI'S WRIST PRESET (lib/GraspChoice.ts): the GRASP PLAN the model was shown was made with another preset (Auto, by
+      // the object's shape: a bag standing up plans level like a can), so it is made again with the model's, from this
+      // check-in's measurement. "replanned": the TASK OBJECT line, its NEXT STEP and the reminder are the new plan's, and the
+      // model gets them in one more turn of this check-in. "kept": no grasp plans with it now, so the plan it was shown stays and
+      // the task goes on with that. "none": nothing to plan again (no plan yet, the object not measured this check-in, or
+      // the plan already has that preset). "stopped": the planner failed and the task was stopped.
+      const ReplanForWrist = async (Wrist: WristPresetName): Promise<"replanned" | "kept" | "none" | "stopped"> => {
+        const State = TaskObject;
+        // (Not while a failed attempt goes back to Home: the retreat's line stands; the re-measure at Home plans again.)
+        if (Retreat || !State || State.Intent !== "grasp" || !State.Binding || !State.DetectedNow || !CameraVerifiedRef.current) return "none";
+        const Shown = State.Plan?.Reach.Plan ?? null;
+        if (!Shown || PlannedWithPreset(Shown, Wrist)) return "none";
+        const Earlier = { Plan: State.Plan, Reachability: State.Reachability, LastSeen: State.LastSeen, Occluded: State.Occluded };
+        setAiStatus(`Planning the grasp again with the AI's wrist preset (${WristPresetWords[Wrist]})`);
+        if (!await BindTaskObject(State, State.Binding, `planned again with your wrist preset, ${WristPresetWords[Wrist]}`)) return "stopped";
+        if (State.Plan === Earlier.Plan || !State.Plan?.Reach.Plan) {
+          // No grasp with it from this measurement: the plan the model was shown stands. (The preset stays the task's: a
+          // grasp planned again later, the object moved, tries it again.)
+          Object.assign(State, Earlier);
+          return "kept";
+        }
+        UnreliableObjects = UnreliableNow();
+        TaskLine = TaskObjectLine(State, mirrorDisplayPoint(requestTip), TaskGrasp(requestServos)?.State);
+        LineStep = PlannedStepOf(TaskLine, mirrorDisplayPoint(requestTarget), requestTarget.wristPitch);
+        Reminder = NextStepReminder(GuardNow()?.Step ?? null, State.Label);
+        return "replanned";
+      };
 
       // THE APP RUNS THE GRASP PLAN'S STEPS ITSELF (lib/AppPlannedSteps.ts). After a motion that settled as planned, with
       // the GRASP PLAN kept and the task object re-measured where it was planned, the plan's NEXT STEP is proposed by the
@@ -5451,16 +6654,24 @@ function App() {
         if (!options?.auto) return Answered ? "the user answered the AI's question" : "the task starts: the AI reads the request and picks the object";
         if (!TaskNow) return "no task is running";
         if (!options.checkIn) return "this check-in does not follow an approved motion that settled";
+        // A failed grasp attempt going back to Home (lib/GraspRetry.ts): the app runs the retreat's step itself, whatever the last motion did.
+        if (Retreat) return null;
+        // A message the user queued during the task (lib/QueuedMessages.ts) may change it: the AI reads it now.
+        if (QueuedRef.current.length) return "the user sent a message during the task: the AI reads it";
+        if (GraspRetryRef.current.Remeasured) return "the arm went back to Home after a failed grasp attempt and the object was measured again: the AI reads the new GRASP PLAN";
         if (options.checkIn.Why) return options.checkIn.Why;
         if (!TaskObject || TaskObject.Intent !== "grasp") return "the task is not a grasp";
         const State = TaskObject.Plan;
         if (!State?.Reach.Plan) return `the planner has no GRASP PLAN for the ${TaskObject.Label}`;
         if (State.Missed || State.AfterMiss) return "the jaws closed on nothing at the GRASP PLAN's grasp point";
         if (State.Corridor) return `the ${TaskObject.Label} may have moved into the gripper's way`;
-        if (TaskObject.Occluded && !AppStepRules.RunWhileHidden) return `the gripper hides the ${TaskObject.Label}, so the AI checks the image`;
+        // Auto-approve (the demo, Aaran 2026-11-20): a kept GRASP PLAN runs on through the gripper hiding the object or a
+        // re-measure with the gripper over it; asking the model there only stalled the task (04:48:29: it nudged 0.5 cm twice).
+        const RunOn = AutoApproveRef.current && PlanCheck?.Kept !== false;
+        if (TaskObject.Occluded && !AppStepRules.RunWhileHidden && !RunOn) return `the gripper hides the ${TaskObject.Label}, so the AI checks the image`;
         if (PlanCheck && !PlanCheck.Kept) return `the GRASP PLAN was made again${PlanCheck.Note ? ` (${PlanCheck.Note})` : ""}`;
-        if (PlanCheck?.Note) return `the GRASP PLAN was kept, but ${PlanCheck.Note}`;
-        if (PlanCheck?.Corridor) return `the ${TaskObject.Label} may have moved into the gripper's way`;
+        if (PlanCheck?.Note && !RunOn) return `the GRASP PLAN was kept, but ${PlanCheck.Note}`;
+        if (PlanCheck?.Corridor && !RunOn) return `the ${TaskObject.Label} may have moved into the gripper's way`;
         if (PlanCheck?.Tape) return "the camera's tape check corrected the GRASP PLAN";
         if (!LineStep) return "the planner gave no NEXT STEP";
         // The plan's last step: lifted with the jaws holding it. Only a grab-only task ends here, and only with the object
@@ -5474,10 +6685,25 @@ function App() {
           if (Left) return `the ${TaskObject.Label} is still measured where it stood (X ${Left.x.toFixed(1)}, Y ${Left.y.toFixed(1)})`;
           return null;
         }
-        if (!TaskObject.DetectedNow || !TaskObject.Binding || !PlanCheck) return `the ${TaskObject.Label} was not measured and bound this check-in`;
+        // Not measured with the arm over it, or in the jaws holding it, is as expected at a side entry's grasp point and on from
+        // there: the GRASP PLAN goes on from its last measurement, and the model cannot see it either (2026-11-01, the bottle
+        // between the open jaws: the model was asked only to copy the close, and its reply ended the task).
+        // (And on a push-in's line, lib/GraspPlan.ts OnPushInLine, from its approach point on: the gripper is around the object by design.)
+        const GoesOnHidden = (!!State.Reach.Plan.Approach || OnPushInLine(State.Reach.Plan, mirrorDisplayPoint(requestTip))) && (!!TaskObject.Occluded || HeldNow);
+        if ((!TaskObject.DetectedNow || !TaskObject.Binding || !PlanCheck) && !GoesOnHidden) return `the ${TaskObject.Label} was not measured and bound this check-in`;
         return StepNeedsModel(LineStep.Text, LineStep.Json);
       };
       let ModelCallReason = AppBlocker();
+      // Auto-approve demo band-aid (Aaran 2026-11-20: "it was not able to properly drop the trash into its basket ... just
+      // find a random point that is in the basket ie y=20 and z=0"): once the GRASP PLAN's lift holds the object and the
+      // request asks for more than the pick, the app carries it to a fixed point over the basket and lets go there.
+      if (AutoApproveRef.current && TaskNow && TaskObject?.Plan?.Reach.Plan && LineStep && IsLiftedStep(LineStep.Text) && HeldNow
+        && !GraspOnlyRequest(TaskNow.task, TaskObject.Query ?? null) && ModelCallReason?.startsWith("the grasp is done")) {
+        LineStep = { Text: `Carry the ${TaskObject.Label} over the basket and let go of it there.`,
+          Json: `{"target_cm":{"x":${BasketDropCm.x},"y":${BasketDropCm.y},"z":${BasketDropCm.z}},"gripper_after":0.8}`,
+          Target: { ...BasketDropCm }, Pitch: null };
+        ModelCallReason = null;
+      }
       if (!ModelCallReason && TaskNow && TaskObject?.Plan?.Reach.Plan && LineStep && IsLiftedStep(LineStep.Text)) {
         const Percent = Math.round(rawToFraction(requestServos.gripper, requestServos.gripper.presentRaw) * 100);
         const Reply = AppDoneReply(TaskObject.Label, Percent);
@@ -5488,7 +6714,7 @@ function App() {
         aiTaskRef.current = null;
         setAiTask(null);
         setAiLastReply(Reply);
-        setAiObjectBox(ObjectBoxOf(TaskObjectRef.current?.LastSeen?.Object ?? null));
+        setAiObjectBox(Previous => KeptObjectBox(ObjectBoxOf(TaskObjectRef.current?.LastSeen?.Object ?? null), Previous, Boolean(options?.auto)));
         recordSessionEvent("result", { reply: Reply, task_status: "done", approvable: null, shown: null, issues: [], revisions: 0, target_estimate_cm: null,
           status: "Task finished", app_run: true });
         setAiStatus("Task finished");
@@ -5509,33 +6735,38 @@ function App() {
           : taskMotionSnap(Offer.motion) ? "the NEXT STEP's target is not reachable exactly as planned (the snap would move it)"
           : !Check?.possible ? `the NEXT STEP did not pass the app's checks (${compactOutputText(Check?.issues.join(" ") ?? "", 140)})`
           : Idle ? `the NEXT STEP would not move the arm (${Idle})`
-          : Offer.motion.hasTargetMotion && !Offer.motion.chain && RepeatsLastTarget(LastFinalTargetRef.current, Offer.motion.target) ? "the NEXT STEP repeats the last target"
+          : !Retreat && Offer.motion.hasTargetMotion && !Offer.motion.chain && RepeatsLastTarget(LastFinalTargetRef.current, Offer.motion.target) ? "the NEXT STEP repeats the last target"
           : null;
         if (!ModelCallReason && Offer.motion) {
-          const Note = [AppRunStepNote, BestEffortNote(TaskObject.Plan.Reach.Plan)].filter(Boolean).join(" ");
-          const Motion: AiMotionProposal = { ...Offer.motion, planned: true, approvalNote: Note, appRun: { What: StepWords(LineStep.Text), Json: LineStep.Json } };
-          const Reply = AppRunStepReply(LineStep.Text);
-          if (Motion.hasTargetMotion) LastFinalTargetRef.current = MarkFinalTarget(Motion.target);
-          const Status = TaskNow.step >= MAX_AI_TASK_STEPS ? `Last motion of this task (${MAX_AI_TASK_STEPS} of ${MAX_AI_TASK_STEPS}): approving it ends the task`
+          const Note = Retreat ? RetryStepNote : [AppRunStepNote, Offer.motion.untilContact ? ContactAdvanceNote : null, BestEffortNote(TaskObject.Plan.Reach.Plan)].filter(Boolean).join(" ");
+          const Motion: AiMotionProposal = { ...Offer.motion, planned: true, approvalNote: Note, appRun: { What: StepWords(LineStep.Text), Json: LineStep.Json },
+            ...(Retreat ? { recovery: true } : {}) };
+          const Reply = Retreat ? RetryStepReply(TaskObject.Label, GraspRetryRef.current, Retreat) : AppRunStepReply(LineStep.Text);
+          if (Motion.hasTargetMotion) LastFinalTargetRef.current = MarkFinalTarget(Motion.target, LastFinalTargetRef.current);
+          const Limit = TaskStepLimit(Boolean(Retreat));
+          const Status = TaskNow.step >= Limit ? `Last motion of this task (${Limit} of ${Limit}): approving it ends the task`
+            : Retreat ? `Task motion ${TaskNow.step} ready: the app's recovery step after a failed grasp attempt (no AI call needed)`
             : `Task motion ${TaskNow.step} ready: the app's planned step (no AI call needed)`;
-          recordSessionEvent("planned_step", { app_run: true, offered: true, model_call_skipped: true, reason: AppRunReason, step: LineStep.Json,
+          recordSessionEvent("planned_step", { app_run: true, offered: true, model_call_skipped: true, reason: Retreat ? RetryRunReason : AppRunReason, step: LineStep.Json,
+            ...(Retreat ? { grasp_retry: Retreat.Kind } : {}),
             motion: motionRecord(Motion), task: TaskNow.task, task_step: TaskNow.step,
             model_ms_saved_estimate: LastModelMsRef.current == null ? null : Math.round(LastModelMsRef.current) });
           setAiLastReply(Reply);
+          SetAiActionLine(ShortLine(StepWords(LineStep.Text)));
           setAiProposal(Motion);
           setAiDisplayedProposal(Motion);
-          setAiDisplayedIssues([]);
+          // Its warnings (estimates, never refusals) still go on the approval card.
+          setAiDisplayedIssues(Check ? ShownChecks(Check) : []);
           setAiTargetEstimate(null);
-          setAiObjectBox(ObjectBoxOf(TaskObjectRef.current?.LastSeen?.Object ?? null));
+          setAiObjectBox(Previous => KeptObjectBox(ObjectBoxOf(TaskObjectRef.current?.LastSeen?.Object ?? null), Previous, Boolean(options?.auto)));
           recordSessionEvent("result", { reply: Reply, task_status: "continue", approvable: motionRecord(Motion), shown: motionRecord(Motion), issues: [],
             revisions: 0, target_estimate_cm: null, status: Status, app_run: true });
-          pushLog("ok", "The app's planned NEXT STEP is offered (no AI call needed)");
-          pushLog("info", `App: ${compactOutputText(Reply)}`);
+          pushLog("ok", Retreat ? "The app's recovery step after the failed grasp attempt is offered (no AI call needed)" : "The app's planned NEXT STEP is offered (no AI call needed)");
           // As a model's "continue" with a motion (below): the task's last allowed motion ends it once approved.
-          if (TaskNow.step >= MAX_AI_TASK_STEPS) {
+          if (TaskNow.step >= Limit) {
             aiContinueOnApproveRef.current = false;
             TaskEndsAfterApprovalRef.current = true;
-            pushLog("warn", `Task loop: motion ${MAX_AI_TASK_STEPS} is the last one allowed`);
+            pushLog("warn", `Task loop: motion ${Limit} is the last one allowed`);
           } else {
             aiContinueOnApproveRef.current = true;
           }
@@ -5549,14 +6780,23 @@ function App() {
         : `the last task ended${PreviousEnd ? ` (${PreviousEnd.replace(/\.$/, "")})` : ""} and a new prompt was sent`);
       const AppStepsTold = AppStepsSinceModelRef.current.length;
       AppStepsSinceModelRef.current = [];
-      const ModelPrompt = WithAppStepsSummary(prompt, AppStepsNote);
+      // QUEUED MESSAGES (lib/QueuedMessages.ts): what the user typed during the task goes in this prompt, marked as theirs,
+      // with what they said earlier in it; then it leaves the queue.
+      const Delivered = [...QueuedRef.current];
+      const NotesBlock = QueuedMessagesBlock(Delivered.map(Each => Each.Text), TaskNotesRef.current);
+      const ModelPrompt = WithQueuedMessages(WithAppStepsSummary(prompt, AppStepsNote), NotesBlock);
+      if (Delivered.length) DeliverQueued(Delivered, options?.auto ? `the AI at check-in ${aiTaskRef.current?.step ?? ""}`.trim() : "the AI");
+      const MeasurementText = [visionAttachment ? visionAttachment.summary + MeasuredObjectsSummary(Located, TaskObject?.DetectedNow ? TaskObject.Binding?.Object ?? null : null,
+        Boolean(TaskObject?.Occluded?.Partial)) : "",
+      TaskLine ? `\n${TaskLine}` : aiTaskRef.current ? `\n${NoTaskObjectLine}` : "",
+      // The re-measure from Home after a failed grasp attempt (lib/GraspRetry.ts): said once, with the new measurement.
+      TaskObject ? RetryNote(TaskObject.Label, GraspRetryRef.current) ?? "" : "", Reminder ?? ""].filter(Boolean).join("\n");
+      GraspRetryRef.current = RemeasureTold(GraspRetryRef.current);
       const userTextContent = buildAiUserPrompt(
         ModelPrompt,
         requestCurrentPosition,
         requestServos,
-        [visionAttachment ? visionAttachment.summary + MeasuredObjectsSummary(Located, TaskObject?.DetectedNow ? TaskObject.Binding?.Object ?? null : null,
-          Boolean(TaskObject?.Occluded?.Partial)) : "",
-          TaskLine ? `\n${TaskLine}` : aiTaskRef.current ? `\n${NoTaskObjectLine}` : "", Reminder ?? ""].filter(Boolean).join("\n"),
+        MeasurementText,
       );
       const userContent: AiMessageContent = visionAttachment
         ? [
@@ -5567,27 +6807,46 @@ function App() {
               : []),
           ]
         : userTextContent;
-      const baseMessages: AiApiMessage[] = [
-        {
-          role: "system",
-          content: buildAiSystemPrompt(
-            aiNotepad,
-            Boolean(visionAttachment),
-            Boolean(visionAttachment?.depthImageUrl),
-            CameraMirroredRef.current ? "Facing" : "Behind",
-            // The surface the task object stands on: its floor and the HARD FLOOR's words (the desk's as always without one).
-            TaskFloor(TaskObject),
-          ),
-        },
-        // Whole earlier turns only (a cut never orphans a reply), with their
-        // coordinates already marked stale when they were stored.
-        ...(options?.auto ? SliceWholeTurns(aiMessages, 3).map(({ role, content }) => ({ role, content })) : []),
-        { role: "user", content: userContent },
-      ];
+      const systemMessage: AiApiMessage = {
+        role: "system",
+        content: buildAiSystemPrompt(
+          aiNotepad,
+          Boolean(visionAttachment),
+          Boolean(visionAttachment?.depthImageUrl),
+          CameraMirroredRef.current ? "Facing" : "Behind",
+          // The surface the task object stands on: its floor and the HARD FLOOR's words (the desk's as always without one).
+          TaskFloor(TaskObject),
+        ),
+      };
+      const userMessage: AiApiMessage = { role: "user", content: userContent };
+      // AUTO-COMPACTION (lib/AiContext.ts): with this request past the chosen point, the earlier turns become one short summary.
+      // Only those: this check-in's message above is built from the task's state, which no conversation holds.
+      let HistoryNow = options?.auto ? aiMessages : [];
+      const CompactHistoryNow = (Rest: AiApiMessage[]) => {
+        const Result = AutoCompact(HistoryNow, Rest, AutoCompactRef.current, ContextWindow);
+        if (!Result.Compaction) return false;
+        const { BeforeTokens, AfterTokens, Turns, Percent } = Result.Compaction;
+        HistoryNow = Result.History;
+        setAiMessages(Result.History);
+        SetAiCompactions(Previous => ({ Count: Previous.Count + 1, Last: Result.Compaction }));
+        recordSessionEvent("context_compacted", { before_tokens_estimate: BeforeTokens, after_tokens_estimate: AfterTokens, turns: Turns, trigger_percent: Percent,
+          window: ContextWindow, task: aiTaskRef.current?.task ?? null, task_step: aiTaskRef.current?.step ?? null });
+        pushLog("info", `AI context compacted: ${Turns} earlier turn${Turns === 1 ? "" : "s"} summarized, ~${BeforeTokens} to ~${AfterTokens} tokens`);
+        return true;
+      };
+      CompactHistoryNow([systemMessage, userMessage]);
+      // Whole earlier turns only (a cut never orphans a reply), with their
+      // coordinates already marked stale when they were stored.
+      const SentHistory = (): AiApiMessage[] => SliceWholeTurns(HistoryNow, AiHistoryTurns).map(({ role, content }) => ({ role, content }));
+      let HistoryCount = SentHistory().length;
+      const baseMessages: AiApiMessage[] = [systemMessage, ...SentHistory(), userMessage];
       // Each model call has its own time limit (AskModel); running out of it ends the task.
-      const AskModel = (Messages: AiApiMessage[]) => WithTimeout(Signal => requestAiCompletion(Messages, requestModel,
-        AiMaxOutputTokens, RecordUsage, Signal), RequestAbort.signal, AiModelTimeoutMs, `the model (${requestModel})`)
-        .finally(() => { ModelWarmAtRef.current = Date.now(); });
+      const AskModel = (Messages: AiApiMessage[]) => {
+        NoteContext(Messages, { HistoryCount, MeasurementChars: MeasurementText.length });
+        return WithTimeout(Signal => requestAiCompletion(Messages, requestModel,
+          AiMaxOutputTokens, RecordUsage, Signal), RequestAbort.signal, AiModelTimeoutMs, `the model (${requestModel})`)
+          .finally(() => { ModelWarmAtRef.current = Date.now(); });
+      };
       setAiStatus(`Asking ${requestModel}`);
       const ModelStarted = performance.now();
       const content = await AskModel(baseMessages);
@@ -5605,6 +6864,9 @@ function App() {
         requestTarget,
         requestServos,
       );
+      // GRASP CHOICES (lib/GraspChoice.ts): the reply's grip_strength and wrist_preset for the object, taken before the
+      // object is bound from the reply's estimate (it is then planned with that preset straight away).
+      const WristTaken = TakeGraspChoice(parsedInitialResponse.graspChoice);
       if (!await BindEstimate(parsedInitialResponse)) return;
       let aiResponse = await SnapResponse(parsedInitialResponse);
       if (RequestEpoch !== AiEpochRef.current) return;
@@ -5657,9 +6919,10 @@ function App() {
       if (RejectedBefore()) { StopRejectedAgain(); return; }
       if (aiResponse.motion && validation) {
         const Offered = validation.possible && !NoOpOf();
-        setAiLastReply(aiResponse.userMessage);
+        setAiLastReply(ReplyWords(aiResponse.userMessage));
+        SetAiActionLine(aiResponse.actionLine);
         setAiDisplayedProposal(aiResponse.motion);
-        setAiDisplayedIssues(validation.issues);
+        setAiDisplayedIssues(ShownChecks(validation));
         setAiProposal(Offered ? aiResponse.motion : null);
         setAiStatus(Offered
           ? "Possible motion proposal ready"
@@ -5676,6 +6939,12 @@ function App() {
       const AskAgain = async (Feedback: string, Note: string, Attempt: number | string) => {
         revisionMessages.push({ role: "user", content: Feedback });
         nextConversation.push({ role: "user", content: Note });
+        // This check-in's rounds count too; they stay whole, as the model is answering them.
+        if (CompactHistoryNow([systemMessage, ...revisionMessages.slice(1 + HistoryCount)])) {
+          const Compacted = SentHistory();
+          revisionMessages.splice(1, HistoryCount, ...Compacted);
+          HistoryCount = Compacted.length;
+        }
         const revisedContent = await AskModel(revisionMessages);
         if (RequestEpoch !== AiEpochRef.current) return false;
         const revisedNotepadUpdate = extractNotepadUpdate(revisedContent);
@@ -5693,6 +6962,8 @@ function App() {
           requestTarget,
           requestServos,
         );
+        // A later turn of the check-in may still name the grip strength; the wrist preset is taken from its first reply only.
+        TakeGraspChoice({ Wrist: null, Grip: parsedRevisedResponse.graspChoice.Grip });
         if (!await BindEstimate(parsedRevisedResponse)) return false;
         aiResponse = await SnapResponse(parsedRevisedResponse);
         if (RequestEpoch !== AiEpochRef.current) return false;
@@ -5707,6 +6978,37 @@ function App() {
           issues: validation?.issues ?? [], notepad_update: revisedNotepadUpdate ?? null });
         return true;
       };
+
+      // THE AI'S WRIST PRESET (lib/GraspChoice.ts): the reply named a wrist preset the GRASP PLAN it was shown was not made
+      // with (Auto planned a bag standing up level, like a can). The grasp is planned again with the model's preset, and
+      // the model gets the new plan's TASK OBJECT line and NEXT STEP in one more turn of this check-in (same task, same
+      // step); its answer goes through every check below. Once a task at most (TakeGraspChoice), and only while the model
+      // goes on with the task. No grasp plans with it: the plan it was shown stays, and its reply is checked as it is.
+      if (WristTaken && aiTaskRef.current && aiResponse.taskStatus === "continue") {
+        // The step of the plan it was shown is not to be approved while the grasp is planned again (it is offered again
+        // below when that plan stays).
+        setAiProposal(null);
+        const Outcome = await ReplanForWrist(WristTaken);
+        if (Outcome === "stopped" || RequestEpoch !== AiEpochRef.current) return;
+        const Planned = TaskObject?.Plan?.Reach.Plan ?? null;
+        recordSessionEvent("wrist_preset_replan", { wrist_preset: WristTaken, outcome: Outcome, pitch: Planned?.Pitch ?? null,
+          planned_preset: Planned?.WristPreset?.Name ?? null, missed: Planned?.WristPreset?.Missed ?? null,
+          task: aiTaskRef.current.task, task_step: aiTaskRef.current.step });
+        if (Outcome === "kept") pushLog("warn", `No grasp plans with the AI's wrist preset (${WristPresetWords[WristTaken]}): keeping the plan made by the object's shape`);
+        if (Outcome === "replanned" && TaskLine && TaskObject) {
+          setAiStatus(`Grasp planned again with the AI's wrist preset (${WristPresetWords[WristTaken]}); asking it for the new NEXT STEP`);
+          pushLog("info", `Grasp planned again with the AI's wrist preset: ${WristPresetWords[WristTaken]}${Planned?.WristPreset?.Name ? "" : " (not reached there: the nearest wrist angle that plans)"}`);
+          if (!(await AskAgain(WristReplanPrompt(WristTaken, TaskObject.Label, TaskLine, Reminder),
+            `Wrist preset feedback: the grasp was planned again with the AI's wrist preset (${WristTaken}); the earlier plan's step no longer applies.`, "wrist-preset"))) return;
+          if (RejectedBefore()) { StopRejectedAgain(); return; }
+          if (validation && !validation.possible) lastFailureIssues = validation.issues;
+          StepRefused = StepRefusedNow();
+          if (aiResponse.motion && validation) {
+            aiStatusText = "Possible motion proposal ready";
+            aiLogText = "AI motion proposal follows the grasp planned again with its wrist preset";
+          }
+        }
+      }
 
       // A task reply of "continue" with no motion (2026-10-25 02:08: "I'll move a bit closer and lower", no JSON)
       // used to end the task. It gets one corrective turn in this check-in, like a no-op's (same task, same step);
@@ -5852,43 +7154,59 @@ function App() {
       // the arm there, and the model is repeating its own earlier reply. The
       // same point with the wrist turned is a new motion, not a repeat, and so
       // is a chain whose gripper action moves the gripper (its tip move is
-      // skipped at the send if the arm is already there).
+      // skipped at the send if the arm is already there). A target the last
+      // motion was stopped short of on the way (TaskCheckIn, MarkStoppedShort)
+      // may be asked again: that is a retry, not a repeat (RepeatsLastTarget).
       if (aiResponse.motion?.hasTargetMotion && validation?.possible) {
         if (!aiResponse.motion.chain && RepeatsLastTarget(LastFinalTargetRef.current, aiResponse.motion.target)) {
           const Point = mirrorDisplayPoint(aiResponse.motion.target);
-          StopTaskWithReason(`the AI proposed X ${Point.x.toFixed(1)}, Y ${Point.y.toFixed(1)}, Z ${Point.z.toFixed(1)}, wrist ${aiResponse.motion.target.wristPitch.toFixed(1)} again, the same target as its previous motion.`,
+          StopTaskWithReason(`the AI proposed X ${Point.x.toFixed(1)}, Y ${Point.y.toFixed(1)}, Z ${Point.z.toFixed(1)}, wrist ${aiResponse.motion.target.wristPitch.toFixed(1)} again, the same target as its previous motion.${RepeatShortNote(LastFinalTargetRef.current)}`,
             TaskStopAdvice(CameraVerifiedRef.current, StopLabel, Boolean(TaskObjectRef.current?.Plan?.Reach.Plan)));
           return;
         }
-        LastFinalTargetRef.current = MarkFinalTarget(aiResponse.motion.target);
+        LastFinalTargetRef.current = MarkFinalTarget(aiResponse.motion.target, LastFinalTargetRef.current);
       }
 
       // The model copied the GRASP PLAN's NEXT STEP: after it, the app may propose the plan's next step itself (lib/AppPlannedSteps.ts).
       if (aiResponse.motion && !aiResponse.motion.planned && LineStep?.Json && TaskObject?.Plan?.Reach.Plan) {
         const Step = parseAiResponse(`{"response_to_user":"","task_status":"continue","motion_proposal":${LineStep.Json}}`, requestTarget, requestServos).motion;
-        if (Step && SameStep(aiResponse.motion, Step)) aiResponse = { ...aiResponse, motion: { ...aiResponse.motion, followsPlan: true } };
+        // (A push-in's way in is a contact advance whether or not the model copied "until_contact": the step's flag stands.)
+        if (Step && SameStep(aiResponse.motion, Step)) aiResponse = { ...aiResponse, motion: { ...aiResponse.motion, followsPlan: true, ...(Retreat ? { recovery: true } : {}),
+          ...(Step.untilContact ? { untilContact: true } : {}) } };
       }
       // A move of a best-effort grasp (GraspPlan.ts GraspRules.BestEffort): the card says what the app is not sure of.
-      const BestEffort = aiResponse.motion && !aiResponse.motion.approvalNote ? BestEffortNote(TaskObjectRef.current?.Plan?.Reach.Plan) : null;
+      // A contact advance (lib/ContactAdvance.ts): the card says how the bridge runs it.
+      const BestEffort = aiResponse.motion && !aiResponse.motion.approvalNote
+        ? [aiResponse.motion.untilContact ? ContactAdvanceNote : null, BestEffortNote(TaskObjectRef.current?.Plan?.Reach.Plan)].filter(Boolean).join(" ") || null : null;
       if (BestEffort && aiResponse.motion) aiResponse = { ...aiResponse, motion: { ...aiResponse.motion, approvalNote: BestEffort } };
       if (RequestEpoch !== AiEpochRef.current) return;
       const finalDisplayMotion = aiResponse.motion ?? latestAiMotion;
       const finalDisplayIssues = finalDisplayMotion
-        ? validateAiMotionProposal(finalDisplayMotion, requestElbowMode, requestServos, UnreliableObjects, requestLimits, TaskGrasp(requestServos), finalDisplayMotion.guard ?? null).issues
+        ? ShownChecks(validateAiMotionProposal(finalDisplayMotion, requestElbowMode, requestServos, UnreliableObjects, requestLimits, TaskGrasp(requestServos), finalDisplayMotion.guard ?? null))
         : [];
 
-      setAiLastReply(aiResponse.userMessage);
+      setAiLastReply(ReplyWords(aiResponse.userMessage));
+      if (aiResponse.actionLine) SetAiActionLine(aiResponse.actionLine);
       setAiProposal(aiResponse.motion);
       setAiDisplayedProposal(finalDisplayMotion);
       setAiDisplayedIssues(finalDisplayIssues);
       // Blue-box estimate from the FINAL response (revisions included); clears
       // when the AI stops estimating one.
       setAiTargetEstimate(aiResponse.targetEstimate);
-      setAiObjectBox(ObjectBoxOf(TaskObjectRef.current?.LastSeen?.Object ?? null));
+      setAiObjectBox(Previous => KeptObjectBox(ObjectBoxOf(TaskObjectRef.current?.LastSeen?.Object ?? null), Previous, Boolean(options?.auto)));
       // One compact turn per request (prompt and final reply). By the next
       // check-in its target coordinates are stale, so they are stored as such:
       // the model once re-proposed a phantom target copied from its own reply.
-      setAiMessages((items) => SliceWholeTurns([...items, ...CompactTurn(nextConversation, RequestEpoch)], 4));
+      const StoredTurn = CompactTurn(nextConversation, RequestEpoch);
+      setAiMessages((items) => SliceWholeTurns([...items, ...StoredTurn], AiHistoryTurns + 1));
+      // What the next check-in will send before its own message (the PREFIX WARM-UP below): the history the line
+      // above stores (HistoryNow is what it holds now: a check-in's earlier turns, possibly compacted, or none for a
+      // typed task, which starts a new conversation), its turns sliced as SentHistory slices them, after the system
+      // prompt with this reply's notepad.
+      const NextPrefix: AiApiMessage[] = [{ role: "system", content: buildAiSystemPrompt(notepadUpdate ?? aiNotepad, Boolean(visionAttachment),
+        Boolean(visionAttachment?.depthImageUrl), CameraMirroredRef.current ? "Facing" : "Behind", TaskFloor(TaskObject)) },
+        ...SliceWholeTurns(SliceWholeTurns([...HistoryNow, ...StoredTurn], AiHistoryTurns + 1), AiHistoryTurns)
+          .map(({ role, content }) => ({ role, content }))];
       setAiStatus(aiStatusText);
       recordSessionEvent("result", { reply: aiResponse.userMessage, task_status: aiResponse.taskStatus,
         approvable: motionRecord(aiResponse.motion), shown: motionRecord(finalDisplayMotion), issues: finalDisplayIssues,
@@ -5896,23 +7214,24 @@ function App() {
       if (!aiResponse.motion && !finalDisplayMotion) {
         setAiStatus("AI replied, but no movement was found");
         pushLog("warn", "AI reply did not include a movement");
-      } else {
+      } else if (!/passed feasibility check$|^AI response only$/.test(aiLogText)) {
+        // A passed check is routine (the approval card shows the move): only what the user should know is a notice.
         pushLog(aiResponse.motion ? "ok" : "info", aiLogText);
       }
-      pushLog("info", `AI: ${compactOutputText(aiResponse.userMessage)}`);
 
       // TASK MODE loop bookkeeping: only an explicit "continue" WITH an approvable
       // motion keeps the loop alive; anything else ends it here.
       const taskState = aiTaskRef.current;
       if (taskState) {
         if (aiResponse.taskStatus === "continue" && aiResponse.motion) {
-          if (taskState.step >= MAX_AI_TASK_STEPS) {
+          const Limit = TaskStepLimit(Boolean(aiResponse.motion.recovery));
+          if (taskState.step >= Limit) {
             // The last allowed motion stays approvable; approving it ends the
             // task with the reason instead of starting another check-in.
             aiContinueOnApproveRef.current = false;
             TaskEndsAfterApprovalRef.current = true;
-            setAiStatus(`Last motion of this task (${MAX_AI_TASK_STEPS} of ${MAX_AI_TASK_STEPS}): approving it ends the task`);
-            pushLog("warn", `Task loop: motion ${MAX_AI_TASK_STEPS} is the last one allowed`);
+            setAiStatus(`Last motion of this task (${Limit} of ${Limit}): approving it ends the task`);
+            pushLog("warn", `Task loop: motion ${Limit} is the last one allowed`);
           } else {
             aiContinueOnApproveRef.current = true;
             setAiStatus(`Task motion ${taskState.step} ready: approving continues the loop`);
@@ -5931,8 +7250,21 @@ function App() {
             AskedTaskRef.current = { Task: taskState.task, Question: aiResponse.userMessage, Query: TaskObjectRef.current?.Query ?? null };
             setAiStatus("Task paused: AI needs your input");
             pushLog("info", `AI asks: ${compactOutputText(aiResponse.userMessage)}`);
+            // A message the user queued answers it instead (sent once the task is over: the queue effect below).
+            if (AutoApproveRef.current && AutoAnswersRef.current < 8 && !QueuedRef.current.length) {
+              AutoAnswersRef.current += 1;
+              // Worded so ContinueAskedTask takes it as the answer (no command words: "close" would start a new task).
+              const Answer = "Yes, go ahead and proceed however you think is best, without asking again";
+              pushLog("info", `Auto-approve: answering the AI "go ahead" (${AutoAnswersRef.current})`);
+              recordSessionEvent("auto_answer", { question: aiResponse.userMessage, answer: Answer, count: AutoAnswersRef.current });
+              window.setTimeout(() => void RunAiRequestLatestRef.current(Answer), 800);
+            }
           }
         }
+        // PREFIX WARM-UP (lib/OllamaChat.ts BuildOllamaPrefixWarmBody): a check-in follows this reply's approval, so
+        // Ollama evaluates its system prompt and history now, while the card waits and the arm moves; the check-in
+        // then evaluates only its own message and images (replayed 2026-11-10: ~4300 of ~9400 prompt tokens).
+        if (aiContinueOnApproveRef.current) void warmAiPromptPrefix(NextPrefix, requestModel);
       }
     } catch (error) {
       // An ended task (Stop, a fault) aborted this request: already reported.
@@ -5952,23 +7284,79 @@ function App() {
       if (AiRequestAbortRef.current === RequestAbort) AiRequestAbortRef.current = null;
       setCaptureCountdown(null);
       setAiBusy(false);
+      if (RetryAfterStill) void (async () => {
+        await WaitForArmStill(new AbortController().signal);
+        // A Stop, a new task or another request since: that one stands.
+        if (RequestEpoch !== AiEpochRef.current || AiRequestAbortRef.current) return;
+        await sleep(200);  // the render after setAiBusy(false), so the guard reads it
+        void RunAiRequestLatestRef.current(promptText, options);
+      })();
     }
   };
+  RunAiRequestLatestRef.current = runAiRequest;
 
   // Keep the ref pointing at the freshest closure so the settle effect's auto
   // check-in always reads current state.
+  // In Manual mode the check-in waits (the task is paused, not ended) until AI mode is back.
   runAiRequestRef.current = (promptText: string, CheckIn?: AppCheckIn) => {
+    if (ControlModeRef.current !== "Ai" && aiTaskRef.current) {
+      DeferredCheckInRef.current = { Task: aiTaskRef.current, Prompt: promptText, CheckIn };
+      setAiStatus("Task paused in Manual mode: switch back to AI to continue");
+      pushLog("info", "Task check-in waits for AI mode");
+      return;
+    }
     void runAiRequest(promptText, { auto: true, checkIn: CheckIn });
   };
 
   const submitAiPrompt = (event?: FormEvent) => {
     event?.preventDefault();
     const prompt = aiInput.trim();
-    if (!prompt || aiBusy || selfCalRunningRef.current) return;
+    if (!prompt) return;
+    // QUEUED MESSAGES (lib/QueuedMessages.ts): while a task (or a request) runs, the message waits for the AI's next prompt;
+    // the task goes on.
+    if (TaskRunsForQueue()) {
+      const Refused = QueueRefusal(QueuedRef.current, prompt);
+      if (Refused) { setAiStatus(`Not queued: ${Refused}`); return; }
+      SetQueue([...QueuedRef.current, { Id: ++QueueIdRef.current, Text: prompt }]);
+      SetQueueSent(null);
+      setAiInput("");
+      recordSessionEvent("message_queued", { text: prompt, queued: QueuedRef.current.length, task: aiTaskRef.current?.task ?? null, task_step: aiTaskRef.current?.step ?? null });
+      return;
+    }
+    if (aiBusy || selfCalRunningRef.current) return;
     const RequestEpoch = ++AiEpochRef.current;
     setAiInput("");
+    SetQueueSent(null);
     void runAiRequest(prompt);
   };
+
+  // Whether a typed message is queued instead of sent: a task, a request or a task's settle wait is under way.
+  const TaskRunsForQueue = () => Boolean(aiTaskRef.current || AiRequestAbortRef.current || AiSettleWaitRef.current || aiBusy);
+  const RemoveQueued = (Id: number) => SetQueue(QueuedRef.current.filter(Each => Each.Id !== Id));
+  const QueueMode = Boolean(aiTask || aiBusy || aiSettleWait);
+
+  // Once nothing runs, what is still queued is sent as an ordinary prompt when the task finished on its own (or no task
+  // ended: a plain reply), or put back into the box unsent after any stop (lib/QueuedMessages.ts QueueAfterEnd).
+  useEffect(() => {
+    if (!QueuedMessages.length || aiTask || aiBusy || aiSettleWait || AiRequestAbortRef.current) return;
+    if (ControlMode !== "Ai" || HandGuideState.On || HandGuideState.Calibrating) return;
+    const Texts = QueuedRef.current.map(Each => Each.Text);
+    const Source = LastEndSourceRef.current;
+    SetQueue([]);
+    if (QueueAfterEnd(Source) === "send" && aiModel && !selfCalRunningRef.current) {
+      pushLog("info", `The task is over: your queued message${Texts.length === 1 ? " is" : "s are"} sent now`);
+      SetQueueSent({ Texts, Where: "the AI after the task" });
+      recordSessionEvent("queued_messages_sent_after", { texts: Texts, after: Source });
+      ++AiEpochRef.current;
+      void runAiRequest(JoinQueuedMessages(Texts));
+      return;
+    }
+    setAiInput(Previous => [JoinQueuedMessages(Texts), Previous.trim()].filter(Boolean).join(" "));
+    SetQueueSent(null);
+    setAiStatus(`The task stopped before the AI read your message${Texts.length === 1 ? "" : "s"}: back in the box, unsent`);
+    pushLog("info", `Queued message${Texts.length === 1 ? "" : "s"} not sent (the task stopped${Source ? `: ${Source.replace(/_/g, " ")}` : ""}): back in the AI task box`);
+    recordSessionEvent("queued_messages_restored", { texts: Texts, after: Source });
+  }, [QueuedMessages, aiTask, aiBusy, aiSettleWait, ControlMode, HandGuideState.On, HandGuideState.Calibrating]);
 
   // Stop task: the model call still running is aborted, so its reply can
   // never become an approvable proposal, and a proposal waiting for approval
@@ -5986,7 +7374,11 @@ function App() {
     recordSessionEvent("context_reset", { task: aiTaskRef.current?.task ?? null });
     EndAiTask("The AI context was reset.", "context_reset", { Advice: "The model starts fresh.", Status: "Context reset" });
     AskedTaskRef.current = null;
+    TaskNotesRef.current = [];
+    SetQueueSent(null);
     setAiMessages([]);
+    SetAiContextUsage(null);
+    SetAiCompactions({ Count: 0, Last: null });
     setAiTargetEstimate(null); setAiObjectBox(null);
     setAiNotepad("");
     void saveNotepad("");
@@ -6007,13 +7399,25 @@ function App() {
     SetControlMode(Next);
     SaveDashboardSetting("Mode", Next);
     if (Next === "Manual") {
-      if (aiTaskRef.current) recordSessionEvent("ai_stopped", { reason: "switched to manual mode", task: aiTaskRef.current.task });
-      EndAiTask("the app was switched to Manual mode.", "manual_mode", { Advice: "Switch back to AI mode and send the task again." });
-      setAiDisplayedProposal(null); setAiDisplayedIssues([]);
-      setAiTargetEstimate(null); setAiObjectBox(null);
-      setAiStatus("Paused in manual mode");
+      // Manual mode pauses a task, it no longer ends it: the task, its request in flight, a proposal
+      // waiting for approval (Approve needs AI mode) and a running settle wait all stay; the check-in
+      // waits (DeferredCheckInRef). Back in AI mode the task goes on where it was.
+      const TaskLive = Boolean(aiTaskRef.current || AiRequestAbortRef.current || AiProposalRef.current || AiSettleWaitRef.current);
+      if (aiTaskRef.current) recordSessionEvent("ai_paused", { reason: "switched to manual mode", task: aiTaskRef.current.task });
+      if (!TaskLive) { setAiDisplayedProposal(null); setAiDisplayedIssues([]); setAiTargetEstimate(null); setAiObjectBox(null); }
+      setAiStatus(TaskLive ? "Task paused in Manual mode: switch back to AI to continue" : "Paused in manual mode");
     }
   };
+
+  // A check-in deferred in Manual mode goes once AI mode is back and hand guiding has ended; a task ended meanwhile drops it.
+  useEffect(() => {
+    const Deferred = DeferredCheckInRef.current;
+    if (!Deferred || ControlMode !== "Ai" || HandGuideState.On || HandGuideState.Calibrating || aiBusy) return;
+    DeferredCheckInRef.current = null;
+    if (Deferred.Task !== aiTaskRef.current) return;
+    pushLog("info", "Back in AI mode: the task check-in is sent");
+    runAiRequestRef.current(Deferred.Prompt, Deferred.CheckIn);
+  }, [ControlMode, HandGuideState.On, HandGuideState.Calibrating, aiBusy]);
 
   // After an approved task motion, wait for the bridge to start it (its motion
   // epoch passes the one recorded at send), then for fresh, still state before
@@ -6120,23 +7524,35 @@ function App() {
   const TaskCheckIn = () => {
     const taskState = aiTaskRef.current;
     if (!taskState) return;
-    pushLog("info", `Task loop: motion settled, starting check-in ${taskState.step}`);
     const Motion = LastTaskMotionRef.current, Live = servosRef.current;
     const Servos = Motion?.ServoTargets.map(Item => `${formatServoLabel(Item.name)} now at raw ${Live[Item.name].presentRaw} (commanded ${Item.targetRaw})`).join(", ");
     const EndTip = LiveTip().Tip;
+    const Gap = (A: Point3, B: Point3) => Math.hypot(A.x - B.x, A.y - B.y, A.z - B.z);
+    // A contact advance (lib/ContactAdvance.ts): how the bridge says it ended, while that is still the arm's last motion.
+    const Advance = Motion?.UntilContact && Motion.Target && ContactAdvanceRef.current
+      && Gap(ContactAdvanceRef.current.Target, Motion.Target) <= 0.2 ? ContactAdvanceRef.current : null;
+    if (Motion?.UntilContact) recordSessionEvent("contact_advance", { ended: Advance?.Record ?? null, task: taskState.task, task_step: Motion.Step });
+    // A motion stopped short of its target on the way (the bridge stopped the route: a torque re-assert, a hold): the
+    // task may ask for that target again, which is a retry, not the model repeating itself (lib/AiTaskLoop.ts RepeatsLastTarget).
+    if (Motion?.Target) {
+      LastFinalTargetRef.current = MarkStoppedShort(LastFinalTargetRef.current, { Target: Motion.Target, FromCm: Gap(Motion.StartTip, Motion.Target),
+        OffCm: Gap(EndTip, Motion.Target), BridgeStopped: BridgeStoppedSince(Motion.BridgeEvent ?? null, LastBridgeEventRef.current),
+        ContactStop: StoppedOnContact(Motion, Advance) });
+    }
     const Fact = Motion ? DescribeMotionFact({ Step: Motion.Step, StartTip: mirrorDisplayPoint(Motion.StartTip),
       EndTip: mirrorDisplayPoint(EndTip), Target: Motion.Target && mirrorDisplayPoint(Motion.Target), Servos: Servos || null,
-      Snap: Motion.Snap, Chain: Motion.Chain ? DescribeChainRun(Motion.Chain) : null, Planned: Motion.Planned, AppRun: Motion.AppRun }) : null;
+      Snap: Motion.Snap, Chain: Motion.Chain ? DescribeChainRun(Motion.Chain) : null, Planned: Motion.Planned, AppRun: Motion.AppRun,
+      Contact: ContactAdvanceFact(Advance) }) : null;
     // Whether that motion went as planned: if so, the app may propose the GRASP PLAN's next step itself (lib/AppPlannedSteps.ts).
-    const Gap = (A: Point3, B: Point3) => Math.hypot(A.x - B.x, A.y - B.y, A.z - B.z);
     const CheckIn: AppCheckIn = { Why: !Motion ? "the motion this check-in follows is not known" : MotionAnomaly({ MovedCm: Gap(Motion.StartTip, EndTip),
       OffTargetCm: Motion.Target ? Gap(EndTip, Motion.Target) : null, Chain: Motion.Chain ?? null, Snapped: Boolean(Motion.Snap), Tolerance: TASK_SETTLE_RAW_TOLERANCE,
+      ContactStop: StoppedOnContact(Motion, Advance),
       Servos: Motion.ServoTargets.map(Item => ({ Name: Item.name, CommandedRaw: Item.targetRaw, PresentRaw: Live[Item.name].presentRaw,
         Closing: Item.name === "gripper" && rawToFraction(Live.gripper, Item.targetRaw) <= CloseTargetFraction })) })
       // The app's step offered after the model did not follow the plan: the model is told of it, as before.
       ?? (Motion.Planned ? "the last motion was the app's planned step, offered because the AI did not follow the NEXT STEP"
         : !Motion.FollowsPlan ? "the last motion was the AI's own, not the GRASP PLAN's NEXT STEP" : null) };
-    runAiRequestRef.current(BuildTaskCheckInPrompt(taskState, TaskMotionsRef.current, Fact, Boolean(Motion?.Snap)), CheckIn);
+    runAiRequestRef.current(BuildTaskCheckInPrompt(taskState, TaskMotionsRef.current, Fact, Boolean(Motion?.Snap), TaskStepLimit()), CheckIn);
   };
 
   // --- Chained motion (lib/AiChain.ts) ----------------------------------------
@@ -6152,14 +7568,17 @@ function App() {
   // anything (the gripper is already at its target; the tip is already at its
   // target, NoOpReason), so nothing is sent and the bridge would never start it.
   const sendChainLeg = (Leg: ChainLeg, Proposal: AiMotionProposal): "sent" | "skipped" | "failed" => {
-    if (SceneFreshnessIssue(Proposal.scene, LatestSceneRef.current)) return "failed";
+    // (A newer scene: the leg goes with it; sendTargetPose and the servo send swap it in, SceneToSend.)
     const Gripper = servosRef.current.gripper;
     const GripperChanges = (Raw: number) => ChangingServoTargets([{ name: "gripper" as ServoName, targetRaw: Raw }], { gripper: Gripper.targetRaw }).length > 0;
     if (Leg.Kind === "gripper") {
       if (!GripperChanges(Leg.TargetRaw)) return "skipped";
       // Sent now, not after the slider throttle, so the command range holds it (as for any approved gripper step).
       const Opening = rawToFraction(Gripper, Leg.TargetRaw) > rawToFraction(Gripper, Gripper.presentRaw);
-      if (!updateServo("gripper", Leg.TargetRaw, true, Proposal.scene, Opening ? false : Boolean(Proposal.sceneCarry))) return "failed";
+      // A close runs with the task's grip strength (lib/GripStrength.ts).
+      const Grip = GripForMove(rawToFraction(Gripper, Gripper.presentRaw), rawToFraction(Gripper, Leg.TargetRaw));
+      if (!updateServo("gripper", Leg.TargetRaw, true, Proposal.scene, Opening ? false : Boolean(Proposal.sceneCarry), Grip)) return "failed";
+      if (Grip) NoteGripSent(Grip);
       // An opening ends a close; narrowing to a GRASP PLAN's 50-60% is not one. A close notes where the tip is.
       NoteTaskGripperMove(rawToFraction(Gripper, Gripper.targetRaw), rawToFraction(Gripper, Leg.TargetRaw));
       return "sent";
@@ -6204,20 +7623,20 @@ function App() {
   // about the jaws low beside the task object, where the tip stopped. Issues:
   // it is not sent.
   const chainLegIssues = (Leg: ChainLeg, Proposal: AiMotionProposal): string[] => {
-    const SceneIssue = SceneFreshnessIssue(Proposal.scene, LatestSceneRef.current);
-    if (SceneIssue) return [SceneIssue];
+    // (A newer scene is not an issue: the leg is sent with it, SceneToSend.)
     const Live = servosRef.current;
     const Base = Proposal.guard ?? null;
     const Guard = Base && !Base.Held && TaskGripperClosedRef.current && rawToFraction(Live.gripper, Live.gripper.presentRaw) >= HeldFraction
       ? { ...Base, Held: true } : Base;
     if (Leg.Kind === "gripper") {
-      const Issues: string[] = [];
+      // The jaw's swing into a measured object and the chain's rule about the jaws low beside the task object are
+      // estimates, warnings at the proposal (AiProposalValidation): logged here, never a refusal of the approved leg.
       const Swept = GripperSweepReason(currentAngles(Live), angleFromRawValue(Live.gripper, Leg.TargetRaw), Guard);
-      if (Swept) Issues.push(Swept);
+      if (Swept) pushLog("warn", `Sent anyway: ${Swept}`);
       const Here = ChainGripperHereReason(rawToFraction(Live.gripper, Live.gripper.targetRaw), Leg.Fraction, mirrorDisplayPoint(LiveTip().Tip),
         Guard?.TaskPrism && !Guard.Held ? { Prism: Guard.TaskPrism, Label: Guard.TaskLabel } : null);
-      if (Here) Issues.push(Here);
-      return Issues;
+      if (Here) pushLog("warn", `Sent anyway: ${Here}`);
+      return [];
     }
     const Seeded = { ...seededServos(Live, Proposal.snapSeed), gripper: Live.gripper };
     const TipOnly: AiMotionProposal = { ...Proposal, chain: null, servoTargets: [] };
@@ -6253,7 +7672,7 @@ function App() {
     const Epoch = LastMotionEpochRef.current, FirstCommand = CommandsSentRef.current + 1;
     const Sent = Issues.length || !Proposal ? "failed" : sendChainLeg(Leg, Proposal);
     const Result: ChainLegResult = Sent === "failed" ? "not-sent" : Sent;
-    const Why = Issues.length ? Issues.join(" ") : Sent === "failed" ? CommandFailureRef.current ?? "the bridge or arm is not ready" : null;
+    const Why = Issues.length ? Issues.join(" ") : Sent === "failed" ? NotSentClause(CommandFailureRef.current) : null;
     if (Run) { Run.Results[1] = Result; Run.Why = Why; }
     recordSessionEvent("chain_leg", { leg: 2, of: 2, kind: Leg.Kind, result: Result, why: Why,
       gripper_raw: Leg.Kind === "gripper" ? Leg.TargetRaw : null, target_cm: Leg.Kind === "tip" ? mirrorDisplayPoint(Leg.Target) : null,
@@ -6274,7 +7693,7 @@ function App() {
     }
     if (Chain.EndsTask && aiTaskRef.current) {
       ChainProposalRef.current = null;
-      StopTaskWithReason(`it used all ${MAX_AI_TASK_STEPS} motions allowed for one task; the last one, a chained motion, was sent${Result === "sent" ? "" : Result === "skipped" ? " (its second part had nothing to do)" : ` only in part: its second part was not sent (${compactOutputText(Why ?? "", 120)})`}.`,
+      StopTaskWithReason(`it used all ${TaskStepLimit()} motions allowed for one task; the last one, a chained motion, was sent${Result === "sent" ? "" : Result === "skipped" ? " (its second part had nothing to do)" : ` only in part: its second part was not sent (${compactOutputText(Why ?? "", 120)})`}.`,
         "Check where the arm ended up, then send a new task if the job is not finished.", "step_limit");
       return;
     }
@@ -6346,8 +7765,8 @@ function App() {
     if (Sent === "failed") {
       ChainRunRef.current = null;
       ChainProposalRef.current = null;
-      const Reason = `the approved motion could not be sent: ${CommandFailureRef.current ?? "the bridge or arm is not ready"}.`;
-      if (Task) StopTaskWithReason(Reason, "Connect the arm with torque on, then send the task again.");
+      const Reason = NotSentText(CommandFailureRef.current);
+      if (Task) StopTaskWithReason(Reason, NotSentAdvice(CommandFailureRef.current));
       else setAiLastReply(`Not sent: ${Reason}`);
       return;
     }
@@ -6370,11 +7789,11 @@ function App() {
     if (Continues && Task) {
       LastTaskMotionRef.current = { Step: Task.step, StartTip: Live.Tip, Target: Approved.target,
         ServoTargets: [{ name: "gripper", targetRaw: Approved.chain!.TargetRaw }], Snap: taskMotionSnap(Approved), Record: motionRecord(Approved), Chain: Run,
-        Planned: Approved.planned && !Approved.appRun, AppRun: Boolean(Approved.appRun), FollowsPlan: Boolean(Approved.appRun || Approved.followsPlan) };
+        Planned: Approved.planned && !Approved.appRun, AppRun: Boolean(Approved.appRun), FollowsPlan: Boolean(Approved.appRun || Approved.followsPlan),
+        BridgeEvent: LastBridgeEventRef.current };
       const nextTask: AiTaskState = { ...Task, step: Task.step + 1 };
       aiTaskRef.current = nextTask;
       setAiTask(nextTask);
-      pushLog("info", `Task loop: chained motion approved, will re-prompt after ${Together ? "it has" : "both parts have"} settled`);
     } else {
       // No check-in follows (the task's last motion): nothing may read the motion before it as this one.
       LastTaskMotionRef.current = null;
@@ -6387,18 +7806,31 @@ function App() {
     // Both legs are out (the first had nothing to do): nothing is left to wait for.
     if (EndsTask && Task) {
       ChainProposalRef.current = null;
-      StopTaskWithReason(`it used all ${MAX_AI_TASK_STEPS} motions allowed for one task; the last one was sent.`,
+      StopTaskWithReason(`it used all ${TaskStepLimit()} motions allowed for one task; the last one was sent.`,
         "Check where the arm ended up, then send a new task if the job is not finished.", "step_limit");
       return;
     }
     finishChainOutsideTask(null);
   };
 
+  AutoApproveRef.current = AutoApprove;
+  // The auto-approve: the newest approveAiMotion (it reads this render's aiProposal) once the card has shown a moment.
+  useEffect(() => {
+    if (!AutoApprove || !aiProposal || aiBusy || aiSettleWait || ControlMode !== "Ai") return;
+    const Timer = window.setTimeout(() => {
+      pushLog("info", "Auto-approve: approving the offered move");
+      recordSessionEvent("auto_approve", { motion: motionRecord(aiProposal) });
+      void ApproveAiMotionRef.current();
+    }, 800);
+    return () => window.clearTimeout(Timer);
+  }, [AutoApprove, aiProposal, aiBusy, aiSettleWait, ControlMode]);
+
   const approveAiMotion = async () => {
     const Proposal = aiProposal;
     if (!Proposal || selfCalRunningRef.current || ControlModeRef.current !== "Ai") return;
+    // A newer scene is no collision: the move's checks against the scene only warn (AiProposalValidation), so it goes.
     const SceneIssue = SceneFreshnessIssue(Proposal.scene, LatestSceneRef.current);
-    if (SceneIssue) { NotSentApproved(Proposal, [SceneIssue]); return; }
+    if (SceneIssue) pushLog("warn", "The scene changed since this move was checked: it is sent with the newest scene.");
     // A relative move was planned from the tip at proposal time. If the arm has
     // moved since, the same delta lands somewhere the user was never shown.
     const Live = LiveTip();
@@ -6443,7 +7875,7 @@ function App() {
       if (ShiftCm > 0.3 || TurnDeg > 1) {
         const Shown = { ...Resnapped, approvalNote: "The arm's limits changed since this was proposed: the target moved, check it and approve again." };
         setAiDisplayedProposal(Shown);
-        setAiDisplayedIssues([]);
+        setAiDisplayedIssues(ShownChecks(Again));
         setAiProposal(Shown);
         setAiStatus("Target changed with the arm's limits: approve again to send it");
         return;
@@ -6480,10 +7912,20 @@ function App() {
     const SentAtEpoch = LastMotionEpochRef.current;
     const FirstCommand = CommandsSentRef.current + 1;
     let sentTarget = false;
+    // A contact advance goes as one only to a bridge that has it (lib/ContactAdvance.ts); to any other, the plain move.
+    // And a tip move along a push-in plan's line toward its stop (lib/GraspPlan.ts IsPushInAdvance) goes as one whatever
+    // the proposal says: the way into the object is never run at the throttle's speed with nothing watching it.
+    const PushPlan = TaskGripperClosedRef.current ? null : TaskObjectRef.current?.Plan?.Reach.Plan ?? null;
+    const AsContactAdvance = Approved.hasTargetMotion && ContactBridgeRef.current
+      && (Boolean(Approved.untilContact) || IsPushInAdvance(PushPlan, mirrorDisplayPoint(Live.Tip), mirrorDisplayPoint(Approved.target)));
     if (Approved.hasTargetMotion) {
       updateTarget(Approved.target);
-      sentTarget = sendTargetPose(Approved.target, "AI motion", null, Approved.scene, Boolean(Approved.sceneCarry));
+      sentTarget = sendTargetPose(Approved.target, "AI motion", null, Approved.scene, Boolean(Approved.sceneCarry), AsContactAdvance);
     }
+    // Back to Home (lib/GraspRetry.ts): the bridge's Home, one command for every joint (its own certified route, the gripper
+    // closing once the arm is there), as the Home button sends it; the target pose follows, as there.
+    const SentHome = Boolean(Approved.home) && sendCommand({ type: "go_home" });
+    if (SentHome) updateTarget({ ...HOME_MODEL_TARGET_CM });
     // Only a servo that would change is sent: a restated one would start a
     // second move, which the bridge refuses while the first runs.
     const CurrentRaw = Object.fromEntries(SERVO_ORDER.map(Name => [Name, servosRef.current[Name].targetRaw]));
@@ -6491,25 +7933,31 @@ function App() {
     const ServoMoves = ChangingServoTargets(Approved.servoTargets, CurrentRaw);
     // Sent now, not after the slider throttle: a deferred send fell outside
     // this range, so the bridge's refusal of it never reached the task.
-    const SentServos = ServoMoves.map((proposal) => updateServo(proposal.name, proposal.targetRaw, true, Approved.scene,
+    // A gripper close runs with the task's grip strength (lib/GripStrength.ts).
+    const GripSent = ServoMoves.some(Item => Item.name === "gripper")
+      ? GripForMove(rawToFraction(Gripper, Gripper.presentRaw), rawToFraction(Gripper, ServoMoves.find(Item => Item.name === "gripper")!.targetRaw)) : null;
+    const SentServos = Approved.home ? ServoMoves.map(() => SentHome) : ServoMoves.map((proposal) => updateServo(proposal.name, proposal.targetRaw, true, Approved.scene,
       proposal.name === "gripper" && rawToFraction(servosRef.current.gripper, proposal.targetRaw) > rawToFraction(servosRef.current.gripper, servosRef.current.gripper.presentRaw)
-        ? false : Boolean(Approved.sceneCarry)));
-    const Sent = sentTarget || SentServos.some(Boolean);
+        ? false : Boolean(Approved.sceneCarry), proposal.name === "gripper" ? GripSent : null));
+    const Sent = sentTarget || SentHome || SentServos.some(Boolean);
     ApprovedCommandsRef.current = { First: FirstCommand, Last: CommandsSentRef.current };
-    const GripperMove = ServoMoves.find(Item => Item.name === "gripper");
+    // (Home brings the gripper to its saved value: no close of the task's; the re-measure starts the grasp over.)
+    const GripperMove = Approved.home ? undefined : ServoMoves.find(Item => Item.name === "gripper");
     if (GripperMove && SentServos[ServoMoves.indexOf(GripperMove)]) {
+      if (GripSent) NoteGripSent(GripSent);
       // An opening ends a close; narrowing to a GRASP PLAN's 50-60% above the object is not one. A close notes where the tip is.
       NoteTaskGripperMove(rawToFraction(Gripper, Gripper.targetRaw), rawToFraction(Gripper, GripperMove.targetRaw));
     }
-    recordSessionEvent("approve", { motion: motionRecord(Approved), target_sent: sentTarget, sent: Sent,
+    recordSessionEvent("approve", { motion: motionRecord(Approved), target_sent: sentTarget, sent: Sent, ...(Approved.home ? { home_sent: SentHome } : {}),
       task: aiTaskRef.current?.task ?? null, step: aiTaskRef.current?.step ?? null });
     if (aiTaskRef.current) {
       const Point = mirrorDisplayPoint(Approved.target), Snapped = taskMotionSnap(Approved);
       TaskMotionsRef.current = [...TaskMotionsRef.current, `- Motion ${aiTaskRef.current.step}${Approved.appRun ? " (the app's planned NEXT STEP, proposed by the app without asking you)"
         : Approved.planned ? " (the app's planned NEXT STEP)" : ""}: `
-        + (Approved.hasTargetMotion ? `tip to X ${formatAiPromptNumber(Point.x)}, Y ${formatAiPromptNumber(Point.y)}, Z ${formatAiPromptNumber(Point.z)} cm, wrist ${formatAiPromptNumber(Approved.wristPitchTarget)} deg` : "no tip move")
+        + (Approved.home ? "all the way back to Home (every joint to its saved Home pose) after a failed grasp attempt"
+          : Approved.hasTargetMotion ? `tip to X ${formatAiPromptNumber(Point.x)}, Y ${formatAiPromptNumber(Point.y)}, Z ${formatAiPromptNumber(Point.z)} cm, wrist ${formatAiPromptNumber(Approved.wristPitchTarget)} deg` : "no tip move")
         + (Snapped ? SnapMotionNote(Snapped) : "")
-        + (ServoMoves.length ? `; ${ServoMoves.map(Item => `${Item.name} to raw ${Item.targetRaw}`).join(", ")}` : "")].slice(-MAX_AI_TASK_STEPS);
+        + (ServoMoves.length && !Approved.home ? `; ${ServoMoves.map(Item => `${Item.name} to raw ${Item.targetRaw}`).join(", ")}` : "")].slice(-MAX_AI_TASK_STEPS);
       if (Approved.appRun) AppStepsSinceModelRef.current = [...AppStepsSinceModelRef.current, { Step: aiTaskRef.current.step, ...Approved.appRun }];
     }
 
@@ -6520,6 +7968,9 @@ function App() {
     } else if (Approved.hasTargetMotion) {
       setAiStatus(sentTarget ? "AI motion approved and sent" : "AI motion approved in preview");
       pushLog(sentTarget ? "ok" : "info", sentTarget ? "AI motion approved" : "AI target staged");
+    } else if (Approved.home) {
+      setAiStatus(SentHome ? "Home approved and sent" : "Home approved in preview");
+      pushLog(SentHome ? "ok" : "info", SentHome ? "Back to Home approved" : "Home staged");
     } else {
       setAiStatus("AI slider change approved");
       pushLog("ok", "AI direct slider change approved");
@@ -6529,7 +7980,7 @@ function App() {
     setAiDisplayedIssues([]);
 
     if (TaskEndsAfterApprovalRef.current && aiTaskRef.current) {
-      StopTaskWithReason(`it used all ${MAX_AI_TASK_STEPS} motions allowed for one task${Sent ? "; the last one was sent" : ", and the last one could not be sent"}.`,
+      StopTaskWithReason(`it used all ${TaskStepLimit()} motions allowed for one task${Sent ? "; the last one was sent" : ", and the last one could not be sent"}.`,
         "Check where the arm ended up, then send a new task if the job is not finished.", "step_limit");
       return;
     }
@@ -6540,14 +7991,21 @@ function App() {
     if (aiContinueOnApproveRef.current && aiTaskRef.current) {
       aiContinueOnApproveRef.current = false;
       if (!Sent) {
-        StopTaskWithReason(`the approved motion could not be sent: ${CommandFailureRef.current ?? "the bridge or arm is not ready"}.`,
-          "Connect the arm with torque on, then send the task again.");
+        StopTaskWithReason(NotSentText(CommandFailureRef.current), NotSentAdvice(CommandFailureRef.current));
         return;
       }
       LastTaskMotionRef.current = { Step: aiTaskRef.current.step, StartTip: Live.Tip,
         Target: Approved.hasTargetMotion ? Approved.target : null, ServoTargets: ServoMoves,
         Snap: Approved.hasTargetMotion ? taskMotionSnap(Approved) : null, Record: motionRecord(Approved), Planned: Approved.planned && !Approved.appRun,
-        AppRun: Boolean(Approved.appRun), FollowsPlan: Boolean(Approved.appRun || Approved.followsPlan) };
+        AppRun: Boolean(Approved.appRun), FollowsPlan: Boolean(Approved.appRun || Approved.followsPlan),
+        UntilContact: AsContactAdvance, BridgeEvent: LastBridgeEventRef.current };
+      // A retreat's motion (lib/GraspRetry.ts) comes on top of the task's motion limit.
+      if (Approved.recovery) GraspRetryRef.current = RecoveryApproved(GraspRetryRef.current);
+      // The retreat's Home is on its way: a retry is used, and the check-in after it is the re-measure.
+      if (Approved.home && Approved.homeStep) {
+        GraspRetryRef.current = HomeSent(GraspRetryRef.current);
+        recordSessionEvent("grasp_retry", { phase: "home_sent", rehomes: GraspRetryRef.current.Rehomes, task: aiTaskRef.current.task, task_step: aiTaskRef.current.step });
+      }
       const nextTask: AiTaskState = {
         ...aiTaskRef.current,
         step: aiTaskRef.current.step + 1,
@@ -6555,21 +8013,21 @@ function App() {
       aiTaskRef.current = nextTask;
       setAiTask(nextTask);
       setAiSettleWait({ approvedAt: Date.now(), epoch: SentAtEpoch, startedAt: null });
-      pushLog("info", "Task loop: motion approved, will re-prompt after it starts and settles");
     }
   };
+  ApproveAiMotionRef.current = approveAiMotion;
 
   const blockAiMotion = () => {
     recordSessionEvent("block", { motion: motionRecord(aiProposal ?? aiDisplayedProposal),
       task: aiTaskRef.current?.task ?? null, step: aiTaskRef.current?.step ?? null });
     // Blocking a task motion vetoes the whole loop, not just this step, and
     // any revision still being asked for.
-    if (EndAiTask("the proposed motion was blocked.", "block", { Status: "AI motion blocked" })) pushLog("info", "Task loop stopped by block");
+    // One message per block: a task's end says it in the reply; a lone proposal's block in the header status.
+    const Ended = EndAiTask("the proposed motion was blocked.", "block", { Status: "Task stopped", Quiet: true });
     setAiProposal(null);
     setAiDisplayedProposal(null);
     setAiDisplayedIssues([]);
-    setAiStatus("AI motion blocked");
-    pushLog("info", "AI motion blocked");
+    if (!Ended) setAiStatus("AI motion blocked");
   };
 
   const aiMotionDisplay = aiDisplayedProposal ?? aiProposal;
@@ -6617,6 +8075,14 @@ function App() {
   );
 
   const aiSnapNote = aiMotionDisplay ? approvalSnapNote(aiMotionDisplay) : null;
+  // The grip strength the offered gripper close will run with (lib/GripStrength.ts), for the approval card; null: none sent.
+  const aiGripNote = (() => {
+    const Target = aiMotionDisplay?.chain ? aiMotionDisplay.chain.TargetRaw : aiMotionDisplay?.servoTargets.find(Item => Item.name === "gripper")?.targetRaw;
+    if (Target == null) return null;
+    const Choice = aiTask ? TaskGrip : ResolveGripStrength({ Setting: GripStrengthSetting });
+    return CloseGrip(Choice, rawToFraction(servos.gripper, servos.gripper.presentRaw), rawToFraction(servos.gripper, Target), BridgeGripVersionRef.current)
+      ? GripChoiceText(Choice) : null;
+  })();
 
   // Hand guiding: the Motion panel's button and strip (lib/HandGuide.ts).
   function HandGuideContext() {
@@ -6629,36 +8095,194 @@ function App() {
   // Beside Hand guide (calibrated, idle): calibrate again, as wide as an icon (the Motion panel keeps its height).
   const GuideRecalibrate = !GuideActive && GuideButton.Label === "Hand guide";
   const GuideStrip = HandGuideStrip(HandGuideState);
+  // The Motion and calibration panels' protection card. A confirmed stall or overload stays on it after Hold, with Clear fault:
+  // the bridge refuses every move until then, so the same move is not sent into the same block again (2026-11-08).
+  const AcknowledgePending = socketState === "live" && Boolean(ProtectionState.Acknowledge);
+  const ProtectionCard = (
+    <div className={`protection-status ${ProtectionState.Reason || AcknowledgePending ? "tripped" : ""}`} role="status"><ShieldX size={15} /><div>
+      <strong>{socketState !== "live" ? "Protection offline" : !ProtectionState.Loaded ? "Protection update pending" : ProtectionState.Reason ? ProtectionState.CoastConfirmed ? "Protection tripped · coasting" : "Torque-off unconfirmed" : AcknowledgePending ? "Clear fault to move again" : "Motor guard ready"}</strong>
+      <small>{ProtectionState.Reason || (AcknowledgePending ? "" : ProtectionState.Loaded ? `${ProtectionState.Hottest === null ? "Temperature pending" : `${ProtectionState.Hottest} °C peak`} · thermal / stall / feedback` : "Load the updated bridge to enable automatic coast")}</small>
+      {AcknowledgePending && <>
+        <small className="protection-acknowledge">{ProtectionState.Acknowledge}. Check it moves freely, then clear the fault: until then no move is sent.</small>
+        <button type="button" className="protection-clear" onClick={() => {
+          if (sendCommand({ type: "clear_fault" })) pushLog("info", `Clear fault sent: ${ProtectionState.Acknowledge}`);
+        }}>Clear fault</button>
+      </>}
+    </div></div>
+  );
   // While guiding, Coast says it drops the arm (as the emergency stop does); its accessible name stays "Coast".
-  const CoastDrops = torque ? CoastWarning(HandGuideState) : null;
+  const CoastDrops = ScopeHasPrimary && ScopeHolding && torque ? CoastWarning(HandGuideState) : null;
+  const OtherArmList = SecondArms ? Object.values(SecondArms) : [];
+  const TwoArms = OtherArmList.length > 0;
+  const EmergencyStopTip = TwoArms
+    ? "Turns torque off on every joint of BOTH arms at once and ends any AI task or calibration. The arms go limp and drop; they stay off until you press Connect."
+    : "Turns torque off on every joint at once and ends any AI task or calibration. The arm goes limp and drops; it stays off until you press Connect.";
+  const AnyArmConnected = armConnected || OtherArmList.some(Arm => Arm.Connected);
+  // Offline or tripped: the live readouts dim (not live: the last values the arm reported), and Send, Home, Set Home and
+  // Hand guide are disabled with this reason first in their tooltip (Coast/Hold too while offline). The bridge refuses
+  // them anyway; this only makes it visible. Emergency stop and Stop and hold are never disabled.
+  const ReadoutsStale = socketState !== "live" || !armConnected;
+  const MoveOfflineReason = socketState !== "live" ? `Start the bridge to move the ${TwoArms ? "arms" : "arm"}.`
+    : !AnyArmConnected ? `Connect the ${TwoArms ? "arms" : "arm"} to move ${TwoArms ? "them" : "it"}.` : null;
+  const MoveTripReason = socketState === "live" && (ProtectionState.Reason || ProtectionState.Acknowledge)
+    ? "Motor protection stopped the arm: clear the fault in Motion before moving." : null;
+  const MoveBlockReason = MoveOfflineReason ?? MoveTripReason;
+  // An arm's setup (components/ArmSetupDrawer.tsx), opened from its card, its attention line and Settings, so it is never
+  // hunted for. It and Settings never show together (they would cover each other).
+  const RevealArmSetup = (Arm: string) => {
+    SetSettingsOpen(false);
+    SetArmSetupOpen(Arm);
+    window.setTimeout(() => {
+      const Section = document.querySelector<HTMLElement>(`[data-arm-setup="${Arm}"]`);
+      if (!Section) return;
+      Section.dataset.attention = "true";
+      window.setTimeout(() => { delete Section.dataset.attention; }, 1600);
+    }, 60);
+  };
+  // The Joints panel's arm: the right arm's own panel, or another arm's joints on the same sliders (lib/SecondArm.ts
+  // ArmServoStates: its own limits and readings), each slider a checked joint move for that arm.
+  const JointsOther = JointsArm ? SecondArms?.[JointsArm] ?? null : null;
+  const OtherServos = useMemo(() => {
+    if (!JointsOther) return null;
+    const Drafts: Partial<Record<ServoName, number>> = {};
+    for (const [Name, Draft] of Object.entries(ArmDrafts[JointsOther.Arm] ?? {}) as [ServoName, { Raw: number; At: number }][]) {
+      // A drag shows until the bridge's target catches up (or for 1.5 s, if the move was refused).
+      if (Draft && Date.now() - Draft.At < 1500 && JointsOther.Servos[Name].TargetRaw !== Draft.Raw) Drafts[Name] = Draft.Raw;
+    }
+    return ArmServoStates(JointsOther, Drafts) as Record<ServoName, ServoState>;
+  }, [JointsOther, ArmDrafts]);
 
   // Glareshield lamps: the handful of facts worth seeing without reading a panel.
   const LinkLost = SerialLinkDown && socketState === "live";
+  // The right arm as the top bar, the panels' scope and Arm setup see it (lib/SecondArm.ts PrimaryArm), beside the others.
+  const RightArm = PrimaryArm({ Connected: socketState === "live" && armConnected, Port: selectedPort, Torque: torque, Status: status,
+    Moving: RouteActive, LinkDown: LinkLost, Trip: ProtectionState.Reason, CoastConfirmed: ProtectionState.CoastConfirmed,
+    Acknowledge: AcknowledgePending ? ProtectionState.Acknowledge : "", MotionFault: null, ZeroPose: GetCadAlignment().Verified,
+    HandGuide: HandGuideState.On ? "guide" : HandGuideState.Calibrating ? "calibrate" : null, Setup: PrimarySetupState,
+    Temperatures: ProtectionState.Temperatures, Servos: servos });
+  const DeckArms = TwoArms ? [...OtherArmList, RightArm] : [];
+  // The top bar's Connect arms result, per arm (lib/ConnectArms.ts): connected, connecting, its setup, its adapter, its port.
+  const ConnectArmLines = socketState === "live" ? ConnectLines(TwoArms ? DeckArms : [RightArm], PortListingState, ConnectReplyState, performance.now()) : [];
+  const ConnectArmsTip = AnyArmConnected
+    ? (TwoArms ? "Disconnects both arms and pauses automatic reconnection. This releases torque: support the arms first."
+      : "Disconnects the arm and pauses automatic reconnection. This releases torque: support the arm first.")
+    : `${TwoArms ? "Connects the right arm on its own adapter, then the left arm on its own once its setup is done" : "Connects the arm on its own adapter"}`
+      + " (each found by its USB serial: no port to pick). Connecting does not move an arm."
+      + (ConnectArmLines.length ? ` Now: ${ConnectArmLines.map(Line => Line.Text).join("; ")}.` : "")
+      + (ThisPc ? "" : " From another device they never connect by themselves.");
+  const ArmById = (Id: string) => Id === PrimaryArmId ? RightArm : SecondArms?.[Id] ?? null;
+  const ScopeArmList = DeckArms.filter(Arm => MotionScope === "both" || MotionScope === Arm.Arm);
+  // One line per arm in scope that needs attention before it can be used: Hold not offered (its offsets), its setup,
+  // or why its moves wait. Each opens that arm's setup.
+  const ArmAttention = ScopeArmList.map(Arm => {
+    const Hold = Arm.Connected && !Arm.Torque ? HoldBlockOf(Arm) : null;
+    const Text = Hold ?? SetupText(Arm) ?? (!Arm.Primary && Arm.Connected ? ArmMoveBlock(Arm) : null);
+    return Text ? { Arm, Text } : null;
+  }).filter((Each): Each is { Arm: ArmState; Text: string } => Each !== null);
+  const OtherFault = OtherArmList.find(Arm => Arm.Trip || Arm.MotionFault || Arm.Acknowledge) ?? null;
+  // Current position for another arm alone (the selector's): its joint angles. Both, or the right arm: the right arm's tip.
+  const PositionOther = MotionScope !== "both" && MotionScope !== PrimaryArmId ? SecondArms?.[MotionScope] ?? null : null;
+  // Target and Send are the right arm's (Cartesian moves are the primary's on the bridge): with another arm alone chosen,
+  // they wait and say so.
+  const TargetElsewhere = TwoArms && !ScopeHasPrimary && !IkOther
+    ? `Targets and Send move the right arm only: the ${SecondArms?.[MotionScope]?.Label ?? "other arm"} moves by its joints (the Joints panel) and Home. Pick Right or Both in the top bar to use them.` : null;
   const Annunciators = [
     { Label: "BRIDGE", State: socketState === "live" ? "LIVE" : "LOCAL", Lit: socketState === "live" ? "go" : "off",
       Title: socketState === "live" ? "The bridge is streaming arm state" : "No bridge connection" },
-    { Label: "ARM", State: LinkLost ? "LINK LOST" : armConnected ? "ONLINE" : "OFFLINE",
+    // Two arms: each arm's link and torque are on its own card (ArmDeck); one arm: its lamps, as before.
+    ...(TwoArms ? [] : [{ Label: "ARM", State: LinkLost ? "LINK LOST" : armConnected ? "ONLINE" : "OFFLINE",
       Lit: LinkLost ? "alarm" : armConnected ? "go" : "off",
       Title: LinkLost ? status : armConnected ? `Serial link open on ${selectedPort || "the saved port"}` : "The arm is not connected" },
     { Label: "TORQUE", State: HandGuideState.On ? "GUIDE" : HandGuideState.Calibrating ? "CALIB" : torque ? "HOLD" : "COAST",
       Lit: HandGuideState.On || HandGuideState.Calibrating ? "alarm" : torque ? "lamp" : "off",
       Title: HandGuideState.On ? "Hand guiding: the arm carries its own weight; any fault makes it go limp"
-        : HandGuideState.Calibrating ? "Calibrating hand guiding" : torque ? "Servos are holding their position" : "Servos are free to move by hand" },
-    { Label: "ROUTE", State: RouteActive ? "RUN" : "IDLE", Lit: RouteActive ? "lamp" : "off",
-      Title: RouteActive ? "A checked route is running" : "No route is running" },
-    { Label: "FAULT", State: ProtectionState.Reason ? "TRIP" : "CLEAR", Lit: ProtectionState.Reason ? "alarm" : "off",
-      Title: ProtectionState.Reason || "No motor or motion fault" },
+        : HandGuideState.Calibrating ? "Calibrating hand guiding" : torque ? "Servos are holding their position" : "Servos are free to move by hand" }]),
+    { Label: "ROUTE", State: RouteActive || OtherArmList.some(Arm => Arm.Moving) ? "RUN" : "IDLE", Lit: RouteActive || OtherArmList.some(Arm => Arm.Moving) ? "lamp" : "off",
+      Title: RouteActive ? "A checked route is running" : OtherArmList.some(Arm => Arm.Moving) ? "The left arm is moving" : "No route is running" },
+    { Label: "FAULT", State: ProtectionState.Reason || OtherFault?.Trip ? "TRIP" : AcknowledgePending ? "ACK" : OtherFault ? "FAULT" : "CLEAR",
+      Lit: ProtectionState.Reason || AcknowledgePending || OtherFault ? "alarm" : "off",
+      Title: ProtectionState.Reason ? `${TwoArms ? "Right arm: " : ""}${ProtectionState.Reason}`
+        : AcknowledgePending ? `${TwoArms ? "Right arm: c" : "C"}lear fault to move again: ${ProtectionState.Acknowledge}`
+        : OtherFault ? `${ArmName(OtherFault)} arm: ${OtherFault.Trip?.Reason || OtherFault.MotionFault || `clear fault to move again: ${OtherFault.Acknowledge}`}`
+        : "No motor or motion fault" },
   ];
+
+  // Space is Stop and hold, from anywhere except a field that takes text (an input, textarea or contenteditable, where it
+  // types a space): over a focused button (which Space would otherwise press again: Send, Home, Approve), a checkbox, a
+  // slider, the 3D view, and with Settings, the calibration panel or any other panel open. Caught on window in the capture
+  // phase, before anything else sees it; its keyup is swallowed too, so no focused button activates on release. It sends
+  // only what the Stop and hold button sends. (No Emergency stop key.)
+  const StopKeyRef = useRef(StopAndHold);
+  StopKeyRef.current = StopAndHold;
+  useEffect(() => {
+    let SpaceTaken = false;
+    const Key = (Event: KeyboardEvent) => {
+      if (Event.key !== " " || Event.ctrlKey || Event.metaKey || Event.altKey) return;
+      if (TakesText(Event.target) || TakesText(document.activeElement)) return;
+      Event.preventDefault(); Event.stopPropagation();
+      SpaceTaken = true;
+      if (!Event.repeat) StopKeyRef.current();
+    };
+    const KeyUp = (Event: KeyboardEvent) => {
+      if (Event.key !== " " || !SpaceTaken) return;
+      SpaceTaken = false; Event.preventDefault(); Event.stopPropagation();
+    };
+    // A move button (Send, Hold/Coast, Home, Set Home, Hand guide, Approve) clicked with the mouse lets go of focus, so no
+    // key can press it again.
+    const Click = (Event: MouseEvent) => {
+      const Button = (Event.target as Element | null)?.closest?.("[data-move-button]");
+      if (Button instanceof HTMLElement && Event.detail > 0) window.setTimeout(() => { if (document.activeElement === Button) Button.blur(); }, 0);
+    };
+    window.addEventListener("keydown", Key, true); window.addEventListener("keyup", KeyUp, true); window.addEventListener("click", Click, true);
+    return () => { window.removeEventListener("keydown", Key, true); window.removeEventListener("keyup", KeyUp, true); window.removeEventListener("click", Click, true); };
+  }, []);
 
   const CanvasSelectJoint = UseLatestCallback(SelectJoint);
   const CanvasJointChange = UseLatestCallback((Name: ServoName, Raw: number) => { updateServo(Name, Raw); });
-  const CanvasCaptureAlignment = UseLatestCallback(CaptureCadReference);
+  // CAD reference alignment (Settings, Calibration): the 3D view shows the CAD zero pose while it is on, and Settings records
+  // it. Closing Settings leaves it, so the view never stays on the reference pose with nothing on screen to leave it by.
+  const RecordCadReference = async () => {
+    SetCadReferenceRecording(true);
+    try { if (await CaptureCadReference()) SetCadReference(false); } finally { SetCadReferenceRecording(false); }
+  };
+  useEffect(() => { if (!SettingsOpen && !ArmSetupOpen) SetCadReference(false); }, [SettingsOpen, ArmSetupOpen]);
+  useEffect(() => { if (SettingsOpen) SetArmSetupOpen(null); }, [SettingsOpen]);
+  // A command from Arm setup for one arm: the right arm's as the page's own (no "arm"), Hold refused here too while its
+  // offsets are not 0 (the bridge refuses it as well); the others' through SendArmCommand.
+  const SendForArm = (Id: string, Message: Record<string, unknown>): boolean => {
+    if (Id !== PrimaryArmId) return SendArmCommand(Id, Message);
+    if (Message.type === "toggle_torque") {
+      if (Message.enable === true) {
+        const Block = HoldBlockOf(RightArm);
+        if (Block) { setStatus(Block); pushLog("warn", Block); return false; }
+      } else HomeRetryRef.current = null;
+      EndPendingChain(Message.enable === true ? "Hold" : "Coast");
+    }
+    return sendCommand(Message);
+  };
+  const ArmSetupArm = TwoArms && ArmSetupOpen ? ArmById(ArmSetupOpen) ?? DeckArms[0] ?? null : null;
   const CanvasTargetDragStart = UseLatestCallback(BeginTargetEdit);
   const CanvasTargetDragEnd = UseLatestCallback(FinishTargetEdit);
   const CanvasTargetChange = UseLatestCallback(PreviewVisualTarget);
   const CanvasProposalJoints = useMemo(() => aiProposalIkPreview ? sceneJointsFromDisplayJoints(aiProposalIkPreview.joints)
     : AiDirectServoPreviewAngles ? sceneJointsFromDisplayJoints(forwardDisplayKinematics(AiDirectServoPreviewAngles)) : undefined,
   [aiProposalIkPreview, AiDirectServoPreviewAngles]);
+  const CanvasOtherArms = useMemo(() => SecondArms ? Object.values(SecondArms).map(ArmViewOf) : null, [SecondArms]);
+  // Another arm's target in the 3D view (Manual, the Target panel's arm): the target where that arm stands (its frame
+  // shifted by the mounts' pan offset, lib/OtherArmTarget.ts) and its previewed pose as a ghost on its mount. The target
+  // is placed by the Target panel's numbers there, not dragged.
+  const CanvasOtherTargetKey = ControlMode === "Manual" && IkOther && OtherTarget
+    ? JSON.stringify([ArmSide(IkOther), OtherTarget, OtherPreviewNow?.UrdfRadians ?? null, OtherPreviewNow?.Reachable ?? true]) : "";
+  const CanvasOtherTarget = useMemo(() => {
+    if (!CanvasOtherTargetKey || !IkOther || !OtherTarget) return null;
+    const Side = ArmSide(IkOther), Live = ((RobotFrame?.ControlledArm as string) === "Left" ? "Left" : "Right") as "Left" | "Right";
+    const Point = proposalDisplayPointCm(InLiveFrame(OtherTarget, MountShiftCm(Side, Live)));
+    return { Side, Target: { ...Point, wristPitch: OtherTarget.wristPitch }, UrdfRadians: OtherPreviewNow?.UrdfRadians ?? null,
+      Reachable: OtherPreviewNow?.Reachable ?? true };
+  }, [CanvasOtherTargetKey]);
+  // The 3D view's rings and bright labels: the arms the top bar's selector has chosen, by mount side.
+  const SelectedSidesKey = TwoArms ? (MotionScope === "both" ? DeckArms.map(ArmSide) : [ArmSide(ArmById(MotionScope) ?? RightArm)]).sort().join(",") : "";
+  const CanvasSelectedSides = useMemo(() => SelectedSidesKey ? SelectedSidesKey.split(",") as ("Left" | "Right")[] : null, [SelectedSidesKey]);
 
   return (
     <div className="app-shell dashboard-app" data-mode={ControlMode} data-scanlines={DisplaySettings.ScanLines}>
@@ -6672,6 +8296,8 @@ function App() {
           </div>
         </div>
 
+        {/* Two arms: the arm selector, a card per arm with its state and setup (components/ArmDeck.tsx). */}
+        {TwoArms && <ArmDeck Arms={DeckArms} Scope={MotionScope} OnScope={ChooseArmScope} OnSetup={RevealArmSetup} />}
         <div className="annunciators" role="status" aria-label="Annunciator panel">
           {Annunciators.map((Lamp) => (
             <div className="annunciator" key={Lamp.Label} data-lit={Lamp.Lit} title={Lamp.Title}>
@@ -6681,35 +8307,33 @@ function App() {
         </div>
 
         <div className="topbar-actions">
-          <button className="emergency-button topbar-emergency" onClick={emergencyShutoff}>
+          <button className="emergency-button topbar-emergency" data-tip={EmergencyStopTip} onClick={emergencyShutoff}>
             <OctagonAlert size={17} /><span>{EmergencyStopLabel(HandGuideState)}</span>
           </button>
           <div className={`connection-pill ${socketState}`}>
             {socketState === "live" ? <Wifi size={15} /> : <WifiOff size={15} />}
             <span>{socketState === "live" ? "Bridge live" : "Local"}</span>
           </div>
-          <select
-            className="port-select"
-            value={selectedPort}
-            title="Serial port"
-            onChange={(event) => setSelectedPort(event.target.value)}
-            onFocus={() => void loadPorts()}
-          >
-            <option value="">{ports.length ? "Select port" : "No port"}</option>
-            {ports.map((port) => (
-              <option key={port} value={port}>{port}</option>
-            ))}
-          </select>
-          {!ThisPc && RemoteRefusal && !AccessCardOpen && <button className="chip-button access-chip" aria-label="Locked" title={RemoteRefusal.Text}
+          {/* Each arm's connect result (no port picker: each adapter is found by its USB serial; Settings, Advanced
+              keeps a port override for odd cases). An arm whose setup is not done opens it. */}
+          {ConnectArmLines.length > 0 && <div className="connect-arms-result" role="status" aria-label="Arm connections"
+            data-summary={ConnectSummary(ConnectArmLines)} data-tip={`${ConnectArmLines.map(Line => Line.Text).join(". ")}.`}>
+            {ConnectArmLines.map(Line => Line.Setup
+              ? <button type="button" key={Line.Arm} className="connect-arm-line" data-arm={Line.Arm} data-arm-side={ArmSide(ArmById(Line.Arm) ?? RightArm)} data-state={Line.State}
+                  aria-label={`${Line.Name} arm: setup needed, open its setup`} onClick={() => RevealArmSetup(Line.Arm)}>
+                  <b>{Line.Name}</b> {ConnectWord[Line.State]}</button>
+              : <span key={Line.Arm} className="connect-arm-line" data-arm={Line.Arm} data-arm-side={ArmSide(ArmById(Line.Arm) ?? RightArm)} data-state={Line.State}><b>{Line.Name}</b> {ConnectWord[Line.State]}</span>)}
+          </div>}
+          {!ThisPc && RemoteRefusal && !AccessCardOpen && <button className="chip-button access-chip" aria-label="Locked" data-tip={`${RemoteRefusal.Text} Click to enter the arm password.`}
             onClick={() => { AccessCardDismissedRef.current = false; SetAccessCardOpen(true); }}>
             <KeyRound size={15} /><span>Locked</span>
           </button>}
-          <button className="chip-button" title={armConnected ? "Support the arm before disconnecting; this releases torque"
-            : ThisPc ? "Connect the arm" : "Connect the arm (from another device it never connects by itself)"} disabled={BridgeRestarting && !armConnected} onClick={() => armConnected ? DisconnectArm() : void connectAll()}>
+          <button className="chip-button connect-arms-button" data-tip={ConnectArmsTip}
+            disabled={BridgeRestarting && !AnyArmConnected} onClick={() => AnyArmConnected ? DisconnectArm() : void connectAll()}>
             <PlugZap size={16} />
-            <span>{armConnected ? "Disconnect" : "Connect"}</span>
+            <span>{TwoArms ? (AnyArmConnected ? "Disconnect arms" : "Connect arms") : AnyArmConnected ? "Disconnect" : "Connect"}</span>
           </button>
-          <button className="icon-button" title="Restart bridge" disabled={BridgeRestarting} onClick={() => void restartBridge()}>
+          <button className="icon-button" aria-label="Restart bridge" data-tip="Restarts the bridge program so it loads code changes. Disconnect the arm first; motion does not resume by itself." disabled={BridgeRestarting} onClick={() => void restartBridge()}>
             <RotateCcw size={18} />
           </button>
         </div>
@@ -6718,9 +8342,13 @@ function App() {
       <DashboardLayout Mode={ControlMode} OnModeChange={ChangeControlMode}
         OnSettings={() => SetSettingsOpen(Previous => !Previous)} SettingsOpen={SettingsOpen}
         Left={<>
-          <DashboardSection SectionId="AiControl" Title="AI Control" Mode={ControlMode} Detail={aiStatus} Hidden={ControlMode !== "Ai"} ClassName="ai-panel">
+          <DashboardSection SectionId="AiControl" Title="AI Control" Mode={ControlMode} Detail={aiStatus} Hidden={ControlMode !== "Ai"} ClassName="ai-panel"
+            Actions={TwoArms ? <ArmScopeChip Arms={[RightArm]} Note="AI tasks move the right arm (the top bar's selector does not change that); Stop and hold stops every arm." /> : undefined}>
             <AiCompanion Model={aiModel} Busy={aiBusy} Moving={RouteActive} Waiting={Boolean(aiSettleWait)}
-              HasProposal={Boolean(aiMotionDisplay)} Fault={ProtectionState.Reason || null} Status={aiStatus} />
+              HasProposal={Boolean(aiMotionDisplay)} Fault={ProtectionState.Reason || null} Status={aiStatus}
+              Action={aiActionLine && !(aiLastReply && ReplyIsActionLine(aiLastReply, aiActionLine)) ? aiActionLine : null} />
+            <AiContextMeter Usage={AiContextUsage} Window={aiContextLength ?? OllamaOptions.NumCtx} Choice={AutoCompactSetting}
+              Compactions={AiCompactions.Count} LastCompaction={AiCompactions.Last} />
             {CameraGateBanner ? (
               // Stays until a later capture passes the camera check.
               <div className="camera-gate-banner" role="alert">
@@ -6733,30 +8361,82 @@ function App() {
                 aria-label="AI task"
                 value={aiInput}
                 placeholder="Describe a task or movement"
-                disabled={aiBusy}
+                title={QueueMode ? "A task is running: what you send waits for the AI's next check-in" : undefined}
+                data-queue-mode={QueueMode || undefined}
                 onChange={(event) => setAiInput(event.target.value)}
               />
-              <button className="icon-button" title="Send to AI" disabled={aiBusy || !aiInput.trim() || !aiModel}>
+              <button className="icon-button" aria-label="Send to AI" data-tip={QueueMode
+                ? "Queues your message: the task goes on, and the AI reads it at its next check-in. Stop task still stops at once."
+                : "Sends your task to the AI. It answers or proposes a move, and nothing moves until you press Approve."}
+                disabled={!aiInput.trim() || !aiModel || (!QueueMode && aiBusy)}>
                 {aiBusy ? <Loader2 size={18} className="spin" /> : <MessageSquare size={18} />}
               </button>
               <button type="button" className="icon-button" aria-label="Reset AI context"
-                title="Reset AI context: end any task and forget the conversation and the notepad" onClick={ResetAiContext}>
+                data-tip="Ends any task and clears the AI's conversation, notepad and object estimate. The next message starts fresh." onClick={ResetAiContext}>
                 <Eraser size={18} />
               </button>
+              {/* The framework the next task runs on: Settings > AI framework's own choice, its gates unchanged. Under the
+                  task box; beside it when the column is short (AiFrameworkPicker.css). */}
+              <AiFrameworkPicker Skills={Skills} OnOpenSettings={() => SetSettingsOpen(true)} />
             </form>
+            {/* QUEUED MESSAGES (lib/QueuedMessages.ts): typed during the task, waiting for the AI's next check-in. */}
+            {QueuedMessages.length ? (
+              <div className="ai-queue" data-count={QueuedMessages.length}>
+                <span className="ai-queue-count">{QueuedMessages.length} queued for the next check-in</span>
+                <ul aria-label="Queued messages">
+                  {QueuedMessages.map(Each => (
+                    <li key={Each.Id} className="ai-queue-chip">
+                      <span>{Each.Text}</span>
+                      <button type="button" aria-label={`Remove queued message: ${Each.Text}`} data-tip="Removes this message before the AI reads it."
+                        onClick={() => RemoveQueued(Each.Id)}><X size={12} /></button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {QueueSent ? (
+              <div className="ai-queue-sent" role="status">
+                Sent to {QueueSent.Where}: {QueueSent.Texts.map(Text => `"${Text}"`).join(", ")}
+              </div>
+            ) : null}
+            <label className="ai-auto-approve" data-tip="Approves every move the AI offers by itself, after the same checks as the Approve button. Stop and hold still stops it.">
+                <input type="checkbox" aria-label="Auto-approve" checked={AutoApprove} onChange={Event => {
+                  const On = Event.target.checked;
+                  SetAutoApprove(On);
+                  try { localStorage.setItem("SO101.AutoApprove", String(On)); } catch { /* Storage optional. */ }
+                }} />
+                Auto-approve
+              </label>
 
             <div className="ai-route-status" role="status">{AiRouteStatus}</div>
+            {AiCaptureLine && <div className="ai-capture-line" role="status" data-warn={AiCaptureLine.Warn || undefined}
+              title={AiCaptureLine.Tip}>{AiCaptureLine.Text}</div>}
             {aiTask || aiSettleWait || aiBusy ? (
               <div className="ai-task-strip">
                 <span>
                   {taskRecording ? <span className="ai-task-rec" title="Webcam is being recorded until the task ends">REC</span> : null}
-                  {aiTask ? `Task loop: motion ${aiTask.step}/${MAX_AI_TASK_STEPS}` : aiSettleWait ? "Approved motion" : "AI request"}
+                  {aiTask ? `Task loop: motion ${aiTask.step}/${TaskStepLimit()}` : aiSettleWait ? "Approved motion" : "AI request"}
                   {aiSettleWait?.Chain ? ` · chained motion, part ${aiSettleWait.Chain.Part} of 2: waiting for it to settle`
                     : aiSettleWait ? " · waiting for motion to settle" : aiBusy ? " · waiting for AI" : " · awaiting approval"}
                 </span>
-                <button type="button" onClick={() => stopAiTask()}>Stop task</button>
+                <button type="button" data-tip="Ends the AI task loop and drops any AI reply on its way; a chained move's second part is not sent. A move already running keeps going: use Stop and hold." onClick={() => stopAiTask()}>Stop task</button>
               </div>
             ) : null}
+
+            {/* The skills frameworks (lib/Skills.ts): where the bridge's skill run is, while it runs and after it ends (in the
+                framework whose skill policy ran it only), under the name of the framework that ran it; here, with the task
+                it runs (Aaran 2026-11-22: out of the Motion panel, into the AI column). Its detail: components/SkillDetail.tsx.
+                The Emergency stop and Stop and hold stay where they are and end a run too. */}
+            {Skills && (Skills.Busy || (Skills.State !== "idle" && SkillPolicyOf(GetAiFramework()) === (Skills.Policy || "smolvla"))) && <div className="bottle-demo-strip skills-strip" role="group" aria-label="Skill run" data-state={Skills.State} data-policy={Skills.Policy || "smolvla"}>
+              <span role="status" aria-live="polite" title={Skills.History.join("\n") || undefined}><b>{AiFrameworkLabel(FrameworkOfSkillPolicy(Skills.Policy))}</b> {SkillsLine(Skills)}</span>
+              <SkillPhases Skills={Skills} />
+              <SkillDetail Skills={Skills} />
+              {Skills.View && <SkillView View={Skills.View} Url={`${API_URL}/skills/view.jpg`} Policy={SkillPolicyLabels[SkillPolicyOf(FrameworkOfSkillPolicy(Skills.Policy))!]} />}
+              {Skills.Busy && <div className="button-grid" data-camera-keep-clear="true">
+                <button type="button" className="action-button danger" onClick={() => sendCommand({ type: "skill", action: "stop" })}
+                  data-tip="Ends the skill run: the arm holds where it is. Stop and hold does the same.">Stop skill run</button>
+              </div>}
+            </div>}
 
             {aiTargetEstimateVisual ? (
               <div className="ai-target-estimate">
@@ -6773,7 +8453,7 @@ function App() {
 
             <div className={`ai-approval-box ${aiMotionDisplay ? "ready" : "idle"}`}>
               {aiMotionDisplay && <div className="ai-motion-copy">
-                <h2>{aiMotionDisplay.planned ? "App's planned step" : "Proposed target"}</h2>
+                <h2>{aiMotionDisplay.home ? "Back to Home" : aiMotionDisplay.planned ? "App's planned step" : "Proposed target"}</h2>
                 <div className="coordinate-grid">
                   {coordinateTiles(futurePoint).map((item) => (
                     <div className="coordinate-tile" key={item.axis}>
@@ -6793,7 +8473,7 @@ function App() {
                     <b>dZ {signedCm(futureDelta.up)}</b>
                   </div>
                 </div>
-                {aiMotionDisplay?.servoTargets.length ? (
+                {aiMotionDisplay?.servoTargets.length && !aiMotionDisplay.home ? (
                   <div className="servo-proposal-grid">
                     {aiMotionDisplay.servoTargets.map((item) => (
                       <div className="servo-proposal-tile" key={item.name}>
@@ -6815,7 +8495,9 @@ function App() {
                     </ol>
                   </div>
                 ) : null}
-                {aiMotionDisplay && !aiMotionDisplay.hasTargetMotion ? (
+                {aiMotionDisplay?.home ? (
+                  <span data-home-step="true">Every joint goes to its saved Home pose (the Home button's route); the object is measured again from there.</span>
+                ) : aiMotionDisplay && !aiMotionDisplay.hasTargetMotion ? (
                   <span>No XYZ target move requested.</span>
                 ) : (
                   <span>
@@ -6832,8 +8514,8 @@ function App() {
                   </span>
                 ) : null}
                 {aiDisplayedIssues.length ? (
-                  <span className="ai-issue-text">
-                    IK check: {compactOutputText(aiDisplayedIssues.join(" "), 120)}
+                  <span className="ai-issue-text" title={aiDisplayedIssues.join(" ")}>
+                    {aiProposal ? "App warning" : "App check"}: {compactOutputText(aiDisplayedIssues.join(" "), 240)}
                   </span>
                 ) : null}
                 {aiSnapNote ? (
@@ -6843,6 +8525,7 @@ function App() {
                     Approval uses the nearest possible adjusted target.
                   </span>
                 ) : null}
+                {aiGripNote ? <span className="ai-snap-note" data-grip-strength={aiTask ? TaskGrip.Level : GripStrengthSetting}>{aiGripNote}</span> : null}
                 {aiMotionDisplay?.approvalNote ? (
                   <span className="ai-issue-text" data-planned-step={aiMotionDisplay.planned ? "true" : undefined}>{aiMotionDisplay.approvalNote}</span>
                 ) : null}
@@ -6854,18 +8537,18 @@ function App() {
               </div>}
               {aiProposal ? (
                 <div className="ai-approval-actions" data-camera-keep-clear="true">
-                  <button className="action-button primary" onClick={approveAiMotion}>
+                  <button className="action-button primary" data-move-button="" data-tip="Sends the proposed move, shown in the 3D view, to the arm. It is refused if the arm has moved since a relative move was planned." onClick={approveAiMotion}>
                     <Check size={17} />
                     <span>Approve</span>
                   </button>
-                  <button className="action-button danger" onClick={blockAiMotion}>
+                  <button className="action-button danger" data-tip="Rejects this move without sending it and ends the AI task loop, with any revision still being asked for." onClick={blockAiMotion}>
                     <ShieldX size={17} />
                     <span>Block</span>
                   </button>
                 </div>
               ) : aiMotionDisplay ? (
                 <div className="ai-approval-actions single" data-camera-keep-clear="true">
-                  <button className="action-button danger" onClick={blockAiMotion}>
+                  <button className="action-button danger" data-tip="Removes the shown move from this panel and ends any AI task loop. Nothing moves." onClick={blockAiMotion}>
                     <ShieldX size={17} />
                     <span>Clear</span>
                   </button>
@@ -6875,6 +8558,7 @@ function App() {
               )}
             </div>
 
+            {/* The reply, unless it only repeats the action line Clancy's card shows. */}
             {aiLastReply && <AiReply Text={aiLastReply} />}
           </DashboardSection>
           <DashboardSection SectionId="AiStatistics" Title="AI Statistics" Mode={ControlMode} Detail={aiBusy ? "working" : "session"} Hidden={ControlMode !== "Ai"}>
@@ -6888,13 +8572,14 @@ function App() {
               <span>{status}</span>
             </div>
             <div className="compact-group" hidden={ControlMode === "Ai"}>
-              <button className="chip-button" onClick={setCurrentTarget}>
+              <button className="chip-button" data-tip={IkOther ? `Moves the ${IkOther.Label}'s target to where its tip is now, wrist angle included. The arm does not move.`
+                : "Moves the target to where the arm's tip is now, wrist angle included. The arm does not move."} onClick={setCurrentTarget}>
                 <Target size={16} />
                 <span>Set Current</span>
               </button>
-              <button className="chip-button" onClick={toggleElbow}>
+              <button className="chip-button" data-tip={`Switches the ${IkOther ? `${IkOther.Label}'s ` : ""}planned pose between elbow up and elbow down (now ${IkOther?.Ik?.Elbow ?? elbowMode}). It changes the preview and the next Send; the arm does not move.`} onClick={toggleElbow}>
                 <RotateCcw size={16} />
-                <span>Elbow {elbowMode}</span>
+                <span>Elbow {IkOther?.Ik?.Elbow ?? elbowMode}</span>
               </button>
             </div>
           </div>
@@ -6905,65 +8590,148 @@ function App() {
             SelectedJoint={SelectedJoint} SelectedAxis={SelectedAxis} Servos={servos} OnSelectJoint={CanvasSelectJoint}
             OnJointChange={ControlMode === "Manual" && !GuideActive ? CanvasJointChange : undefined}
             angles={angles}
-            previewAngles={ControlMode === "Ai" ? aiProposalIkPreview?.angles ?? AiDirectServoPreviewAngles ?? angles : ikPreview.angles}
+            previewAngles={ControlMode === "Ai" ? aiProposalIkPreview?.angles ?? AiDirectServoPreviewAngles ?? angles : CanvasOtherTarget ? angles : ikPreview.angles}
             proposalAngles={ControlMode === "Ai" ? undefined : aiProposalIkPreview?.angles ?? AiDirectServoPreviewAngles ?? undefined}
-            alignmentRecorded={GetCadAlignment().Verified}
-            canCaptureAlignment={armConnected && !torque && CadCompatibleRef.current}
-            onCaptureAlignment={CanvasCaptureAlignment}
+            Reference={CadReference}
             joints={renderJoints}
             previewJoints={renderPreviewJoints}
-            previewReachable={ControlMode === "Ai" ? aiProposalIkPreview?.reachable ?? true : ikPreview.reachable}
+            previewReachable={ControlMode === "Ai" ? aiProposalIkPreview?.reachable ?? true : CanvasOtherTarget ? CanvasOtherTarget.Reachable : ikPreview.reachable}
             proposalJoints={CanvasProposalJoints}
             proposalReachable={aiProposalIkPreview?.reachable ?? true}
             proposalTarget={renderProposalTarget}
             proposalEffectiveWristPitch={aiProposalIkPreview?.effectiveWristPitch}
             targetWristPitchReachable={targetWristPitchReachable}
             effectiveWristPitch={targetEffectiveWristPitch}
-            pitchGuide={ControlMode === "Ai" ? NoPitchGuide : PitchGuide?.Key === PitchGuideKey ? PitchGuide.Segments : null}
-            target={ControlMode === "Ai" && renderProposalTarget ? renderProposalTarget : visualTarget}
+            pitchGuide={ControlMode === "Ai" || CanvasOtherTarget ? NoPitchGuide : PitchGuide?.Key === PitchGuideKey ? PitchGuide.Segments : null}
+            target={ControlMode === "Ai" && renderProposalTarget ? renderProposalTarget : CanvasOtherTarget ? CanvasOtherTarget.Target : visualTarget}
             TargetVisible={ControlMode === "Manual" || !!renderProposalTarget}
-            TargetReadOnly={ControlMode === "Ai" || GuideActive}
+            TargetReadOnly={ControlMode === "Ai" || GuideActive || !!CanvasOtherTarget}
+            OtherTarget={CanvasOtherTarget}
             targetEstimate={aiTargetEstimateVisual}
             objectBox={aiObjectBoxVisual}
             targetEditing={TargetEditing}
             targetSnapping={TargetSnapping}
+            routeReady={ControlMode === "Manual" && !CanvasOtherTarget && RoutePrePlan === "ready"}
             onTargetDragStart={CanvasTargetDragStart}
             onTargetDragEnd={CanvasTargetDragEnd}
             onTargetChange={CanvasTargetChange}
+            OtherArms={CanvasOtherArms}
+            SelectedSides={CanvasSelectedSides}
           />
           <HudNotice Messages={log} />
         </>}
         Joints={
-          <DashboardSection SectionId="Joints" Title="Joints" Mode={ControlMode} Detail="raw position" ClassName="servo-panel-card">
-            <BotDiagnostics Servos={servos} Temperatures={ProtectionState.Temperatures} TemperatureLimitC={ProtectionState.LimitC} SelectedJoint={SelectedJoint}
-              Status={socketState !== "live" ? "OFFLINE" : ProtectionState.Reason ? "TRIP" : !ProtectionState.Loaded ? "PENDING" : "NOMINAL"} />
-            <ServoPanel
-              servos={servos}
-              SelectedJoint={SelectedJoint} OnSelectJoint={SelectJoint}
-              onChange={updateServo}
-              onGuiAngleChange={updateServoGuiAngle}
-              onLimitsChange={updateServoLimits}
-              Temperatures={ProtectionState.Temperatures}
-            />
+          <DashboardSection SectionId="Joints" Title="Joints" Mode={ControlMode} ClassName={`servo-panel-card${JointsOther ? " other-arm-joints" : ""}`}
+            Stale={JointsOther ? !JointsOther.Connected : ReadoutsStale}
+            Detail={TwoArms ? undefined : "raw position"}
+            Actions={TwoArms ? <ArmScopeChip Arms={[JointsOther ?? RightArm]} Note={MotionScope === "both"
+              ? `Joints shows one arm at a time: the ${(JointsOther ?? RightArm).Label}, the last one picked. Pick Left or Right in the top bar to switch.`
+              : `Each slider is a checked joint move of the ${(JointsOther ?? RightArm).Label} (the top bar's arm selector).`} /> : undefined}>
+            {JointsOther && OtherServos ? <>
+              {(SetupText(JointsOther) || (JointsOther.Connected && ArmMoveBlock(JointsOther))) && <p className="arm-joints-note" role="status">
+                {JointsOther.Connected && ArmMoveBlock(JointsOther) ? ArmMoveBlock(JointsOther) : SetupText(JointsOther)}</p>}
+              <BotDiagnostics Servos={OtherServos} Temperatures={JointsOther.Temperatures} TemperatureLimitC={ProtectionState.LimitC} SelectedJoint={OtherSelectedJoint}
+                Status={!JointsOther.Connected ? "OFFLINE" : JointsOther.Trip ? "TRIP" : "NOMINAL"} />
+              <ServoPanel
+                servos={OtherServos}
+                SelectedJoint={OtherSelectedJoint} OnSelectJoint={SetOtherSelectedJoint}
+                onChange={(Name, Raw) => MoveArmServo(JointsOther.Arm, Name, Raw)}
+                onGuiAngleChange={() => setStatus(`A GUI angle override is the right arm's only: the ${JointsOther.Label}'s angles come from its zero pose`)}
+                onLimitsChange={(Name, Limits) => {
+                  if (SendArmCommand(JointsOther.Arm, { type: "set_servo_limits", name: Name, min: Limits.min, max: Limits.max, arc_inverted: Limits.arcInverted }))
+                    pushLog("info", `${ArmName(JointsOther)} arm ${Name.replace(/_/g, " ")} limits sent`);
+                }}
+                Temperatures={JointsOther.Temperatures}
+              />
+            </> : <>
+              <BotDiagnostics Servos={servos} Temperatures={ProtectionState.Temperatures} TemperatureLimitC={ProtectionState.LimitC} SelectedJoint={SelectedJoint}
+                Status={socketState !== "live" ? "OFFLINE" : ProtectionState.Reason ? "TRIP" : !ProtectionState.Loaded ? "PENDING" : "NOMINAL"} />
+              <ServoPanel
+                servos={servos}
+                SelectedJoint={SelectedJoint} OnSelectJoint={SelectJoint}
+                onChange={updateServo}
+                onGuiAngleChange={updateServoGuiAngle}
+                onLimitsChange={updateServoLimits}
+                Temperatures={ProtectionState.Temperatures}
+              />
+            </>}
           </DashboardSection>
         }
         Controls={<>
-          <DashboardSection SectionId="CurrentPosition" Title="Current Position" Mode={ControlMode} Detail="tip" ClassName="current-position-panel">
-            {ControlMode === "Manual" && <TipRadar Tip={currentTip} Target={visualTarget} />}
-            <div className="position-grid">
-              {currentPositionTiles.map((item) => (
-                <div className="position-tile" key={item.axis}>
-                  <span>{item.axis}</span>
-                  <strong>{item.unit === "cm" ? formatCm(item.value) : formatTenths(item.value)}</strong>
-                  <small>{item.unit}</small>
-                </div>
+          <DashboardSection SectionId="CurrentPosition" Title="Current Position" Mode={ControlMode} ClassName="current-position-panel" Stale={!PositionOther && ReadoutsStale}
+            Detail={!TwoArms ? "tip" : PositionOther ? "joints" : "tip"}
+            Actions={TwoArms ? <ArmScopeChip Arms={ScopeArmList.length ? ScopeArmList : [RightArm]} Note={PositionOther
+              ? PositionOther.Ik?.Tip ? `The ${PositionOther.Label}'s tip and wrist pitch about its own base (as its target in the Target panel), and its joint angles.`
+                : `The ${PositionOther.Label}'s joint angles from its zero pose. Tip X, Y and Z are the right arm's frame.`
+              : MotionScope === "both" ? "The right arm's tip, and a line for the left arm's joints." : "The right arm's tip and wrist pitch."} /> : undefined}>
+            {PositionOther?.Ik?.Tip ? <>
+              {/* Another arm whose tip the bridge reports (ArmIkVersion): its tip and wrist pitch about its own base, as the
+                  Target panel shows its target, and its joint angles on a line. */}
+              <div className="position-grid arm-tip-grid" data-arm={PositionOther.Arm}>
+                {[...coordinateTiles(proposalDisplayPointCm({ ...PositionOther.Ik.Tip, wristPitch: 0 })).map(Tile => ({ ...Tile, unit: "cm" })),
+                  { axis: "Wrist", value: PositionOther.Ik.TipPitch ?? 0, unit: "deg" }].map(Item => (
+                  <div className="position-tile" key={Item.axis}><span>{Item.axis}</span>
+                    <strong>{Item.unit === "cm" ? formatCm(Item.value) : formatTenths(Item.value)}</strong><small>{Item.unit}</small></div>
+                ))}
+              </div>
+              <p className="arm-position-line" data-arm-side={ArmSide(PositionOther)} data-arm={PositionOther.Arm}>
+                <b>{ArmName(PositionOther).toUpperCase()}</b>{ArmAngleTiles(PositionOther).map(Tile => `${Tile.Label} ${Tile.Value}°`).join(" · ")}</p>
+            </> : PositionOther ? <>
+              {/* Another arm (the selector's): its joint angles from its own zero pose, or why they are not known. */}
+              <div className="position-grid arm-angle-grid" data-arm={PositionOther.Arm}>
+                {ArmAngleTiles(PositionOther).map(Tile => (
+                  <div className="position-tile" key={Tile.Joint}><span>{Tile.Label}</span><strong>{Tile.Value}</strong><small>deg</small></div>
+                ))}
+              </div>
+              {ArmAngleNote(PositionOther) && <p className="arm-position-line" role="status">{ArmAngleNote(PositionOther)}</p>}
+            </> : <>
+              {ControlMode === "Manual" && <TipRadar Tip={currentTip} Target={visualTarget} />}
+              <div className="position-grid">
+                {currentPositionTiles.map((item) => (
+                  <div className="position-tile" key={item.axis}>
+                    <span>{item.axis}</span>
+                    <strong>{item.unit === "cm" ? formatCm(item.value) : formatTenths(item.value)}</strong>
+                    <small>{item.unit}</small>
+                  </div>
+                ))}
+              </div>
+              {MotionScope === "both" && OtherArmList.map(Arm => (
+                <p className="arm-position-line" key={Arm.Arm} data-arm-side={Arm.Mount === "Right" ? "Right" : "Left"} data-arm={Arm.Arm}>
+                  <b>{ArmName(Arm).toUpperCase()}</b>{ArmAngleNote(Arm) ?? ArmAngleTiles(Arm).map(Tile => `${Tile.Label} ${Tile.Value}°`).join(" · ")}</p>
               ))}
-            </div>
+            </>}
           </DashboardSection>
 
-          <DashboardSection SectionId="Target" Title="Target" Hidden={ControlMode === "Ai"} Mode={ControlMode} Detail="centimeters">
+          <DashboardSection SectionId="Target" Title="Target" Hidden={ControlMode === "Ai"} Mode={ControlMode} Detail="centimeters"
+            Actions={TwoArms ? <ArmScopeChip Arms={[IkOther ?? RightArm]} Note={TargetElsewhere ?? (IkOther
+              ? `The ${IkOther.Label}'s target, about its own base: Send moves its tip there.${MotionScope === "both" ? " With Both picked the target is the last single arm's (as Joints); pick Left or Right to switch." : ""}`
+              : SecondArms && Object.values(SecondArms).some(Arm => Arm.Ik) ? `The right arm's target: Send moves its tip there.${MotionScope === "both" ? " With Both picked the target is the last single arm's (as Joints); pick Left or Right to switch." : ""}`
+              : "The target is the right arm's: Cartesian moves are the right arm's only.")} /> : undefined}>
+            {TargetElsewhere && <p className="arm-scope-note" role="status" data-target-elsewhere="true">{TargetElsewhere}</p>}
+            {IkOther && OtherVisualTarget ? <>
+              {/* Another arm's target (ArmIkVersion): its own frame, previewed by the bridge for that arm. */}
+              {OtherPreviewNow && !OtherPreviewNow.Reachable && <p className="warn-text" role="status">
+                {OtherPreviewNow.Ok ? `Blocked: ${OtherPreviewNow.Reason ?? `the ${IkOther.Label} cannot reach this target`}.` : OtherPreviewNow.Status}</p>}
+              <div className="target-grid" data-ik-arm={IkOther.Arm}>
+                {(["x", "y", "z"] as const).map((axis) => (
+                  <label key={axis}>
+                    <span>{axis.toUpperCase()}</span>
+                    <input aria-label={`Target ${axis.toUpperCase()}`} type="number" step="0.001" value={Number(OtherVisualTarget[axis].toFixed(3))}
+                      onKeyDown={Event => { if (Event.key === "Enter") Event.currentTarget.blur(); }}
+                      onChange={(event) => SetOtherVisualTarget({ ...OtherVisualTarget, [axis]: Number(event.target.value) })} />
+                  </label>
+                ))}
+              </div>
+              <label className="wide-field">
+                <span>Wrist pitch</span>
+                <input type="number" step="1" value={Number(OtherVisualTarget.wristPitch.toFixed(1))}
+                  onKeyDown={Event => { if (Event.key === "Enter") Event.currentTarget.blur(); }}
+                  onChange={(event) => SetOtherVisualTarget({ ...OtherVisualTarget, wristPitch: Number(event.target.value || 0) })} />
+                <b>{`${OtherVisualTarget.wristPitch.toFixed(0)} deg`}</b>
+              </label>
+            </> : <>
             {ikPreview.collisionReason && <p className="warn-text" role="status">Blocked: {ikPreview.collisionReason}.</p>}
-            <div className="target-grid">
+            <div className="target-grid" data-ik-arm={PrimaryArmId}>
               {(["x", "y", "z"] as const).map((axis) => (
                 <label key={axis}>
                   <span>{axis.toUpperCase()}</span>
@@ -7009,42 +8777,80 @@ function App() {
                   : `closest ${targetEffectiveWristPitch.toFixed(0)} deg`}
               </b>
             </label>
+            </>}
           </DashboardSection>
 
-          <DashboardSection SectionId="Motion" Title="Motion" Mode={ControlMode} Detail={torque ? "holding" : "coast"}>
+          <DashboardSection SectionId="Motion" Title="Motion" Mode={ControlMode} Detail={TwoArms ? undefined : torque ? "holding" : "coast"}
+            Actions={TwoArms ? <ArmScopeChip Arms={ScopeArmList.length ? ScopeArmList : [RightArm]} Note={MotionScope === "both"
+              ? "Hold/Coast and Home act on both arms; Send moves the right arm; Set Home waits for one arm. Stop and hold always stops every arm."
+              : `Hold/Coast, Home and Set Home act on the ${ArmById(MotionScope)?.Label ?? "arm"} only. Stop and hold always stops every arm.`} /> : undefined}>
+            {ArmAttention.map(({ Arm, Text }) => (
+              <div className="arm-attention" role="status" key={Arm.Arm} data-arm={Arm.Arm} data-arm-side={Arm.Mount === "Left" ? "Left" : "Right"}>
+                <b>{ArmName(Arm).toUpperCase()}</b><span title={Text}>{Text}</span>
+                <button type="button" onClick={() => RevealArmSetup(Arm.Arm)} data-tip={`Opens the ${Arm.Label}'s setup.${Arm.Primary ? "" : " Until it is done, Connect takes the right arm alone."}`}>Set up</button>
+              </div>
+            ))}
             {socketState === "live" && BridgeUpdate && <div className="bridge-update-status" role="status" id="bridge-update-status">
-              <strong>{BridgeUpdate}</strong><small>{armConnected || torque
-                ? "Support the arm and click Disconnect, then load the update."
+              <strong>{BridgeUpdate}</strong><small>{AnyArmConnected || torque
+                ? `Support the ${TwoArms ? "arms" : "arm"} and click Disconnect, then load the update.`
                 : "Load the updated bridge before sending motion."}</small>
-              <button type="button" disabled={armConnected || torque || BridgeRestarting} onClick={() => void restartBridge()}>
+              <button type="button" data-tip="Restarts the bridge so it runs the updated code. Disconnect the arm first; motion does not resume by itself." disabled={AnyArmConnected || torque || BridgeRestarting} onClick={() => void restartBridge()}>
                 {BridgeRestarting ? "Loading bridge update..." : "Load bridge update"}</button>
             </div>}
-            <div className={`protection-status ${ProtectionState.Reason ? "tripped" : ""}`} role="status"><ShieldX size={15} /><div><strong>{socketState !== "live" ? "Protection offline" : !ProtectionState.Loaded ? "Protection update pending" : ProtectionState.Reason ? ProtectionState.CoastConfirmed ? "Protection tripped · coasting" : "Torque-off unconfirmed" : "Motor guard ready"}</strong><small>{ProtectionState.Reason || (ProtectionState.Loaded ? `${ProtectionState.Hottest === null ? "Temperature pending" : `${ProtectionState.Hottest} °C peak`} · thermal / stall / feedback` : "Load the updated bridge to enable automatic coast")}</small></div></div>
+            {ProtectionCard}
+            {TwoArms && BottleDemo && <div className="bottle-demo-strip" role="group" aria-label="Bottle demo" data-state={BottleDemo.State}>
+              <span role="status" aria-live="polite" title={BottleDemo.Plan?.Text || undefined}><b>Bottle demo</b> {BottleDemoLine(BottleDemo)}</span>
+              <div className="button-grid">
+                <button type="button" className="action-button" disabled={BottleDemo.Busy || BottleDemo.Needs.length > 0 || GuideActive}
+                  onClick={() => SendBottleDemo("place")}
+                  data-tip={BottleDemo.Needs.length ? `Not ready: ${BottleDemo.Needs.join("; ")}` : "Plans the demo (the first time takes up to two minutes), folds the left arm out of the way (the wrist up) and moves the right arm's open jaws to where the bottle stands on the desk, on checked routes. Stand the bottle in them, against the fixed (taped) finger."}>
+                  Show where the bottle goes</button>
+                <button type="button" className={`action-button${BottleDemo.State === "placed" ? " primary" : ""}`} disabled={BottleDemo.Busy || BottleDemo.Needs.length > 0 || GuideActive}
+                  onClick={() => SendBottleDemo("start")}
+                  data-tip={BottleDemo.Needs.length ? `Not ready: ${BottleDemo.Needs.join("; ")}` : "Runs the whole demo: the right arm lifts the bottle and holds it up, the left unscrews the cap (squeezing only while it twists), lifts it off and folds back holding it, and the right stands the bottle back. Every move is checked; Stop and hold ends it at once."}>
+                  Open the bottle</button>
+              </div>
+            </div>}
             {GuideStrip && <div className={`protection-status hand-guide-status ${GuideStrip.Tone}`} role="status" aria-live="polite">
               <Hand size={15} /><div><strong>{GuideStrip.Title}</strong><small>{GuideStrip.Detail}</small></div></div>}
             <MotionThrottle Percent={MotionSpeedPercent} OnChange={ChangeMotionSpeed}
               DisabledReason={socketState !== "live" ? "Connect the bridge to set speed"
                 : !SpeedCompatible ? "Reload the bridge to enable speed control" : null} />
             <div className="button-grid">
-              <button hidden={ControlMode === "Ai"} className="action-button primary" onClick={sendTarget} disabled={BridgeRestarting || TargetSnapping || !ikPreview.reachable || GuideActive}
-                aria-describedby={BridgeUpdate ? "bridge-update-status" : undefined}>
+              <button hidden={ControlMode === "Ai"} className="action-button primary" onClick={sendTarget} data-move-button=""
+                disabled={Boolean(MoveBlockReason) || BridgeRestarting || GuideActive || (IkOther ? Boolean(OtherSendBlock(IkOther, OtherPreviewNow)) : TargetSnapping || !ikPreview.reachable || Boolean(TargetElsewhere))}
+                aria-describedby={BridgeUpdate ? "bridge-update-status" : undefined}
+                data-tip={WithReason(MoveBlockReason, TargetElsewhere ?? (GuideActive ? "Press Hold here first" : IkOther
+                  ? OtherSendBlock(IkOther, OtherPreviewNow) ?? `Moves the ${IkOther.Label}'s tip to its target (the Target panel, about its own base) on a checked route.`
+                  : TwoArms ? "Moves the right arm to the target in the 3D view. Needs it connected, Hold on and a reachable target."
+                  : "Moves the arm to the target in the 3D view. Needs the arm connected, Hold on and a reachable target."))}>
                 <Send size={17} />
                 <span>Send</span><i className="hud-code" aria-hidden="true" data-code="EXEC" />
               </button>
-              <button className={`action-button ${CoastDrops ? "danger" : ""}`} onClick={toggleTorque}
-                aria-label={CoastDrops ? "Coast" : undefined} title={CoastDrops?.Title}>
+              <button className={`action-button ${CoastDrops ? "danger" : ""}`} onClick={toggleTorque} disabled={Boolean(ScopeHoldBlock) || Boolean(MoveOfflineReason)}
+                data-move-button="" aria-label={CoastDrops ? "Coast" : undefined} data-tip={MoveOfflineReason ?? ScopeHoldBlock ?? CoastDrops?.Title ?? (!TwoArms ? (torque ? "Turns torque off on every joint so the arm can be moved by hand. Unsupported, it drops: hold it first."
+                  : "Turns torque on so every joint holds where it is. Send needs it on.")
+                  : ScopeHolding ? `Turns torque off on every joint of ${ScopeName} so ${MotionScope === "both" ? "they" : "it"} can be moved by hand. Unsupported, ${MotionScope === "both" ? "they drop" : "it drops"}: hold ${MotionScope === "both" ? "them" : "it"} first.`
+                  : `Turns torque on so every joint of ${ScopeName} holds where it is. Send needs it on.`)}>
                 <PlugZap size={17} />
-                <span>{CoastDrops ? CoastDrops.Text : torque ? "Coast" : "Hold"}</span><i className="hud-code" aria-hidden="true" data-code="PWR" />
+                <span>{CoastDrops ? CoastDrops.Text : ScopeHolding ? "Coast" : "Hold"}</span><i className="hud-code" aria-hidden="true" data-code="PWR" />
               </button>
-              <button className="action-button" onClick={goHome} disabled={GuideActive} title={GuideActive ? "Press Hold here first" : undefined}>
+              <button className="action-button" onClick={goHome} disabled={Boolean(MoveBlockReason) || (GuideActive && ScopeHasPrimary)} data-move-button=""
+                data-tip={WithReason(MoveBlockReason, GuideActive && ScopeHasPrimary ? "Press Hold here first" : TwoArms
+                  ? `Moves every joint of ${ScopeName}, wrist roll and gripper included, to ${MotionScope === "both" ? "each arm's own" : "its"} saved Home on a checked route${ScopeHasPrimary ? " and sets the target there" : ""}.`
+                  : "Moves every joint, wrist roll and gripper included, to the saved Home pose and sets the target there. The gripper closes once the arm arrives.")}>
                 <Home size={17} />
                 <span>Home</span><i className="hud-code" aria-hidden="true" data-code="RTB" />
               </button>
-              <button className="action-button" onClick={setHome} disabled={GuideActive} title={GuideActive ? "Press Hold here first" : undefined}>
+              <button className="action-button" onClick={setHome} disabled={Boolean(MoveBlockReason) || (GuideActive && ScopeHasPrimary) || Boolean(SetHomeBlock)} data-move-button=""
+                data-tip={WithReason(MoveBlockReason, SetHomeBlock ?? (GuideActive && ScopeHasPrimary ? "Press Hold here first" : TwoArms
+                  ? `Saves the ${ScopeHasPrimary ? "right arm" : ScopeName.replace(/^the /, "")}'s current pose as its Home. Refused while it is moving.`
+                  : "Saves the arm's current pose as Home, the pose the Home button moves to. Refused while the arm is moving."))}>
                 <Save size={17} />
                 <span>Set Home</span><i className="hud-code" aria-hidden="true" data-code="MEM" />
               </button>
-              <button className="action-button stop-hold" onClick={StopAndHold}>
+              <button className="action-button stop-hold" data-tip={`${TwoArms ? "Stops every arm's move, whichever arm the top bar has chosen, any calibration and the AI task, and holds both arms where they are with torque on."
+                : "Stops the current move, any calibration and the AI task, and holds the arm where it is with torque on."} Shortcut: Space.`} aria-keyshortcuts="Space" data-key-hint="Space" onClick={StopAndHold}>
                 <ShieldX size={17} />
                 <span>Stop and hold</span><i className="hud-code" aria-hidden="true" data-code="BRK" />
               </button>
@@ -7054,30 +8860,44 @@ function App() {
                 stays empty and ManualHud.css shows its dimmed "reserved" row. */}
             {(ControlMode === "Manual" || GuideActive) && <div className="hand-guide-slot" data-slot="hand-guide">
               {HandGuideState.Version !== null && <div className="hand-guide-pair">
-                <button className={`action-button hand-guide-button ${GuideButton.Primary ? "primary" : ""}`}
+                <button className={`action-button hand-guide-button ${GuideButton.Primary ? "primary" : ""}`} data-move-button=""
                   onClick={() => PressHandGuide(GuideButton)} aria-disabled={GuideButton.DisabledReason !== null}
-                  title={GuideButton.DisabledReason ?? GuideButton.Title}>
+                  disabled={!GuideActive && Boolean(MoveBlockReason)}
+                  data-tip={(!GuideActive ? MoveBlockReason : null) ?? GuideButton.DisabledReason ?? GuideButton.Title}>
                   <Hand size={17} />
                   <span>{GuideButton.Label}</span>
                 </button>
                 {GuideRecalibrate && <button className="hand-guide-recalibrate" aria-label="Calibrate hand guiding again"
                   aria-disabled={GuideButton.DisabledReason !== null} onClick={RecalibrateHandGuide}
-                  title={`Calibrate hand guiding again (calibrated ${HandGuideState.CalibratedAt ?? ""}): after changing a servo, its settings or the zero pose`}>
+                  data-tip={`Calibrate hand guiding again (calibrated ${HandGuideState.CalibratedAt ?? ""}): after changing a servo, its settings or the zero pose`}>
                   <RotateCcw size={14} />
                 </button>}
               </div>}
             </div>}
           </DashboardSection>
 
-
         </>}
       />
 
       {SettingsOpen && <SettingsPanel Settings={DisplaySettings} CameraLocked={selfCal.running || taskRecording} OnChange={ChangeDisplaySettings} OnClose={() => SetSettingsOpen(false)}
-        GraspGapCm={GraspGapCm} OnGraspGapChange={ChangeGraspGap} OnForgetRemotePassword={ThisPc ? undefined : ForgetRemotePassword}
+        GraspGapCm={GraspGapCm} OnGraspGapChange={ChangeGraspGap} WristPreset={WristPresetSetting} OnWristPresetChange={ChangeWristPreset} GripStrength={GripStrengthSetting} OnGripStrengthChange={ChangeGripStrength}
+        AutoCompact={AutoCompactSetting} AutoCompactWindow={aiContextLength ?? OllamaOptions.NumCtx} OnAutoCompactChange={ChangeAutoCompact} OnForgetRemotePassword={ThisPc ? undefined : ForgetRemotePassword}
         CameraStatus={cameraStatus} DepthCameraStatus={depthCameraText} OnReconnectCamera={() => SetCameraReconnectKey(Value => Value + 1)}
         OnPopoutCamera={document.pictureInPictureEnabled ? () => void ToggleCameraPopout() : undefined}
-        OnCalibrate={() => { SetSettingsOpen(false); OpenFloatingCalibration(); }} />}
+        OnCalibrate={() => { SetSettingsOpen(false); OpenFloatingCalibration(); }}
+        /* Two arms: each arm's zero pose (the right arm's CAD reference alignment too) is in its Arm setup; Settings links to it. */
+        CadReference={TwoArms ? undefined : { Active: CadReference, Recorded: GetCadAlignment().Verified, CanRecord: armConnected && !torque && CadCompatibleRef.current,
+          Recording: CadReferenceRecording, OnToggle: () => SetCadReference(Value => !Value), OnRecord: () => void RecordCadReference() }}
+        TrainingDataApiUrl={API_URL} Skills={Skills} OnSkillCommand={sendCommand}
+        ArmSetup={TwoArms ? <ArmSetupLinks Arms={DeckArms} OnOpen={RevealArmSetup} /> : undefined}
+        PortOverride={{ Ports: ports.map(Port => ({ Port, Label: PortOptionLabel(PortListingState, Port) })), Value: PortPicked ? selectedPort : "",
+          OnRefresh: () => void loadPorts(),
+          OnChange: Port => { UserPickedPortRef.current = Boolean(Port); SetPortPicked(Boolean(Port)); setSelectedPort(Port || (PortListingState?.PrimaryPort ?? "")); } }} />}
+      {ArmSetupArm && <ArmSetupDrawer Arms={DeckArms} Open={ArmSetupArm.Arm} OnOpen={SetArmSetupOpen} OnClose={() => SetArmSetupOpen(null)}
+        Replies={ArmReplies} Send={SendForArm} Reference={{ Active: CadReference, OnToggle: () => SetCadReference(Value => !Value) }}
+        Primary={{ OnConnect: () => void connectAll(), OnDisconnect: DisconnectArm, Recording: CadReferenceRecording, OnRecord: () => void RecordCadReference(),
+          RecordBlock: CadCompatibleRef.current ? null : "Restart the bridge to load CAD alignment support." }} />}
+      <ButtonTooltips />
 
       {!ThisPc && AccessCardOpen && <AccessCard Problem={RemoteRefusal} Host={BRIDGE_HOST} OnSubmit={UnlockBridge} OnRetry={() => UnlockBridge(null)}
         OnClose={DismissAccessCard} />}
@@ -7095,15 +8915,32 @@ function App() {
             if (event.target === event.currentTarget) setCalOpen(false);
           }}
         >
-          <div className="cal-panel">
+          <div className="cal-panel" data-method={CalMethod}>
             <div className="cal-header">
               <strong>Camera calibration</strong>
-              <button type="button" className="icon-button" title="Close" onClick={() => setCalOpen(false)}>
+              <button type="button" className="icon-button" aria-label="Close" data-tip="Closes the camera calibration panel." onClick={() => setCalOpen(false)}>
                 <X size={16} />
               </button>
             </div>
+            {/* One method at a time, so the panel fits a 1280 x 720 window: pick it here, then its steps and buttons show.
+                The Emergency stop stays in every one. */}
+            <div className="cal-methods" role="tablist" aria-label="Calibration method">
+              {([["auto", "Automatic", "The arm visits a set of poses and finds the red tape by itself."],
+                ["semi", "Semi-automatic", "The arm visits the same poses; you click the tape at each one."],
+                ["manual", "Manual", "You jog the tip to the table and click it in a frozen frame."]] as const).map(([Method, Label, Tip]) => (
+                <button type="button" role="tab" key={Method} aria-selected={CalMethod === Method} data-tip={Tip}
+                  onClick={() => ChangeCalMethod(Method)}>{Label}</button>
+              ))}
+            </div>
+            {selfCal.running || selfCal.step ? (
+              <div className="selfcal-progress">
+                <span>{selfCal.step}</span>
+                {selfCal.total ? <span>{selfCal.seen} of {selfCal.index} poses saw the marker</span> : null}
+              </div>
+            ) : null}
+            {CalMethod !== "manual" ? (
             <section className="cal-section">
-              <div className="cal-section-title">Automatic</div>
+              {CalMethod === "auto" ? (
               <p className="cal-instructions">
                 Keep the red tape on the gripper tip visible. Press <b>Check marker</b>, then click the red tip
                 in the image to identify it. Yellow outlines are candidates; green marks your selected tip.
@@ -7112,16 +8949,18 @@ function App() {
                 feedback or a motor fault. Keep the workspace clear.
 
               </p>
-              <div className={`protection-status ${ProtectionState.Reason ? "tripped" : ""}`} role="status"><ShieldX size={15} /><div><strong>{socketState !== "live" ? "Protection offline" : !ProtectionState.Loaded ? "Protection update pending" : ProtectionState.Reason ? ProtectionState.CoastConfirmed ? "Protection tripped · coasting" : "Torque-off unconfirmed" : "Motor guard ready"}</strong><small>{ProtectionState.Reason || (ProtectionState.Loaded ? `${ProtectionState.Hottest === null ? "Temperature pending" : `${ProtectionState.Hottest} °C peak`} · thermal / stall / feedback` : "Load the updated bridge to enable automatic coast")}</small></div></div>
+              ) : (
+              <p className="cal-instructions">
+                <b>Semi-automatic</b> moves through the same poses with the same checks, but at each pose the frame
+                freezes and you click the centre of the red tape on the fixed jaw (a magnifier follows the pointer);
+                the arm holds the pose until you click, skip or retake it. Use it when the automatic search misses
+                the tape or picks other red.
+              </p>
+              )}
+              {ProtectionCard}
             <MotionThrottle Percent={MotionSpeedPercent} OnChange={ChangeMotionSpeed}
                 DisabledReason={socketState !== "live" ? "Connect the bridge to set speed"
                   : !SpeedCompatible ? "Reload the bridge to enable speed control" : null} />
-              {selfCal.step ? (
-                <div className="selfcal-progress">
-                  <span>{selfCal.step}</span>
-                  {selfCal.total ? <span>{selfCal.seen} of {selfCal.index} poses saw the marker</span> : null}
-                </div>
-              ) : null}
               {selfCal.report ? (() => {
                 const Report = selfCal.report, Outcome = CalibrationOutcomeOf(Report);
                 return <div className={`selfcal-report ${Outcome.Kind === "saved" ? "ok" : Outcome.Kind === "saved_with_warnings" || Outcome.Kind === "rejected" ? "warn" : "bad"}`}>
@@ -7152,7 +8991,7 @@ function App() {
                 // The calibration in use, whatever run saved it (also after a reload): its warnings and the
                 // only way a calibration is ever rejected, the user's own Reject calibration.
                 <div className={`selfcal-report selfcal-current ${calStatus.quality_problems?.length ? "warn" : ""}`}>
-                  <strong>In use: the calibration fitted at {FittedClock(calStatus.fitted_at) ?? "?"}
+                  <strong>In use: {FittedClock(calStatus.fitted_at) ? `the calibration fitted at ${FittedClock(calStatus.fitted_at)}` : "the saved calibration"}
                     {calStatus.observation_source === "manual" ? " from your clicks" : ""}
                     {calStatus.quality_problems?.length ? `, with ${calStatus.quality_problems.length} warning${calStatus.quality_problems.length === 1 ? "" : "s"}` : ""}</strong>
                   {calStatus.quality_problems?.length ? (
@@ -7166,7 +9005,7 @@ function App() {
                   <div className="cal-actions selfcal-reject">
                     <button type="button" onClick={() => void rejectCalibration(calStatus.fitted_at ?? null)}
                       disabled={calBusy || selfCal.running || !calStatus.can_reject}
-                      title={calStatus.can_reject
+                      data-tip={calStatus.can_reject
                         ? `Restore the calibration this one replaced${calStatus.replaced_fitted_at ? ` (fitted at ${FittedClock(calStatus.replaced_fitted_at)})` : ""}`
                         : "This calibration was saved before rejecting was possible, so it names no calibration to restore"}>
                       Reject calibration
@@ -7179,7 +9018,7 @@ function App() {
                   <span>The calibration fitted at {FittedClock(calStatus.last_rejected.fitted_at) ?? "?"} was rejected; the camera is {calStatus.calibrated ? "on the manual calibration" : "not calibrated"} now.</span>
                 </div>
               ) : null}
-              {RedPreview ? <figure>
+              {CalMethod === "auto" && RedPreview ? <figure>
                 <img ref={RedPreviewImageRef} src={RedPreview} alt="Click the red tape on the gripper tip" style={{ width: "100%", cursor: "crosshair" }}
                   onClick={Event => {
                     if (selfCalRunningRef.current) return;
@@ -7192,38 +9031,40 @@ function App() {
                 <HoverLoupe ElementRef={RedPreviewImageRef} PointRef={RedPreviewPointRef} Watch={RedPreview} Name="Marker preview magnifier" />
                 <figcaption>Click the red tip, then confirm its green outline.</figcaption>
               </figure> : null}
-              <button type="button" className="emergency-button" onClick={emergencyShutoff}>{EmergencyStopLabel(HandGuideState)}</button>
-              {markerCheck.text ? (
+              <button type="button" className="emergency-button" data-tip={EmergencyStopTip} onClick={emergencyShutoff}>{EmergencyStopLabel(HandGuideState)}</button>
+              {CalMethod === "auto" && markerCheck.text ? (
                 <div className={`selfcal-report ${markerCheck.ok === null ? "" : markerCheck.ok ? "ok" : "bad"}`}>
                   <span>{markerCheck.text}</span>
                 </div>
               ) : null}
               <div className="cal-actions">
-                <button
+                {CalMethod === "auto" ? <button
                   type="button"
                   onClick={() => void checkMarker()}
                   disabled={markerCheck.busy || selfCal.running}
-                  title="Look for the marker in the live camera now, without moving the arm"
+                  data-tip="Looks for the red marker in the live camera now, without moving the arm. Then click the red tip in the image to pick it."
                 >
                   {markerCheck.busy ? "Checking" : "Check marker"}
-                </button>
+                </button> : null}
                 {selfCal.running ? (
-                  <button type="button" onClick={stopSelfCalibration}>Stop</button>
-                ) : (<>
+                  <button type="button" data-tip="Stops the calibration run; the arm holds the pose it is in." onClick={stopSelfCalibration}>Stop</button>
+                ) : CalMethod === "auto" ? (
                   <button
                     type="button"
                     className="cal-fit"
                     onClick={() => void runSelfCalibration()}
+                    data-tip="Moves the arm through a set of poses, finds the red tape in the camera at each, then fits and saves the camera calibration. Keep the workspace clear."
                     disabled={calBusy || socketState !== "live" || !armConnected}
                   >
                     Start automatic calibration
                   </button>
+                ) : (<>
                   <button
                     type="button"
                     className="cal-fit"
                     onClick={() => void runSelfCalibration("semi")}
                     disabled={calBusy || socketState !== "live" || !armConnected}
-                    title="The arm visits the same poses; at each one the frame freezes and you click the tape"
+                    data-tip="The arm visits the same poses; at each one the frame freezes and you click the tape. Then it fits and saves the calibration."
                   >
                     Start semi-automatic calibration
                   </button>
@@ -7231,19 +9072,12 @@ function App() {
                 </>)}
               </div>
               <p className="cal-instructions">
-                <b>Semi-automatic</b> moves through the same poses with the same checks, but at each pose the frame
-                freezes and you click the centre of the red tape on the fixed jaw (a magnifier follows the pointer);
-                the arm holds the pose until you click, skip or retake it. Use it when the automatic search misses
-                the tape or picks other red.
-              </p>
-              <p className="cal-instructions">
                 Every run that can compute a camera is <b>saved and applied</b>. Anything that looks wrong (fit error,
                 camera motion during the run, no camera-check baseline, few poses) is listed as a warning with its
                 numbers; only you can reject a calibration, with <b>Reject calibration</b>, which restores the one it replaced.
               </p>
             </section>
-
-            <div className="cal-section-title">Manual</div>
+            ) : (<>
             <p className="cal-instructions">
               Jog the arm so the gripper tip touches the table, click <b>Refreeze</b>, then click the
               tip's exact pixel in the image. Repeat for {calStatus?.recommended_points ?? 6}+ spots spread
@@ -7285,10 +9119,11 @@ function App() {
             </div>
             {calMessage ? <div className="cal-message">{calMessage}</div> : null}
             <div className="cal-actions">
-              <button type="button" onClick={freezeCalFrame} disabled={calBusy}>Refreeze frame</button>
+              <button type="button" data-tip="Takes a new still frame from the camera to click the gripper tip on." onClick={freezeCalFrame} disabled={calBusy}>Refreeze frame</button>
               <button
                 type="button"
                 onClick={() => void calRequest("/calibration/undo")}
+                data-tip="Removes the last point you clicked."
                 disabled={calBusy || !calStatus?.point_count}
               >
                 Undo point
@@ -7296,6 +9131,7 @@ function App() {
               <button
                 type="button"
                 onClick={() => void calRequest("/calibration/clear")}
+                data-tip="Removes every manual calibration point."
                 disabled={calBusy || !calStatus?.point_count}
               >
                 Clear all
@@ -7304,11 +9140,15 @@ function App() {
                 type="button"
                 className="cal-fit"
                 onClick={() => void fitCalibration()}
+                data-tip={`Fits the camera calibration to the clicked points and saves it. Needs ${calStatus?.min_points ?? 4} or more points.`}
                 disabled={calBusy || (calStatus?.point_count ?? 0) < (calStatus?.min_points ?? 4)}
               >
                 Fit
               </button>
+              {selfCal.running ? <button type="button" data-tip="Stops the calibration run; the arm holds the pose it is in." onClick={stopSelfCalibration}>Stop</button> : null}
             </div>
+            <button type="button" className="emergency-button" data-tip={EmergencyStopTip} onClick={emergencyShutoff}>{EmergencyStopLabel(HandGuideState)}</button>
+            </>)}
           </div>
         </div>
       ) : null}

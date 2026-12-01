@@ -1,14 +1,29 @@
 """Measurements with the desk verified unchanged: every recorded box, through 74097be's MeasureBox and this one.
 
-Since the camera may now be checked against the gripper tip with no calibrated desk in view, object_locator
-measures those captures without the desk (DepthGeometry.WorkspaceSurfaces Desk=False) and runs the scene
-tripwire only on desk-verified ones, each object counted once there. A capture whose desk was verified must
-measure exactly as before. 74097be (the code this branch started from) runs here in a process of its own, from
+Since 2026-10-31 object_locator measures every capture without the desk (DepthGeometry.WorkspaceSurfaces Desk=False)
+and the scene tripwire is gone; MeasureBox with the desk (Desk=True) must still measure exactly as before. 74097be (the code this branch started from) runs here in a process of its own, from
 `git archive 74097be "back end"`, on every box the 2026-10-03 and 2026-10-04 /locate records measured (703), with
 the depth, mirroring, calibration and arm pose of its capture: with the automatic supports on (as every capture
 that passed the camera gate is measured) and off, with the arm masked out as recorded and not at all. Key for
-key the results must be equal. So must the scene tripwire's verdict on each recorded locate, on its recorded
-diagnostics and on the ones measured here.
+key the results must be equal. (The old commit's runner still computes its tripwire verdicts, unused since the tripwire
+was deleted on 2026-10-31: kept so the cached old results stay valid.)
+
+Since desk-edge-2026-10-30 (DepthGeometry._DeskEdgeY) one change is allowed, and only where it applies
+(EdgeMeasuredCases): a desk contact refused as in front of DeskFrontEdgeYCm is measured when the desk's edge its own
+frame shows on both sides of the object is within DeskEdgeToleranceCm of it. Among these boxes that is only the
+2026-10-03 "tape" (locate 11, box 2) under the calibration as fitted, the desk 0.7 cm off it, which put the contact at
+Y 25.15: under the live calibration the same box was always measured on the desk (contact Y 25.82), and the edge in
+the frame is immune to that offset. Everything else, the refusals' words included, stays key for key.
+
+Since open-top-rim-2026-11-14 (DepthGeometry._RimCircle, its OpenTop notes) a second change is allowed, and only on the
+boxes named in RimCircleBoxes: an object whose top band is a thin arc at its edge, not a filled top, is centred on that
+arc's circle, not on the arc. Of the 703 boxes these are 22: 20 are the cup holder at the desk's edge (10 cm across,
+called bowl or cup: its far rim was the band, the centre 3-5 cm behind its axis, its size 8.5 x 2.0 to 9.2 x 5.4), and
+2 are one small red box (locate 36, also called card) joined to the torn edge of the bag beside it, which stands higher
+and curves round its left side: the centre was on that edge and is now in the middle of the box. There the centre, the
+footprint's size and bounds and the rim's own keys differ ("centre_method": "rim_circle"), the old centre a radius from
+the new one, and everything else is key for key; under a calibration or arm mask where the arc misses a limit the box
+still measures exactly as before. Every other box, every solid top among them, is unchanged.
 
 The no-desk measurement of the same boxes is reported, not compared: without the desk an object on it is
 measured on the level surface around it, or withheld.
@@ -48,6 +63,24 @@ Root = Path(__file__).resolve().parent
 Days = ("2026-10-03", "2026-10-04")
 OldCommit = "74097be"
 Work = Root / "TestArtifacts" / "DeskMeasureGolden"
+# The cases the desk's measured edge changes (module notes): the 2026-10-03 "tape" under the calibration as fitted.
+EdgeMeasuredCases = {"11|2|fitted|True|none", "11|2|fitted|False|none"}
+# The boxes centred on their rim's circle (module notes), (locate, box): the label the model gave. All but the two of
+# locate 36 are the cup holder.
+RimCircleBoxes = {(0, 4): "bowl", (12, 5): "cup", (14, 5): "bowl", (14, 8): "cup", (20, 5): "cup", (21, 7): "bowl", (26, 7): "cup",
+                  (30, 7): "white bowl", (36, 3): "small red box", (36, 6): "card", (43, 5): "wooden bowl", (44, 6): "white bowl",
+                  (44, 9): "bowl", (44, 12): "wooden bowl", (45, 4): "bowl", (45, 10): "cup", (46, 4): "wooden cup", (47, 6): "wooden bowl",
+                  (47, 10): "cup", (48, 5): "wooden bowl", (52, 4): "bowl", (52, 7): "wooden bowl"}
+# What the rim's circle changes in a result, and what it adds.
+RimMovedKeys = {"x", "y", "size_cm", "bounds_cm"}
+RimOwnKeys = {"centre_method", "rim_radius_cm", "rim_residual_cm", "rim_arc_deg"}
+# Added 2026-11-18 (RulerGrab): a clearly long footprint's turn on the desk. Only added, never
+# changing another key, so the golden compares the rest and checks these come as a pair.
+TurnKeys = {"yaw_deg", "oriented_size_cm"}
+
+
+def WithoutTurn(Measured: dict) -> dict:
+    return {Key: Value for Key, Value in Measured.items() if Key not in TurnKeys}
 
 # The old MeasureBox and tripwire, run against the archive's modules only.
 Runner = r'''
@@ -211,36 +244,49 @@ class DeskMeasureGoldenTests(unittest.TestCase):
     def TestEveryRecordedBoxMeasuresAsBefore(Self):
         Measured = Withheld = 0
         Boxes = {(Case["locate"], Case["item"]) for Case in Self.Boxes}
+        Rims: dict[tuple[int, int], int] = {}
         for Case in Self.Boxes:
             with Self.subTest(case=Case["id"], label=Case["label"]):
-                Self.assertEqual(Self.New[Case["id"]], Self.Old["boxes"][Case["id"]])
+                New, Old = Self.New[Case["id"]], Self.Old["boxes"][Case["id"]]
+                Box = (Case["locate"], Case["item"])
+                if Box in RimCircleBoxes and New.get("centre_method"):
+                    # An open top (module notes): centred on its rim's circle; the old centre was on the rim.
+                    Self.assertEqual((Case["label"], New["centre_method"]), (RimCircleBoxes[Box], "rim_circle"))
+                    # (Measured, or measured and then withheld as mostly the arm: the same either way.)
+                    Self.assertEqual({Key for Key in set(New) | set(Old) if New.get(Key) != Old.get(Key)}, RimMovedKeys | RimOwnKeys)
+                    Radius = New["rim_radius_cm"]
+                    Self.assertTrue(0.6 * Radius <= math.hypot(New["x"] - Old["x"], New["y"] - Old["y"]) <= 1.3 * Radius, (Old, New))
+                    Self.assertTrue(all(After >= Before for After, Before in zip(New["size_cm"], Old["size_cm"])), (Old, New))
+                    Self.assertTrue(all(Size >= round(2 * Radius, 1) - 0.1 for Size in New["size_cm"]), New)
+                    Self.assertEqual((New["bounds_cm"]["min"][2], New["bounds_cm"]["max"][2]), (Old["bounds_cm"]["min"][2], Old["bounds_cm"]["max"][2]))
+                    Rims[Box] = Rims.get(Box, 0) + 1
+                elif Case["id"] in EdgeMeasuredCases:
+                    # Refused only for the old constant edge; now measured on the desk, the same contact and support.
+                    Self.assertIn("in front of the desk's edge (Y 25.5)", Old["error"])
+                    Self.assertTrue(New["ok"] and New["support_branch"] == "desk", New)
+                    Self.assertTrue(DG.BinRimYCm < New["contact_cm"][1] < DG.DeskFrontEdgeYCm, New)
+                    Same = [Key for Key in Old if Key not in ("ok", "error")]
+                    Self.assertEqual({Key: New[Key] for Key in Same}, {Key: Old[Key] for Key in Same})
+                    # The same box under the live calibration: on the desk, as before.
+                    Live = Self.Old["boxes"][Case["id"].replace("|fitted|", "|live|")]
+                    Self.assertTrue(Live["ok"] and Live["support_branch"] == "desk", Live)
+                    Self.assertAlmostEqual(New["z"], Live["z"], delta=0.5)
+                else:
+                    Self.assertIn(len(TurnKeys & set(New)), (0, 2), New)
+                    Self.assertEqual(WithoutTurn(New), Old)
                 if Self.New[Case["id"]]["ok"]:
                     Measured += 1
                 else:
                     Withheld += 1
         Self.assertEqual(len(Boxes), 703, "the 2026-10-03/04 records hold 293 + 410 boxes")
+        Self.assertEqual(set(Rims), set(RimCircleBoxes), "every box named an open top is centred on its rim's circle in some case, and no other")
         print(f"  {len(Boxes)} recorded boxes, {len(Self.Boxes)} cases (2 calibrations x automatic supports on/off x arm masked/not): "
-              f"all equal to {OldCommit} key for key ({Measured} measured, {Withheld} withheld)")
-
-    def TestTheTripwireDecidesAsBefore(Self):
-        # On each recorded locate's own diagnostics, and on its boxes as measured here (automatic supports on, the arm
-        # masked as recorded), with each object counted once (_Distinct): the verdict is the old one.
-        Tripped, Twice = 0, 0
-        for Case in Self.Trips:
-            Mine = [{**Note, **Self.New[Key]} for Note, Key in zip(Case["notes"], Case["measured"])]
-            for Name, Diagnostics in (("recorded", Case["diagnostics"]), ("measured", Mine)):
-                Old = Self.Old["tripwire"][Case["id"] if Name == "recorded" else Case["id"] + "|measured"]
-                New = Locator._SceneTripwire(Diagnostics, Case["camera_check"])
-                with Self.subTest(locate=Case["id"], diagnostics=Name):
-                    Self.assertEqual(list(New) if New else None, Old)
-                Tripped += bool(New)
-                Twice += len(Locator._Distinct(Diagnostics)) < len(Diagnostics)
-        print(f"  tripwire on {len(Self.Trips)} recorded locates, their diagnostics as recorded and as measured here: "
-              f"{Tripped} trips, {Twice} with an object measured twice, every verdict as {OldCommit}'s")
+              f"all equal to {OldCommit} key for key ({Measured} measured, {Withheld} withheld), but the {len(Rims)} open tops' centres and "
+              f"footprints in {sum(Rims.values())} cases (the rim's circle)")
 
     def TestWithoutTheDeskTheDeskIsNoSupport(Self):
         # Reported, not compared: the same boxes measured as if no calibrated desk were in view.
-        Same = Lost = Gained = Changed = 0
+        Same = Lost = Gained = Changed = ZOff = XYOff = 0
         Branches: dict[str, int] = {}
         for Case in Self.Boxes:
             if Case["id"] not in Self.NoDesk:
@@ -257,10 +303,14 @@ class DeskMeasureGoldenTests(unittest.TestCase):
                 Gained += 1
             else:
                 Changed += 1
+            if Old["ok"] and New["ok"]:
+                ZOff += abs(New["z"] - Old["z"]) > 1.0
+                XYOff += math.hypot(New["x"] - Old["x"], New["y"] - Old["y"]) > 1.0
             if New["ok"]:
                 Branches[New["support_branch"]] = Branches.get(New["support_branch"], 0) + 1
         print(f"  without the desk ({len(Self.NoDesk)} cases, live calibration, arm masked): {Same} unchanged, {Lost} no longer measured, "
-              f"{Gained} newly measured, {Changed} measured differently; measured on {Branches}")
+              f"{Gained} newly measured, {Changed} measured differently ({ZOff} base Z and {XYOff} X/Y more than 1 cm off); "
+              f"measured on {Branches}")
 
 
 def load_tests(Loader, Tests, Pattern):

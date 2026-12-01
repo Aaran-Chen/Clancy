@@ -44,8 +44,10 @@ export default function JointDial({ Servo, OnChange }: { Servo: ServoState; OnCh
       <text x="100" y="149" className="dial-value">{trackAngleFromRaw(Servo, Draft ?? Servo.targetRaw).toFixed(1)}°</text>
       <text x="100" y="165" className="dial-caption">{Draft === null ? "ROTATION TARGET" : "RELEASE TO APPLY"}</text>
     </svg>
-    <div className="joint-fine-step"><button type="button" aria-label={`Decrease ${formatName(Servo.name)} one step`} onClick={() => OnChange(fractionToRaw(Servo, Fraction - 1 / Math.max(arcSpan(Servo), 1)))}>−</button>
+    <div className="joint-fine-step"><button type="button" aria-label={`Decrease ${formatName(Servo.name)} one step`}
+      data-tip={`Lowers the ${formatName(Servo.name)} target by one encoder step.`} onClick={() => OnChange(fractionToRaw(Servo, Fraction - 1 / Math.max(arcSpan(Servo), 1)))}>−</button>
       <span>Fine adjust <b>{Draft ?? Servo.targetRaw}</b></span>
-      <button type="button" aria-label={`Increase ${formatName(Servo.name)} one step`} onClick={() => OnChange(fractionToRaw(Servo, Fraction + 1 / Math.max(arcSpan(Servo), 1)))}>+</button></div>
+      <button type="button" aria-label={`Increase ${formatName(Servo.name)} one step`}
+      data-tip={`Raises the ${formatName(Servo.name)} target by one encoder step.`} onClick={() => OnChange(fractionToRaw(Servo, Fraction + 1 / Math.max(arcSpan(Servo), 1)))}>+</button></div>
   </div>;
 }

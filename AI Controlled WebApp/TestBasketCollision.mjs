@@ -66,6 +66,8 @@ const Server = await StartUiServer();
 const Browser = await Chromium.launch(LaunchOptions());
 const Page = await Browser.newPage({ viewport: { width: 1920, height: 1080 } });
 const State = Fixtures.State, Commands = [], Errors = [];
+// A connected, holding arm (faked): Send is disabled while no arm is connected, and this test reads Send as the pose's verdict.
+Object.assign(State, { arm_connected: true, torque: true, port: 'FAKE' });
 Page.on("pageerror", Error => Errors.push(Error.message));
 await Page.route("**/bridge-launch/**", Route => Route.fulfill({ json: { ok: true } }));
 await Page.route("**/ollama/**", Route => Route.fulfill({ json: { models: [] } }));

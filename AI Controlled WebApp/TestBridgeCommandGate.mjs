@@ -73,6 +73,52 @@ Test("a bridge running other code than this page expects is named, and AI tasks 
   Assert.match(Script, /\$Health\.bridge_version -eq \$ExpectedBridgeVersion/);
 });
 
+Test("a move that was not sent names why: the task's end and its advice (11 recorded ends said only 'not ready')", () => {
+  Assert.equal(Gate.NotSentText(Gate.NotSentReasons.TorqueOff),
+    "the approved motion could not be sent: the arm's torque is off, so it is coasting (press Hold to turn it on).");
+  Assert.match(Gate.NotSentAdvice(Gate.NotSentReasons.TorqueOff), /^Press Hold/);
+  Assert.match(Gate.NotSentText(Gate.NotSentReasons.ArmNotConnected), /: the arm is not connected \(click Connect\)\.$/);
+  Assert.match(Gate.NotSentAdvice(Gate.NotSentReasons.ArmNotConnected), /^Connect the arm, then/);
+  Assert.match(Gate.NotSentAdvice(Gate.NotSentReasons.Calibrating), /Automatic calibration/);
+  // A CommandBlockReason sentence reads as one clause: no doubled period.
+  const Offline = Gate.CommandBlockReason({ type: "send_ik" }, { ...Ready, SocketOpen: false });
+  Assert.equal(Gate.NotSentText(Offline), `the approved motion could not be sent: ${Offline.replace(/\.$/, "")}.`);
+  Assert.doesNotMatch(Gate.NotSentText(Offline), /\.\.$/);
+  // Nothing recorded: the old words, so a reason missing somewhere still reads as before.
+  for (const Missing of [null, undefined, "", "  ", "."]) {
+    Assert.equal(Gate.NotSentText(Missing), "the approved motion could not be sent: the bridge or arm is not ready.");
+    Assert.equal(Gate.NotSentAdvice(Missing), "Connect the arm with torque on, then send the task again.");
+  }
+  // Every named reason is distinct and none is the fallback.
+  const Named = Object.entries(Gate.NotSentReasons).filter(([Key]) => Key !== "Unknown").map(([, Text]) => Text);
+  Assert.equal(new Set(Named).size, Named.length);
+  Assert.ok(!Named.includes(Gate.NotSentReasons.Unknown));
+});
+
+Test("the page's senders name a reason at every refusal (App.tsx: sendTargetPose, updateServo, queueServoMove)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const App = readFileSync("src/App.tsx", "utf8");
+  const Body = Name => {
+    const Start = App.indexOf(`const ${Name} = (`);
+    Assert.ok(Start > 0, Name);
+    return App.slice(Start, App.indexOf("\n  };\n", Start));
+  };
+  const Pose = Body("sendTargetPose");
+  // Cleared first, then each early "return false" before the send goes through NotSent(...).
+  Assert.match(Pose, /CommandFailureRef\.current = null;/);
+  const BeforeSend = Pose.slice(0, Pose.indexOf("if (sendCommand(ikCommand("));
+  Assert.equal((BeforeSend.match(/return false;/g) ?? []).length, 1, "only NotSent's own return false");
+  for (const Reason of ["TargetBeingPlaced", "Unreachable", "ArmNotConnected", "TorqueOff"]) Assert.match(BeforeSend, new RegExp(`NotSentReasons\\.${Reason}`));
+  const Queue = Body("queueServoMove");
+  const QueueRefusals = Queue.slice(0, Queue.indexOf("const now = window.performance.now();"));
+  for (const Reason of ["BasketMissing", "Calibrating", "TorqueOff", "Offline"]) Assert.match(QueueRefusals, new RegExp(`CommandFailureRef\\.current = NotSentReasons\\.${Reason}`));
+  Assert.equal((QueueRefusals.match(/return false/g) ?? []).length, 4);
+  Assert.match(Body("updateServo"), /CommandFailureRef\.current = null;[\s\S]*CommandFailureRef\.current = NotSentReasons\.ArmNotConnected/);
+  // The task ends through NotSentText, never the bare fallback.
+  Assert.doesNotMatch(App, /"the bridge or arm is not ready"/);
+  Assert.equal((App.match(/StopTaskWithReason\(NotSentText\(CommandFailureRef\.current\), NotSentAdvice\(CommandFailureRef\.current\)\)/g) ?? []).length, 1);
+});
+
 Test("hand guiding holds the moves and lets every stop through (docs/HandGuide.md 6)", () => {
   for (const Command of ["send_ik", "move_servo", "go_home", "set_home"]) {
     Assert.match(Gate.CommandBlockReason({ type: Command }, { ...Ready, HandGuiding: true }), /Hand guiding is on: press Hold here first/);

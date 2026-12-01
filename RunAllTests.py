@@ -61,6 +61,10 @@ KnownFailures = {
                         "why": "RECORDING MISSING: the 2026-09-28 captures were deleted on 2026-10-03; restore them or retire the replay (Aaran)"},
     "TestDepthCamera.py": {"checks": {"TestGateBlocksEveryCaptureOfTheFailedTask"},
                            "why": "RECORDING MISSING: the 2026-09-28 failed task's captures were deleted on 2026-10-03; restore or retire (Aaran)"},
+    "TestLiveJointLimits.py": {"checks": {"TestEveryJointsArcHoldsItsZeroAndStaysWithinAHalfTurn", "TestHandGuidingReadsEveryArc"},
+                               "why": "the committed gui_limits.json's wrist roll window (374..571) holds CAD alignment v6's roll zero "
+                                      "(526); the live machine's file already has it moved to 2446..2616 (2026-11-17): commit that "
+                                      "once Aaran has checked the cable at both ends of the new arc"},
 }
 
 

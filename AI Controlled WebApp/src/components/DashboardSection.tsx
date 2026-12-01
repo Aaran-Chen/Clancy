@@ -10,10 +10,12 @@ type DashboardSectionProps = {
   Actions?: ReactNode;
   ClassName?: string;
   Hidden?: boolean;
+  /** Its readouts are not live (the arm or the bridge is offline): dimmed, and the heading's detail says offline. */
+  Stale?: boolean;
   children: ReactNode;
 };
 
-export default function DashboardSection({ SectionId, Title, Mode, Detail, Actions, ClassName = "", Hidden, children }: DashboardSectionProps) {
+export default function DashboardSection({ SectionId, Title, Mode, Detail, Actions, ClassName = "", Hidden, Stale = false, children }: DashboardSectionProps) {
   const ContentId = useId();
   const [Collapsed, SetCollapsed] = useState(() => ({
     Manual: ReadDashboardSetting(`Manual.${SectionId}.Collapsed`) === true,
@@ -25,14 +27,16 @@ export default function DashboardSection({ SectionId, Title, Mode, Detail, Actio
     SaveDashboardSetting(`${Mode}.${SectionId}.Collapsed`, !Minimized);
   };
   return (
-    <section className={`dashboard-section command-panel ${ClassName}`} data-section={SectionId} data-minimized={Minimized} hidden={Hidden}>
+    <section className={`dashboard-section command-panel ${ClassName}`} data-section={SectionId} data-minimized={Minimized} data-stale={Stale || undefined} hidden={Hidden}>
       <div className="panel-heading">
         <button className="section-toggle" type="button" onClick={Toggle} aria-expanded={!Minimized}
-          aria-controls={ContentId} aria-label={`${Minimized ? "Restore" : "Minimize"} ${Title}`}>
+          aria-controls={ContentId} aria-label={`${Minimized ? "Restore" : "Minimize"} ${Title}`}
+          data-tip={Minimized ? `Opens the ${Title} panel again.` : `Collapses the ${Title} panel to its heading to make room for the others.`}>
           {Minimized ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
           <span>{Title}</span>
         </button>
-        {Detail && <small title={typeof Detail === "string" ? Detail : undefined}>{Detail}</small>}
+        {Stale ? <small className="section-offline" title="Not live: the last values the arm reported.">offline</small>
+          : Detail && <small title={typeof Detail === "string" ? Detail : undefined}>{Detail}</small>}
         {Actions}
       </div>
       <div id={ContentId} className="dashboard-section-content" hidden={Minimized}>{children}</div>

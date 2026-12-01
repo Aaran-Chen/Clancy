@@ -3,7 +3,7 @@ from pathlib import Path
 import bpy as Bpy
 from mathutils import Vector
 
-Output = Path.home() / "Downloads/SO101ShoulderBracket"
+Output = Path.home() / "Aaran 3D Prints/SO101/Shoulder Bracket"
 Bpy.ops.object.select_all(action="SELECT")
 Bpy.ops.object.delete(use_global=False)
 Bpy.ops.wm.stl_import(filepath=str(Output / "ShoulderMotorBracket.stl"), global_scale=0.001)

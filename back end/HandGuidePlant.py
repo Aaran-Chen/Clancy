@@ -90,23 +90,65 @@ def CalibrateOnPlant(Joints: tuple, Spin: tuple = (), MassScale: float = 1.0, Fr
             "true_p": list(Sim.true_p), "seconds": round(Sim.t, 1)}
 
 
-def GuideOnPlant(Data: dict, Seconds: float = 8.0, Pose: str = "extended", MassScale: float = 1.0, Friction: str = "mid",
-                 Hand=None) -> dict:
+def GuideOnPlant(Data: dict, Seconds: float = 8.0, Pose: str | dict = "extended", MassScale: float = 1.0, Friction: str = "mid",
+                 Hand=None, Gear: dict | None = None) -> dict:
     """Hand guiding on the plant with the law the bridge would build from calibration Data (HandGuideCalibration.BuildLaw,
-    the plant's servo settings and slider arcs): the summary with the metrics; hands off unless Hand."""
+    the plant's servo settings and slider arcs): the summary with the metrics; hands off unless Hand. Pose: a name of
+    guide_scenarios' POSES or the lift, elbow and wrist raw; Gear: the plant's gears instead of Friction's."""
     import HandGuideCalibration as C
     from gravity_model import RawMap
     Map = RawMap()
     Limits = {Name: Map.urdf_limits_rad(Name) for Name in HandGuide.ALL_JOINTS}
     Settings = {Name: {"p": 32, "punch": 16, "dead_zone": [1, 1]} for Name in HandGuide.ALL_JOINTS}
-    Scenario = Plant.Scenario("guided with the plant's own calibration", seconds=Seconds, start_raw=Scenarios.POSES[Pose],
-                              mass_scale=MassScale, gear=Scenarios.gears(Friction), record=True, hand=Hand)
+    Scenario = Plant.Scenario("guided with the plant's own calibration", seconds=Seconds,
+                              start_raw=dict(Scenarios.POSES[Pose] if isinstance(Pose, str) else Pose), mass_scale=MassScale,
+                              gear=Gear or Scenarios.gears(Friction), record=True, hand=Hand)
     Sim = Plant.ArmSim(Scenario)
     Sim.make_law = lambda: C.BuildLaw(Data, Settings, HandGuide.REFERENCE_RAW, Limits)
     Result = Sim.run()
     Result.update(Scenarios.metrics(Scenario)(Sim))
     Result["problems"] = Sim.law.problems if Sim.law is not None else None
+    Result["probe_moved"] = dict(Sim.law.probe_moved) if Sim.law is not None else None
     return Result
+
+
+# The arm of 2026-11-03 as its calibration measured it (hand_guide_calibration.json): its gravity about 0.52 of the URDF
+# in duty units (ArmMassScale: the sign-corrected band centres, SignCorrectedModel), and gear friction that gives its
+# kinetic frictions, lift 30, elbow 66 and wrist 37 units where it was swept: 27 units + 0.39 x the joint's gravity effort
+# fits all three (the plant's static friction is 1 / 0.8 of that). Where it held for the 2026-11-03 guide starts (Home)
+# and where three of them were aborted (ArmAwayRaw).
+ArmMassScale = 0.52
+ArmCalibrationStartRaw = {"shoulder_pan": 3506, "shoulder_lift": 3186 - 4096, "elbow_flex": 2689, "wrist_flex": 854}
+ArmAwayRaw = {"shoulder_lift": 616, "elbow_flex": 1065, "wrist_flex": 1046}
+
+
+def ArmGears(FrictionShare: float = 1.0) -> dict:
+    """The plant's gears for the 2026-11-03 arm, its lift, elbow and wrist friction times FrictionShare."""
+    Gears = Scenarios.gears("mid")
+    for Joint in HandGuide.COMP_JOINTS:
+        Gears[Joint].f0, Gears[Joint].f_load = 0.073 * FrictionShare, 0.49 * FrictionShare
+    return Gears
+
+
+def SignCorrectedModel(Wrong, StartRaw: dict = ArmCalibrationStartRaw, VCal: float = 9.0):
+    """The gravity model a calibration would have fitted with Present_Load's sign right, from the model it fitted with the
+    sign wrong (2026-11-04 01:20, before GuideBus negated the reading). Fit's MAP regression is linear in the band centres
+    Y: P(Y) = A^-1 (X'Y / sd^2 + P0 / s0^2), so P(Y) = -P(-Y) + 2 A^-1 P0 / s0^2. The rows X are the poses its sweeps
+    visited, which the same sweeps from the same start give on the plant. Returns (the model, X: rows by joint)."""
+    import numpy as np
+    import HandGuideCalibration as C
+    Run = CalibrateOnPlant(C.SweepOrder, StartRaw=StartRaw)
+    if Run["error"]:
+        raise RuntimeError(Run["error"])
+    Volts = float(np.mean([S.Volts for S in Run["samples"]]))
+    Rows = {Joint: [C.JointRow(Joint, C.Basis(*Cell["q"])) for Bins in C.Bands(Run["samples"], Joint, Volts, HandGuide.REFERENCE_RAW).values()
+                    for Cell in Bins.values()] for Joint in HandGuide.COMP_JOINTS}
+    X = np.array([Row for Joint in HandGuide.COMP_JOINTS for Row in Rows[Joint]])
+    Kd = HandGuide.kd_nm_per_unit(VCal)
+    P0 = np.array(HandGuide.URDF_P0)
+    PriorSd = np.maximum(C.PriorShare * np.abs(P0), C.PriorFloorUnits * Kd)
+    A = X.T @ X / (C.SampleSdUnits * Kd) ** 2 + np.diag(1.0 / PriorSd ** 2)
+    return -np.asarray(Wrong, dtype=float) + 2.0 * np.linalg.solve(A, P0 / PriorSd ** 2), {J: np.array(R) for J, R in Rows.items()}
 
 
 if __name__ == "__main__":

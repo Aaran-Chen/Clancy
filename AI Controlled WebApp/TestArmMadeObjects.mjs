@@ -5,6 +5,10 @@ import { test as Test } from 'node:test';
 import Assert from 'node:assert/strict';
 import Path from 'node:path';
 import { fileURLToPath as FilePath } from 'node:url';
+// (2026-11-07: the arm wears the soft gripper since b6329b9; these 16:41 check-ins were recorded with the stock jaws, so the
+// bundle plans on their geometry, UiTestLib.mjs StockGripper. And on the CAD alignment they were recorded with, v4:
+// RecordedAlignment since d2bbaa3, Aaran 2026-11-10, alignment v6, through which the 16:41:36 gripper is no longer in the phone's box.)
+import { RecordedAlignment, StockGripper } from './UiTestLib.mjs';
 
 // The arm measured as an object (src/lib/ArmMadeObjects.ts): a measurement whose top is the
 // gripper's underside is the gripper itself, not an obstacle, a neighbour or an object to target.
@@ -25,7 +29,7 @@ const Bundle = await Build({ stdin: { contents: ReadFile(Path.join(Root, 'src/Ap
   + '\nexport { BuildGraspGuard, MeasuredObjectsSummary, NamesQuery, ParseTaskObject, PlannedStepOf, ReadLocateResponse, ResolveTaskObject, TaskObjectLine, TaskObjectReachability,'
   + ' UnreliableMeasurements } from "./lib/AiMeasurements";'
   + '\nexport { currentAngles, forwardKinematics, INITIAL_SERVOS, mirrorDisplayPoint, rawFromAngle, rawToFraction, wristPitchFromAngles } from "./lib/robotModel";',
-  resolveDir: Path.join(Root, 'src'), loader: 'tsx' }, bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.css': 'empty' }, logLevel: 'error' });
+  resolveDir: Path.join(Root, 'src'), loader: 'tsx' }, bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.css': 'empty' }, plugins: [RecordedAlignment, StockGripper], logLevel: 'error' });
 globalThis.window ??= { location: { hostname: 'localhost' } };
 const Module = { exports: {} };
 new Function('require', 'module', 'exports', Bundle.outputFiles[0].text)(CreateRequire(import.meta.url), Module, Module.exports);
@@ -77,11 +81,12 @@ const Real = [
 const Query = Api.ParseTaskObject('grab the pill bottle');
 // Planned as it was then, before the deep grasp (GraspRules.DeepGrasp, 2026-10-04: deeper in the jaws, it opens to 80%):
 // the recorded check-ins had the gripper 60% open at the hover, and the arm-made objects do not depend on the depth. (Nor
-// with the fixed jaw's extra standoff, GraspRules.FixedJawExtraStandoffCm of 2026-10-25: the plan then had none.)
+// with the fixed jaw's extra standoff, GraspRules.FixedJawExtraStandoffCm of 2026-10-25: the plan then had none. Nor with
+// a wrist preset, GraspRules.WristPreset since 31cc857, Aaran 2026-11-11: Auto plans the upright bottle level, 50% open.)
 const Shallow = Make => {
-  const Saved = [Api.GraspRules.DeepGrasp, Api.GraspRules.FixedJawExtraStandoffCm];
-  Object.assign(Api.GraspRules, { DeepGrasp: false, FixedJawExtraStandoffCm: 0 });
-  try { return Make(); } finally { [Api.GraspRules.DeepGrasp, Api.GraspRules.FixedJawExtraStandoffCm] = Saved; }
+  const Saved = [Api.GraspRules.DeepGrasp, Api.GraspRules.FixedJawExtraStandoffCm, Api.GraspRules.WristPreset];
+  Object.assign(Api.GraspRules, { DeepGrasp: false, FixedJawExtraStandoffCm: 0, WristPreset: null });
+  try { return Make(); } finally { [Api.GraspRules.DeepGrasp, Api.GraspRules.FixedJawExtraStandoffCm, Api.GraspRules.WristPreset] = Saved; }
 };
 const Reach = Shallow(() => Api.TaskObjectReachability(Bottle, { Servos: Home, ElbowMode: 'up', ClearanceCm: 1 }, { Others: Api.NeighbourObjects(Frame1612, Bottle), Kind: Query.Name }));
 const Plan = Reach.Plan;
@@ -164,37 +169,41 @@ Test('16:41:36: the "phone" with the open gripper in its box is the gripper itse
   Assert.equal(Api.ArmMadeReason(Phone1636, Api.GripperSurface(Home)), null);
 });
 
-Test('16:41:40: the descent the guard refused for the "phone" is no longer refused for it, and the plan\'s own descent passes the app\'s checks', () => {
+Test('16:41:40: the descent the guard refused for the "phone" is no longer warned about for it, and the plan\'s own descent passes the app\'s checks', () => {
+  // 2026-11-08: contact with a camera-measured object is a warning on the approval card, never a refusal (an issue).
+  const Checks = Result => [...Result.issues, ...Result.warnings];
   // The model's reply at 16:41:40 (the old plan's grasp point, straight down from where the arm stood).
   const Recorded = '{"target_cm":{"x":3.1468407575318516,"y":30.8551525825444,"z":2.0607119614234097},"wrist_pitch_degrees":-32.8}';
   const Then = Check(Servos1636, Frame1636, Recorded);
-  Debug('--- 16:41:40 as recorded', Then.possible, Then.issues);
-  Assert.ok(Then.issues.some(Issue => PhoneIssue.test(Issue)), Then.issues.join(' | '));
+  Debug('--- 16:41:40 as recorded', Then.possible, Then.issues, Then.warnings);
+  Assert.equal(Then.possible, true, Then.issues.join(' | '));
+  Assert.ok(Then.warnings.some(Warning => PhoneIssue.test(Warning)), Then.warnings.join(' | '));
   // The phone left out (never measured clear of the gripper), or standing as read at 16:41:12 (the app's case).
   const Clear = new Map();
   Api.WithoutArmMade(LocateOf(Frame1612), Home, Clear, At1612);
   for (const [Name, Filtered] of [['left out', Api.WithoutArmMade(LocateOf(Frame1636), Servos1636).Located.objects],
     ['as read at 16:41:12', Api.WithoutArmMade(LocateOf(Frame1636), Servos1636, Clear, At1636).Located.objects]]) {
     const Now = Check(Servos1636, Filtered, Recorded);
-    Debug(`--- 16:41:40, the phone ${Name}`, Now.possible, Now.issues);
-    Assert.ok(!Now.issues.some(Issue => PhoneIssue.test(Issue)), `${Name}: ${Now.issues.join(' | ')}`);
+    Debug(`--- 16:41:40, the phone ${Name}`, Now.possible, Now.issues, Now.warnings);
+    Assert.ok(!Checks(Now).some(Issue => PhoneIssue.test(Issue)), `${Name}: ${Checks(Now).join(' | ')}`);
     Assert.ok(!Now.Guard.Prisms.some(Prism => Prism.Label === 'phone' && Prism.Role !== 'twin'), Name);
     // The NEXT STEP from there (the plan's hover point), and from the hover point its descent to the grasp point, with this frame's objects.
     const Step = Check(Servos1636, Filtered);
-    Assert.ok(!Step.issues.some(Issue => PhoneIssue.test(Issue)), `${Name}: ${Step.issues.join(' | ')}`);
-    if (Name === 'left out') Assert.equal(Step.possible, true, Step.issues.join(' | '));
+    Assert.ok(!Checks(Step).some(Issue => PhoneIssue.test(Issue)), `${Name}: ${Checks(Step).join(' | ')}`);
+    Assert.equal(Step.possible, true, `${Name}: ${Step.issues.join(' | ')}`);
+    if (Name === 'left out') Assert.deepEqual(Step.warnings, [], Step.warnings.join(' | '));
     // Read as at 16:41:12, its coarse box (the bottle's cap in it) holds a target_cm over it to 3 cm above its top
-    // ([UNRELIABLE]), as at 16:41:12 itself: there the model went to Z 10 instead (16:41:18).
-    else Assert.deepEqual(Step.issues.map(Issue => Issue.replace(/Target X .* descends onto the \[UNRELIABLE\] phone measurement.*/, 'unreliable phone')), ['unreliable phone']);
+    // ([UNRELIABLE], a warning since 2026-11-08), as at 16:41:12 itself: there the model went to Z 10 instead (16:41:18).
+    else Assert.deepEqual(Step.warnings.map(Issue => Issue.replace(/Target X .* descends onto the \[UNRELIABLE\] phone measurement.*/, 'unreliable phone')), ['unreliable phone']);
     const Down = Check(ServosHover, Filtered);
     Assert.match(Down.Line, /descend straight down to the GRASP POINT/);
     Assert.equal(Down.possible, true, `${Name}: ${Down.issues.join(' | ')}`);
   }
-  // With the "phone" kept, that descent was refused for it.
+  // With the "phone" kept, that descent was refused for it; now it is warned about, the human's call.
   const Blocked = Check(ServosHover, Frame1636);
-  Debug('--- descent with the phone kept', Blocked.possible, Blocked.issues);
-  Assert.equal(Blocked.possible, false);
-  Assert.ok(Blocked.issues.some(Issue => PhoneIssue.test(Issue)), Blocked.issues.join(' | '));
+  Debug('--- descent with the phone kept', Blocked.possible, Blocked.issues, Blocked.warnings);
+  Assert.equal(Blocked.possible, true, Blocked.issues.join(' | '));
+  Assert.ok(Blocked.warnings.some(Warning => PhoneIssue.test(Warning)), Blocked.warnings.join(' | '));
 });
 
 Test('real objects beside or under the gripper still count: the can beside the open jaws, the can under the raised gripper (arm_fraction up to 0.407), the flat phone, the bottle', () => {

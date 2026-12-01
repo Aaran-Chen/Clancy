@@ -119,8 +119,9 @@ RimMinBins = 20
 RimMinAgreeing = 15
 RimAgreeCm = 0.3
 RimGrossCm = 1.0
-RimMaxYawDeg = 1.25
-RimMaxShiftCm = 0.75
+# Wide since 2026-11-01: with the arm out over the rim a still camera read 0.67 deg / 0.76 cm, and only this now blocks a task.
+RimMaxYawDeg = 3.0
+RimMaxShiftCm = 2.0
 # Where a desk in view disagrees with the calibration's (Check, DeskDiffers), the rim must agree closer: that desk is
 # itself a sign something moved. Rest readings on 2026-10-25 22:15 (the camera unmoved: the tape 0.58 cm, and 0.08 deg
 # from the desk-verified 22:08 capture) are 0.2-0.4 deg and up to 0.22 cm against the calibration's frames; the 22:15 frame
@@ -790,7 +791,7 @@ def Check(ImageBgr, DepthMm, Intrinsics, Model, Arm, Seq=None, DeskCheck: dict[s
     Result: dict[str, Any] = {"ok": True, "angle_deg": None, "offset_cm": None, "reason": "", "reference_fitted_at": FittedAt,
                               "seq": Seq, "alignment_source": "robot", "robot_mode": Mode}
     Strict = Mode == DeskDiffers
-    Context = _DeskDiffersClause(DeskCheck) if Strict else "no calibrated desk in view"
+    Context = _DeskDiffersClause(DeskCheck) if Strict else "the desk is not checked"
     try:
         Tape = TapeCheck(ImageBgr, DepthMm, Intrinsics, Model, Arm)
     except Exception as Exc:  # a fault in the check itself is no verdict on the camera: fail closed
@@ -807,6 +808,14 @@ def Check(ImageBgr, DepthMm, Intrinsics, Model, Arm, Seq=None, DeskCheck: dict[s
                       reason=f"{Context}, and the gripper tape check failed ({Tape['tape_reason']})",
                       error="The camera could not be checked against the gripper tip: the check itself failed (the reason is "
                             "in the bridge's camera check). Send the task again.")
+    elif State in ("moved", "unavailable", "not_visible", "ambiguous", "pose_differs") and RimState == "ok" and not Strict:
+        # The rim, fixed to the cart and always in view, reads the camera where it was calibrated: the tape cannot overrule
+        # it. In sunlight on 2026-11-01 the tape's blob came and went and the arm's red wire read as the tape "11.39 cm off"
+        # (a false camera_moved stopped every task; Aaran: loosen all restrictions, the run must work).
+        Result.update(robot_check="verified", robot_witnesses=["rim"],
+                      reason=f"{Context}; the basket's front rim {_RimText(Rim)} from the calibration's ({RimLimits}): the camera is where it "
+                             f"was calibrated (the gripper tape did not check it: {Tape.get('tape_reason') or State}"
+                             + (f", {Tape['tape_error_cm']:.2f} cm" if Tape.get("tape_error_cm") is not None else "") + ")")
     elif State == "moved":
         Result.update(ok=False, robot_check="moved", error_code="camera_moved", reason=f"{Context}; {TapeText}",
                       error=f"The gripper tip is {Tape['tape_error_cm']:.1f} cm from where the calibration at {Clock} puts it, so the camera "

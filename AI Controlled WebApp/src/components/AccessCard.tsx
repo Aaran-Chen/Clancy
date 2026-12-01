@@ -28,7 +28,7 @@ export default function AccessCard({ Problem, Host, OnSubmit, OnRetry, OnClose }
     <div className="access-backdrop">
       <form className="access-card" role="dialog" aria-modal="true" aria-labelledby="access-title" aria-describedby="access-detail" onSubmit={Submit}>
         <div className="access-heading"><KeyRound size={18} /><h2 id="access-title">Arm password</h2>
-          <button type="button" aria-label="Close" onClick={OnClose}><X size={18} /></button>
+          <button type="button" aria-label="Close" data-tip="Closes this card without unlocking. The Locked button in the top bar opens it again." onClick={OnClose}><X size={18} /></button>
         </div>
         <p id="access-detail">Clancy is open on another device, not on the robot's PC ({Host}), so the arm needs the password set on that PC.
           This browser keeps it once you enter it.</p>
@@ -40,9 +40,10 @@ export default function AccessCard({ Problem, Host, OnSubmit, OnRetry, OnClose }
               onChange={Event => SetPassword(Event.currentTarget.value)} aria-invalid={Problem?.Code === "password_wrong" || undefined} />
           </label>}
         <div className="access-actions">
-          <button type="submit" className="action-button primary" disabled={!RemoteOff && !LockedOut && !Password}>
+          <button type="submit" className="action-button primary" disabled={!RemoteOff && !LockedOut && !Password}
+            data-tip={RemoteOff || LockedOut ? "Asks the robot's PC again whether this device may control the arm." : "Sends the password to the robot's PC to unlock the arm controls on this device. It never connects the arm or turns torque on."}>
             {RemoteOff || LockedOut ? "Check again" : "Unlock"}</button>
-          <button type="button" className="action-button" onClick={OnClose}>Not now</button>
+          <button type="button" className="action-button" data-tip="Closes this card; the arm controls stay locked on this device." onClick={OnClose}>Not now</button>
         </div>
         <small className="access-note">Unlocking never connects the arm or turns its torque on: from this device only the Connect button does.</small>
       </form>

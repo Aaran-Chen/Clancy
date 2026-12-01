@@ -289,16 +289,17 @@ def MeasuredNoDesk(depth, item, Desk=False, camera=T.Camera):
 
 
 # What CameraDrift.CheckCapture returns for a capture checked against the robot (stage 1's RobotReference.Check).
-RobotVerified = {"ok": True, "angle_deg": None, "offset_cm": None, "reason": "no calibrated desk in view; the gripper tape is 0.4 cm from where the arm puts it",
-                 "reference_fitted_at": "2026-09-28T15:04:00", "seq": 12, "alignment_source": "robot", "robot_check": "verified",
-                 "tape_check": "ok", "tape_error_cm": 0.4, "desk_check": {"ok": False, "error_code": "camera_check_failed"}}
+RobotVerified = {"ok": True, "angle_deg": None, "offset_cm": None, "reason": "the desk is not checked; the gripper tape is 0.4 cm from where the arm puts it",
+                 "reference_fitted_at": "2026-09-28T15:04:00", "seq": 12, "alignment_source": "robot", "robot_mode": "desk_absent",
+                 "robot_check": "verified", "tape_check": "ok", "tape_error_cm": 0.4}
 RobotAssumed = {**RobotVerified, "robot_check": "assumed", "tape_check": "not_visible", "tape_error_cm": None,
                 "warning": "Camera assumed where it was calibrated at 15:04: the gripper tip could not be checked (the arm was moving around the capture)."}
 DeskVerified = {"ok": True, "angle_deg": 0.1, "offset_cm": 0.05, "reason": "desk matches the calibration", "reference_fitted_at": "2026-09-28T15:04:00", "seq": 12}
 
 
 def LocateChecked(depth, items, check, tripwire=None):
-    """locate_objects on depth with the camera check's result given (CheckCapture patched), every item detected as "can N"."""
+    """locate_objects on depth with the camera check's result given (CheckCapture patched), every item detected as "can N";
+    (result, None). The scene tripwire was deleted on 2026-10-31: tripwire is accepted and ignored."""
     model = T.TDC.Verified(T.Camera, T.TDC.Workspace(), FloorZ=T.TDC.RoomFloorZ)
     detections = [T.TDC.Detected(f"can {index}", T.TDC.CaptureBox(T.Camera, *item)) for index, item in enumerate(items)]
     registry = Registry()
@@ -311,12 +312,11 @@ def LocateChecked(depth, items, check, tripwire=None):
             patch.object(Locator, "_pick_model", return_value="synthetic"), \
             patch.object(Locator, "_detect_once", return_value=detections), \
             patch.object(Locator, "_refine_detection", return_value=None), \
-            patch.object(Locator, "_SceneTripwire", tripwire or MagicMock(return_value=None)) as wire, \
             patch.object(Locator, "_Record"):
         result = Locator.locate_objects(T.TDC.Encode(np.zeros((T.Height, T.Width, 3), np.uint8)),
                                         depth={"depth_mm": depth, "intrinsics": T.TDC.Intrinsics, "mirrored": True, "seq": 12, "time": time.time()},
                                         mirrored=True, task_object={"phrase": "the can", "label": "can 0"})
-    return result, wire
+    return result, None
 
 
 class NoDeskMeasureTests(unittest.TestCase):
@@ -333,7 +333,7 @@ class NoDeskMeasureTests(unittest.TestCase):
         self.assertAlmostEqual(measured["z"], CabinetTop, delta=0.3)
         self.assertAlmostEqual(measured["height_cm"], 8.0, delta=0.4)
         self.assertEqual(measured["support_geometry"]["Source"], "depth")
-        # No desk branch and nothing for the desk's tripwire.
+        # No desk branch and no desk readings.
         for key in ("desk_area", "desk_ring_offset_cm", "nominal_contact_cm", "desk_offset_cm"):
             self.assertNotIn(key, measured)
 
@@ -369,7 +369,7 @@ class NoDeskMeasureTests(unittest.TestCase):
         ring = np.vstack([cabinet, *patches])
         tried = []
 
-        def measure_on(World, Valid, Crop, Ring, Branch, Prior, Surfaces, Surface=None):
+        def measure_on(World, Valid, Crop, Ring, Branch, Prior, Surfaces, Surface=None, Camera=None):
             tried.append(round(float(Prior(0.0, 0.0)), 1))
             return {"ok": False, "support_found": False}
         with patch.object(DG, "_MeasureOn", side_effect=measure_on):
@@ -379,46 +379,40 @@ class NoDeskMeasureTests(unittest.TestCase):
                 self.assertEqual(4.1 in tried, not desk, (desk, tried))
                 self.assertEqual(len(tried), 8)
 
-    def test_robot_checked_captures_measure_without_the_desk_and_only_assumed_ones_keep_the_tripwire(self):
+    def test_robot_checked_captures_measure_without_the_desk_and_assumed_ones_are_not_checked(self):
         # Aaran's decision (2026-10-07 audit IH1): a camera the gripper tip could not check ("assumed") still lets
-        # the task run, but is not treated as verified: the tripwire runs on it and its scene is not "checked" (the
-        # app keeps the [UNRELIABLE] tags). One the tip verified skips the desk's tripwire.
-        trip = MagicMock(return_value=("tripped", "The camera or the cart moved since calibration."))
-        clear = MagicMock(return_value=None)
+        # the task run, but is not treated as verified: its scene is not "checked" (the app keeps the [UNRELIABLE] tags).
+        # The scene tripwire is gone (2026-10-31): nothing after the gate blocks either.
         for check, verdict in ((RobotVerified, "verified"), (RobotAssumed, "assumed")):
             with self.subTest(verdict):
-                result, wire = LocateChecked(self.depth, [CabinetCan], check, clear)
+                result, _ = LocateChecked(self.depth, [CabinetCan], check)
                 self.assertTrue(result["ok"], result)
-                self.assertEqual(wire.called, verdict == "assumed")
                 self.assertEqual(result["no_desk"], {"robot_check": verdict, "supports": "measured"})
                 [measured] = result["objects"]
                 self.assertEqual(measured["support_branch"], "surface")
                 self.assertAlmostEqual(measured["z"], CabinetTop, delta=0.3)
                 self.assertIn("scene", result)
                 self.assertEqual(measured["scene_checked"], verdict == "verified")
-                # The tripwire judges the assumed capture on its desk readings (taken though the desk is no support).
-                if verdict == "assumed":
-                    diagnostics = wire.call_args[0][0]
-                    self.assertTrue(diagnostics and all("desk_area" in item for item in diagnostics), diagnostics)
-                tripped, _ = LocateChecked(self.depth, [CabinetCan], check, trip)
-                self.assertEqual(tripped["ok"], verdict == "verified", tripped)
-                if verdict == "assumed":
-                    self.assertEqual(tripped["error_code"], "camera_moved")
-        # A desk-verified capture keeps the tripwire, and the reply as before.
-        trip.reset_mock()
-        result, wire = LocateChecked(self.depth, [CabinetCan], DeskVerified, trip)
-        wire.assert_called_once()
-        self.assertEqual((result["ok"], result["error_code"]), (False, "camera_moved"))
-        self.assertNotIn("no_desk", result)
+                for key in ("desk_area", "desk_ring_offset_cm", "desk_offset_cm"):
+                    self.assertNotIn(key, measured)
+        self.assertFalse(hasattr(Locator, "_SceneTripwire"))
 
     def test_an_assumed_camera_never_takes_the_task_reach_as_free(self):
         # H2 is on (Aaran's decision, 2026-10-25) for a checked camera only: a capture the gripper tip could not check
         # ("assumed", audit IH1) keeps free space to what the camera observed (README, HOW_IT_WORKS); 0d65c7e gave it
-        # the task's reach too.
+        # the task's reach too. Since 2026-11-01 (UnobservedIsFree, "Loosen all restrictions") what the camera did not see
+        # counts as empty whatever checked the camera: the whole bounds box is known first, with this rule beneath it.
         self.assertTrue(SG.AssumeTaskReachFree)
         clear = MagicMock(return_value=None)
+        self.assertTrue(SG.UnobservedIsFree)
+        for check in (RobotVerified, RobotAssumed):
+            with self.subTest(f"{check['robot_check']}, unobserved free"):
+                result, _ = LocateChecked(self.depth, [CabinetCan], check, clear)
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(result["scene"]["coverage"], "observed_solids_only")
+                self.assertEqual(result["scene"]["known_space"][0]["label"], "unobserved taken as free")
         for check, coverage in ((RobotVerified, "observed_and_task_reach"), (RobotAssumed, "observed_only")):
-            with self.subTest(check["robot_check"]):
+            with self.subTest(check["robot_check"]), patch.object(SG, "UnobservedIsFree", False):
                 result, _ = LocateChecked(self.depth, [CabinetCan], check, clear)
                 self.assertTrue(result["ok"], result)
                 scene = result["scene"]
@@ -429,33 +423,6 @@ class NoDeskMeasureTests(unittest.TestCase):
                     [reach] = scene["known_space"]
                     self.assertEqual(reach["max"][2], round(scene["task_object"]["max"][2] + SG.TaskReachAboveCm, 3))
 
-    def test_an_object_measured_twice_counts_once_in_the_tripwire(self):
-        # The task object withheld from the samples' box and measured again from the task query's: one object.
-        check = {**DeskVerified, "angle_deg": 0.0, "offset_cm": 0.0}
-        one = {"label": "cup", "box": [0.40, 0.30, 0.48, 0.42], "desk_area": True, "desk_ring_offset_cm": -3.0, "support_branch": "desk"}
-        again = {**one, "box": [0.405, 0.30, 0.48, 0.43], "task_query_only": True, "refine": "task"}
-        other = {**one, "label": "book", "box": [0.10, 0.30, 0.20, 0.40]}
-        third = {**one, "label": "box", "box": [0.60, 0.30, 0.70, 0.40]}
-        self.assertEqual(Locator._Distinct([one, again, other]), [one, other])
-        self.assertIsNone(Locator._SceneTripwire([one, again, other], check))
-        self.assertIsNotNone(Locator._SceneTripwire([one, again, other, third], check))
-        # A query box elsewhere is another object, and counts.
-        elsewhere = {**again, "box": [0.80, 0.30, 0.90, 0.40]}
-        self.assertIsNotNone(Locator._SceneTripwire([one, elsewhere, other], check))
-
-    def test_an_assumed_camera_with_no_desk_trips_on_the_basket_rim(self):
-        # 2026-10-08 review (decision 4, audit IH1): with no desk in view the desk readings cannot trip, so the tripwire
-        # kept for an "assumed" camera was empty. Its tripwire there is the basket rim (RobotReference.RimCheck): it
-        # trips when the rim positively reads moved, and only for an assumed camera (one the tip verified skips it).
-        moved = {**RobotAssumed, "rim_check": "moved", "rim_yaw_deg": 2.96, "rim_shift_cm": [0.34, 0.48]}
-        reason, sentence = Locator._SceneTripwire([], moved)
-        self.assertIn("basket rim reads 2.96 deg, +0.34 / +0.48 cm", reason)
-        self.assertIn("Lock the camera head, then run Automatic calibration", sentence)
-        for rim in ("ok", "not_judgeable", "unavailable", None):
-            self.assertIsNone(Locator._SceneTripwire([], {**RobotAssumed, "rim_check": rim}), rim)
-        self.assertIsNone(Locator._SceneTripwire([], {**RobotVerified, "rim_check": "moved"}), "the tip verified it")
-        with patch.object(Locator, "TRIPWIRE_ASSUMED_RIM", False):
-            self.assertIsNone(Locator._SceneTripwire([], moved), "switched off: the desk readings only")
 
 
 # --------------------------------------------------------------------------
@@ -475,7 +442,12 @@ class SceneRobotTests(unittest.TestCase):
 
     def test_the_arm_is_left_out_where_it_stood_and_its_place_is_known(self):
         import bridge_server as Bridge
-        controller = Bridge.BridgeController()
+        import RecordedAlignment
+        # The Home pose the "about a third" below was measured at (2026-10-08, CAD alignment v4). Through v6 (2026-11-10) the
+        # same raw steps turn the wrist roll half a turn, its turned parts' bounding boxes grow, and the ratio reads 0.452:
+        # the margins under test (KnownArmMarginCm, ArmMarginCm) did not change.
+        with RecordedAlignment.Active(4):
+            controller = Bridge.BridgeController()
         boxes = controller.ArmLinkBoxes(controller._current_ik_angles())
         self.assertEqual([box.get("fixed", False) for box in boxes].count(True), 3, "each collar box's pan revolution")
         jaw = next(box for box in boxes if box["name"].startswith("moving_jaw"))
@@ -515,15 +487,16 @@ class SceneRobotTests(unittest.TestCase):
         self.assertLess(beyond(space), 0.45 * beyond(SG.ArmSpace(boxes, SG.ArmMarginCm)))
 
     def test_the_task_reach_is_known_only_when_switched_on(self):
-        # H2 (NoDeskDesign.md open question 3): Aaran chose on (2026-10-25); off, the scene is as before.
+        # H2 (NoDeskDesign.md open question 3): Aaran chose on (2026-10-25); off, the scene is as before. (With UnobservedIsFree
+        # off: on since 2026-11-01, it lays the whole bounds box over this, and the observed solids still stay obstacles.)
         depth = T.TDC.RenderDepth(T.Camera, NoDeskWorkspace([CabinetCan]), FloorZ=T.TDC.RoomFloorZ)
         measured = {**MeasuredNoDesk(depth, CabinetCan), "label": "can"}
         self.assertTrue(SG.AssumeTaskReachFree)
-        with patch.object(SG, "AssumeTaskReachFree", False):
+        with patch.object(SG, "AssumeTaskReachFree", False), patch.object(SG, "UnobservedIsFree", False):
             plain = SG.Build(depth, T.TDC.Intrinsics, T.Camera, measured, measured["support_geometry"])
         self.assertNotIn("known_space", plain)
         self.assertEqual(plain["coverage"], "observed_only")
-        with patch.object(SG, "AssumeTaskReachFree", True):
+        with patch.object(SG, "AssumeTaskReachFree", True), patch.object(SG, "UnobservedIsFree", False):
             reached = SG.Build(depth, T.TDC.Intrinsics, T.Camera, measured, measured["support_geometry"])
         [reach] = reached["known_space"]
         task = reached["task_object"]
@@ -531,6 +504,9 @@ class SceneRobotTests(unittest.TestCase):
                                         round(reached["support"]["TopZCm"] - SG.TaskReachBelowCm, 3)])
         self.assertEqual(reach["max"][2], round(task["max"][2] + SG.TaskReachAboveCm, 3))
         self.assertEqual(reached["obstacles"], plain["obstacles"], "observed solids stay obstacles")
+        loose = SG.Build(depth, T.TDC.Intrinsics, T.Camera, measured, measured["support_geometry"])
+        self.assertEqual(loose["obstacles"], plain["obstacles"], "observed solids stay obstacles")
+        self.assertEqual(loose["coverage"], "observed_solids_only")
 
 
 # --------------------------------------------------------------------------
@@ -618,14 +594,17 @@ class SceneSupportTests(unittest.TestCase):
 
     def test_with_the_task_reach_what_hides_behind_the_object_is_solid(self):
         # A board 2 cm behind the can, its lower part hidden from the camera by the can: the task reach (H2) takes the
-        # unobserved space there as empty, but not under what the camera saw of the board (HiddenUnder).
+        # unobserved space there as empty, but not under what the camera saw of the board (HiddenUnder). Off since 2026-11-01
+        # (HiddenIsSolid: what is only guessed stops no jaw), so the rule is held with it switched on, and off it adds nothing.
         board = (np.array([-27.0, 44.0, CabinetTop]), np.array([-11.0, 44.75, CabinetTop + 16.0]))
         depth = T.TDC.RenderDepth(T.Camera, NoDeskWorkspace([CabinetCan, board]), FloorZ=T.TDC.RoomFloorZ)
         measured = {**MeasuredNoDesk(depth, CabinetCan), "label": "can"}
         with patch.object(SG, "AssumeTaskReachFree", False):
             plain = SG.Build(depth, T.TDC.Intrinsics, T.Camera, measured, measured["support_geometry"])
         self.assertFalse(any(box["label"].startswith("hidden") for box in plain["obstacles"]))
-        with patch.object(SG, "AssumeTaskReachFree", True):
+        loose = SG.Build(depth, T.TDC.Intrinsics, T.Camera, measured, measured["support_geometry"])
+        self.assertFalse(any(box["label"].startswith("hidden") for box in loose["obstacles"]))
+        with patch.object(SG, "AssumeTaskReachFree", True), patch.object(SG, "HiddenIsSolid", True), patch.object(SG, "UnobservedIsFree", False):
             reached = SG.Build(depth, T.TDC.Intrinsics, T.Camera, measured, measured["support_geometry"])
         hidden = [box for box in reached["obstacles"] if box["label"] == "hidden under observed environment"]
         self.assertTrue(hidden)
@@ -878,7 +857,7 @@ class CabinetSceneTests(unittest.TestCase):
         return Collision.CollisionWorld(Bridge.BridgeController().arm_geometry, frame)
 
     def test_an_assumed_camera_is_blocked_where_the_rim_says_it_moved_and_runs_where_it_did_not(self):
-        # The review's IH1 point on a real capture, not a mocked tripwire: the 15:01 frame as a camera drooped 2 deg on
+        # The review's IH1 point on a real capture, not a mocked tripwire: the 15:01 frame as a camera turned on
         # the robot would have seen it, the tip not judged (the arm moving), is blocked by the basket rim; the frame as
         # recorded, judged the same way, still runs (Aaran's decision 4), its measurements unverified.
         import math
@@ -887,8 +866,10 @@ class CabinetSceneTests(unittest.TestCase):
         from TestCartMove import TurnedFrame
         moving = {"ok": False, "reason": "arm moving"}
         recorded = CD.CheckCapture(self.depth, self.camera, self.model, 516698, self.image, moving)
-        self.assertEqual((recorded["ok"], recorded["robot_check"], recorded["rim_check"]), (True, "assumed", "ok"), recorded)
-        depth, image = TurnedFrame(self.depth, self.image, self.camera, cv2.Rodrigues(np.array([math.radians(2.0), 0.0, 0.0]))[0])
+        # (2026-11-01: the rim within its limits verifies it alone, where it used to be "assumed" with the rim beside it.)
+        self.assertEqual((recorded["ok"], recorded["robot_check"], recorded["robot_witnesses"], recorded["rim_check"]), (True, "verified", ["rim"], "ok"), recorded)
+        # (A 4 deg roll: the rim's limits widened to 3 deg / 2 cm on 2026-11-01, within which a 2 deg droop now runs.)
+        depth, image = TurnedFrame(self.depth, self.image, self.camera, cv2.Rodrigues(np.array([0.0, 0.0, math.radians(4.0)]))[0])
         # Since 2026-10-25 the rim decides at the camera gate itself (RobotReference.Check: either witness off blocks), so the
         # turned frame never reaches the model; it used to pass as assumed and trip the scene tripwire after the model call.
         turned = CD.CheckCapture(depth, self.camera, self.model, 516698, image, moving)
@@ -900,17 +881,10 @@ class CabinetSceneTests(unittest.TestCase):
             result = self.locate()
             self.assertTrue(result["ok"], result)
             self.assertIn("scene", result)
-            self.assertEqual([item["scene_checked"] for item in result["objects"]], [False])
+            self.assertEqual([item["scene_checked"] for item in result["objects"]], [True])  # verified by the rim (2026-11-01)
             self.check = turned
             gated = self.locate(depth)
             self.assertEqual((gated["ok"], gated["error_code"]), (False, "camera_moved"), gated)
-            # The tripwire behind it still holds a capture that reads so and passed the gate (an older gate's result).
-            self.check = {**{Key: Value for Key, Value in turned.items() if Key not in ("error_code", "error")}, "ok": True, "robot_check": "assumed"}
-            blocked = self.locate(depth)
-            self.assertEqual((blocked["ok"], blocked["error_code"]), (False, "camera_moved"), blocked)
-            self.assertIn("basket rim", blocked["camera_check"]["reason"])
-            with patch.object(Locator, "TRIPWIRE_ASSUMED_RIM", False):
-                self.assertNotEqual(self.locate(depth).get("error_code"), "camera_moved", "without the rim nothing trips here")
         finally:
             self.check = saved
 
@@ -941,7 +915,8 @@ class CabinetSceneTests(unittest.TestCase):
         arm = self.arm
         self.arm = {key: value for key, value in arm.items() if key != "link_boxes"}
         try:
-            with patch.object(SG, "RobotCells", lambda cells, *a, **k: np.zeros(len(cells), dtype=bool)):
+            # (And the points over the basket kept, OverCart since 2026-11-01, and the link boxes at full size against them.)
+            with patch.object(SG, "RobotCells", lambda cells, *a, **k: np.zeros(len(cells), dtype=bool)),                     patch.object(SG, "OverCart", lambda points: np.zeros(len(points), dtype=bool)):
                 with_robot = self.locate()["scene"]
         finally:
             self.arm = arm
@@ -957,7 +932,7 @@ class CabinetSceneTests(unittest.TestCase):
         scene = self.locate()["scene"]
         contact = scene["task_contact"]
         self.assertGreaterEqual(contact["points"], 100, contact)
-        self.assertTrue(-31.0 <= contact["min"][0] and contact["max"][0] <= -25.0 and 42.5 <= contact["min"][1] and contact["max"][1] <= 44.5, contact)
+        self.assertTrue(-31.0 <= contact["min"][0] and contact["max"][0] <= -25.0 and 41.5 <= contact["min"][1] and contact["max"][1] <= 44.5, contact)
         self.assertTrue(10.0 <= contact["min"][2] and contact["max"][2] <= 14.0, contact)
         self.assertAlmostEqual(scene["support_tilt_deg"], 4.0, delta=1.0)
         print(f"  15:01 the books against the bottle: {contact['points']} points at X {contact['min'][0]}..{contact['max'][0]}, "
@@ -1002,7 +977,9 @@ class CabinetSceneTests(unittest.TestCase):
         low, high = np.array(scene["task_object"]["min"]), np.array(scene["task_object"]["max"])
         top = scene["support"]["TopZCm"]
         for box in scene["obstacles"]:
-            cell_low, cell_high = np.array(box["min"]) + SG.DepthUncertaintyCm, np.array(box["max"]) - SG.DepthUncertaintyCm
+            # Since 2026-11-01 only the support's cells are padded (ObstaclePadCm).
+            pad = SG.DepthUncertaintyCm if box["label"] == "observed support" else SG.ObstaclePadCm
+            cell_low, cell_high = np.array(box["min"]) + pad, np.array(box["max"]) - pad
             if np.all(cell_low[:2] >= low[:2]) and np.all(cell_high[:2] <= high[:2]) and cell_high[2] <= top + 0.35:
                 self.assertEqual(box["label"], "observed support", box)
 

@@ -1,5 +1,6 @@
-/* The live camera remains above dashboard panels and floating settings. */
-.camera-window-layer { position: fixed; inset: 0; z-index: 210; pointer-events: none; }
+/* The live camera floats above the dashboard panels (their own layers stay under 20), below the calibration panel (70),
+   Settings (95), Arm setup (215) and every modal: it never covers them. */
+.camera-window-layer { position: fixed; inset: 0; z-index: 60; pointer-events: none; }
 .dashboard-app .camera-window.robot-call { position: fixed; display: flex; flex-direction: column; padding: 0 !important; pointer-events: auto; border: 1px solid #87c3cc54; border-radius: 2px; background: #101c2bf5; box-shadow: 0 16px 52px #0008, 0 1px 0 #c4e6ee15 inset; overflow: hidden; min-width: 0; min-height: 0; }
 .camera-window[data-dragging="true"] { user-select: none; box-shadow: 0 20px 64px #000a, 0 0 0 1px #88d7c36b; }
 .camera-window-header { display: flex; flex: 0 0 43px; align-items: center; gap: 6px; padding: 0 8px 0 12px; border-bottom: 1px solid #91b9d520; }
@@ -56,3 +57,10 @@
 /* With the overlay on, hovering reads the depth under the cursor into the legend. */
 .robot-call .video-frame[data-depth-hover="true"] { cursor: crosshair; }
 .camera-window-actions button[aria-pressed="true"] { background: #7ccab92e; color: #c6f3e4; }
+/* Onion skin: a reference frame over the live view, fitted exactly like the video (contain, same box). */
+.robot-call .onion-skin { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; object-fit: contain; pointer-events: none; user-select: none; }
+.robot-call .onion-skin-controls { position: absolute; top: 8px; left: 8px; z-index: 4; display: flex; align-items: center; gap: 6px; padding: 2px 6px; border-radius: 2px; background: #000000a8; color: #e8f4f2; font-size: 11px; font-variant-numeric: tabular-nums; cursor: default; }
+.robot-call .onion-skin-controls input[type="range"] { width: 90px; margin: 0; accent-color: #7ccab9; }
+.robot-call .onion-skin-controls span { min-width: 3ch; text-align: right; }
+.robot-call .onion-skin-controls button { background: transparent; color: #a9c8cf; border: 1px solid #a9c8cf55; border-radius: 2px; padding: 0 6px; font-size: 11px; line-height: 18px; cursor: pointer; }
+.robot-call .onion-skin-controls button[aria-pressed="true"] { background: #7ccab92e; color: #c6f3e4; border-color: #7ccab9; }

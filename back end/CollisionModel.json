@@ -6,7 +6,7 @@
   "JointTrackingAllowanceRaw": 16,
   "ContactTrackingAllowanceRaw": 0,
   "InteriorPolicy": "SurfaceOnly",
-  "SourceSha256": "ec885836afbdc1f73a98c483105899c400aec81d006aab27cbc617f15dbb660e",
+  "SourceSha256": "59b447a8c097d75033b2a60697d483c03df457e259ecba4d1d37ecba9689f5f8",
   "BasketSurfaceSha256": "daa8afeb69b51a0db7df01dd564e1109e04749ac31d1475376c71a74dc5f1618",
   "RobotBodySurfaceSha256": "030f194046eb1a31256ab2ce42f3444934a1581503784442fa5001f4455be1ca",
   "RobotBodyAssemblyBoundsCm": [
@@ -253,9 +253,9 @@
       "Link": "gripper_link",
       "BoundsCm": [
         [
-          -3.5199999809265137,
+          -4.415000230073929,
           -2.7999984100461006,
-          -10.442529618740082
+          -12.955017387866974
         ],
         [
           2.9999999329447746,
@@ -269,13 +269,13 @@
       "Link": "moving_jaw_so101_v1_link",
       "BoundsCm": [
         [
-          -1.2299999594688416,
-          -8.20000022649765,
+          -0.9999999776482582,
+          -10.780049860477448,
           -0.5100000184029341
         ],
         [
-          0.9997976943850517,
-          0.999466422945261,
+          2.2949999198317528,
+          0.9999976493418217,
           4.2899999767541885
         ]
       ]

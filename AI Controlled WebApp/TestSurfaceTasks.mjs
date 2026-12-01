@@ -64,7 +64,7 @@ const Snapshot = (Raw, Base = Api.INITIAL_SERVOS) => {
   for (const [Name, Value] of Object.entries(Raw)) Object.assign(Servos[Name], { presentRaw: Value, targetRaw: Value, guiAngleRaw: null });
   return Servos;
 };
-const Home = Snapshot({ gripper: 1922 });
+const Home = Snapshot({ gripper: 1694 }); // 80% open (642 to 1957, the soft gripper since 2c7e4b4)
 const HomeClosed = Snapshot({ gripper: 704 });
 const At = (Servos, Angles) => {
   const Copy = structuredClone(Servos);
@@ -154,16 +154,17 @@ Test('the plan, the guard, the snap and the page\'s checks all accept the plan\'
       const Raw = Api.fractionToRaw(Servos.gripper, Jaw);
       Object.assign(Servos.gripper, { presentRaw: Raw, targetRaw: Raw });
     }
-    Steps.push(Motion.target_cm ? `to X ${Motion.target_cm.x} Y ${Motion.target_cm.y} Z ${Motion.target_cm.z}` : Motion.move_delta_cm
+    Steps.push(Motion.target_cm ? `to X ${Motion.target_cm.x} Y ${Motion.target_cm.y} Z ${Motion.target_cm.z}${Motion.gripper_before != null ? `, the gripper to ${Motion.gripper_before} on the way` : ""}` : Motion.move_delta_cm
       ? `up ${Motion.move_delta_cm.up}${Motion.gripper_before != null ? ` after the gripper to ${Motion.gripper_before}` : ""}` : `gripper to ${Jaw}`);
   }
   console.log(`steps: ${Steps.join('; ')}; snaps: ${Kinds.join(', ')}`);
-  // Open, rise straight up out of Home to the hover height (the can's top is above Home's tip), across to the hover point,
-  // down to the grasp point, close and lift: never under the platform's top over it.
-  Assert.deepEqual(Steps, ['gripper to 0.8', `up ${(Plan.Hover.z - TipOf(Home).z).toFixed(1)}`, `to X ${Plan.Hover.x} Y ${Plan.Hover.y} Z ${Plan.Hover.z}`,
+  // Across to the hover point opening the gripper on the way, down to the grasp point, close and lift: never under the
+  // platform's top over it. (Since d95927b, Aaran 2026-11-11: from Home, 15-30 cm from the can, the open is chained with the
+  // hover, no lone open and no rise first; before, 'gripper to 0.8' and a rise straight up to the hover height came first.)
+  Assert.deepEqual(Steps, [`to X ${Plan.Hover.x} Y ${Plan.Hover.y} Z ${Plan.Hover.z}, the gripper to ${Api.GraspRules.OpenFraction} on the way`,
     `up ${(Plan.Grasp.z - Plan.Hover.z).toFixed(1)}`, 'up 6 after the gripper to 0']);
   // Every tip move exactly as the step gives it: the lift too, at the grasp's wrist (no turn with the can in the jaws).
-  Assert.deepEqual(Kinds, ['exact', 'exact', 'exact', 'exact']);
+  Assert.deepEqual(Kinds, ['exact', 'exact', 'exact']);
   // A target under the platform's top beside the can: refused by the page and the snap, as a desk target under the desk is.
   const AtHover = At(Home, Solve(Plan.Hover, Plan.HoverPitch, Home).angles);
   const Low = { x: Plan.Grasp.x, y: Plan.Grasp.y, z: 10.5 };
@@ -190,7 +191,8 @@ Test('the prompt names the platform and its floor; a desk task\'s prompt is word
   Assert.match(Surface, /The task object rests ON the platform "box platform" \(Z 12\.7, 15\.0 cm above the desk\), not on the table \(Z=-2\.3\)/);
   Assert.match(Surface, /HARD FLOOR: outside the black mesh basket, never propose a motion that would put the gripper tip below Z = 11\.7 cm \(1 cm under the platform "box platform" .*\), anywhere in this task\./);
   Assert.match(Surface, /APPROACH RULE: NEVER move directly to a grasp/, 'still top-down');
-  Assert.match(Surface, /where the desk figures do not hold: from Z 15 to Z 25 the arm reaches wrist -30 deg r 15\.\.27 cm, wrist 0 deg r 20\.\.39 cm, wrist -60 deg nowhere/);
+  // (Soft gripper, 2026-11-07: ReachEnvelope.json written again for its tool point; stock -30 r 15..27, 0 r 20..39.)
+  Assert.match(Surface, /where the desk figures do not hold: from Z 15 to Z 25 the arm reaches wrist -30 deg r 20\.\.26 cm, wrist 0 deg r 23\.\.41 cm, wrist -60 deg nowhere/);
   Assert.doesNotMatch(Desk, /desk figures do not hold/);
 });
 
@@ -255,7 +257,15 @@ Test('the app plans no grasp where it cannot hold the arm to the surface', () =>
   // A can on a 10 cm box nobody declared, with the desk behind the box in view, measures as one object on the desk
   // (the bridge as before: TestSurfaceSupport.py): 22 cm tall and as wide as the box, which no grasp plan takes.
   const [Merged] = Located({ ...CanReply, z: -2.3, top_z: 19.7, height_cm: 22.0, size_cm: [10.3, 9.7], support_branch: 'desk', support_surface: undefined }).objects;
+  // (Soft gripper, 2026-11-07: its jaws span 12.9 cm fully open, so the best-effort pass plans the 10.3 x 9.7 reading as measured,
+  // warned, near its top; the strict passes still refuse it as too wide: no plan with every check takes it. Stock: refused.)
+  const Saved = Api.GraspRules.BestEffort;
+  Api.GraspRules.BestEffort = false;
+  try {
+    const Strict = Api.TaskObjectReachability(Merged, Context(Home), { Others: [], Kind: 'can', Label: 'can' });
+    Assert.equal(Strict.Kind, 'ungraspable', Strict.Text);
+    Assert.equal(Strict.Refusal.Code, 'wide');
+  } finally { Api.GraspRules.BestEffort = Saved; }
   const MergedReach = Api.TaskObjectReachability(Merged, Context(Home), { Others: [], Kind: 'can', Label: 'can' });
-  Assert.equal(MergedReach.Kind, 'ungraspable', MergedReach.Text);
-  Assert.equal(MergedReach.Refusal.Code, 'wide');
+  Assert.ok(MergedReach.Plan ? MergedReach.Plan.Warnings?.length > 0 : MergedReach.Refusal.Code === 'wide', MergedReach.Text);
 });

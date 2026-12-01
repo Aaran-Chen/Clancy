@@ -1,14 +1,14 @@
 {
-  "Version": 4,
+  "Version": 6,
   "Verified": true,
   "Note": "Operator recorded the official zero pose; independent Cartesian accuracy has not been measured.",
   "ReferenceRaw": {
-    "shoulder_pan": 3453,
+    "shoulder_pan": 3425,
     "shoulder_lift": 256,
-    "elbow_flex": 1671,
-    "wrist_flex": 605,
-    "wrist_roll": 2588,
-    "gripper": 700
+    "elbow_flex": 1604,
+    "wrist_flex": 602,
+    "wrist_roll": 526,
+    "gripper": 681
   },
   "AnchorRaw": {
     "shoulder_pan": 3481,

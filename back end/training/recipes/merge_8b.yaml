@@ -1,0 +1,12 @@
+# Merge the 8B pointer's LoRA into its base for import into Ollama (ImportToOllama.ps1 runs this). NOT RUN.
+#   llamafactory-cli export "back end/training/recipes/merge_8b.yaml"
+# The merge loads the base unquantized (BF16, about 18 GB in system RAM with export_device cpu).
+model_name_or_path: Qwen/Qwen3-VL-8B-Instruct
+adapter_name_or_path: <EXPORT>/runs/pointer-8b-qlora
+template: qwen3_vl
+trust_remote_code: true
+finetuning_type: lora
+export_dir: <EXPORT>/runs/pointer-8b-merged
+export_size: 5
+export_device: cpu
+export_legacy_format: false

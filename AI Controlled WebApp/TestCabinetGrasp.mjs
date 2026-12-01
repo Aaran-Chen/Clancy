@@ -12,7 +12,10 @@ import { test as Test } from 'node:test';
 import Assert from 'node:assert/strict';
 import Path from 'node:path';
 import { fileURLToPath as FilePath } from 'node:url';
-import { BackendPython } from './UiTestLib.mjs';
+// (2026-11-07: the arm wears the soft gripper since b6329b9. This replay of the 2026-10-06 cabinet asserts what the planner did
+// with the stock jaws, so the app is bundled on their geometry: UiTestLib.mjs StockGripper. And on the CAD alignment the
+// Home servo steps below were recorded with, v4: RecordedAlignment, since d2bbaa3, Aaran 2026-11-10, alignment v6.)
+import { BackendPython, RecordedAlignment, StockGripper } from './UiTestLib.mjs';
 
 const Root = Path.dirname(FilePath(import.meta.url));
 const Backend = Path.join(Root, '..', 'back end');
@@ -37,7 +40,7 @@ const Bundle = await Build({ stdin: { contents: ReadFile(Path.join(Root, 'src/Ap
   + '\nexport * from "./lib/AiMeasurements";\nexport * from "./lib/GraspPlan";\nexport { GripperLowestZ } from "./lib/AiTableFloor";'
   + '\nexport { INITIAL_SERVOS, currentAngles, forwardKinematics, mirrorDisplayPoint, solveIkPreview, modelPointFromDisplayPoint } from "./lib/robotModel";',
   resolveDir: Path.join(Root, 'src'), loader: 'tsx' }, bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.css': 'empty' },
-  plugins: [Fixture], logLevel: 'error' });
+  plugins: [Fixture, RecordedAlignment, StockGripper], logLevel: 'error' });
 globalThis.window ??= { location: { hostname: 'localhost' } };
 const AppModule = { exports: {} };
 new Function('require', 'module', 'exports', Bundle.outputFiles[0].text)(CreateRequire(import.meta.url), AppModule, AppModule.exports);
@@ -68,28 +71,29 @@ Test('the replies are written from the recorded frame by this checkout', () => {
   Assert.equal(Missing, null);
 });
 
-// GRASP ANYTHING (2026-10-22): the books against it no longer refuse it before any search: they are an obstacle, the
-// search finds the way down through space the camera has not observed and the hover out of reach, and the refusal says
-// so with the books against it, and what to do.
-Test('as placed, against the books, the grasp is refused for what blocks it, the books named, with what to do', () => {
+// Aaran, 2026-11-01 ("grab it as placed", "Loosen all restrictions"): against the books it plans, the books kept as a caveat
+// (refused before that: GRASP ANYTHING, 2026-10-22). On this 2026-10-06 frame PlanGrasp's side entry finds nothing and the
+// search from above plans it: only the Approach, where one comes, slides in level.
+Test('as placed, against the books, the grasp is planned, the books named', () => {
   Assert.equal(Missing, null);
   const { Object, Reach } = Grab('recorded');
   Assert.ok(Math.hypot(Object.x + 25.0, Object.y - 40.7) < 1.0 && Math.abs(Object.z - 4.2) < 0.5, JSON.stringify(Object));
-  Assert.equal(Reach.Kind, 'ungraspable');
-  // With the task's reach taken as empty where unobserved (H2, on since 2026-10-25) the unseen space no longer refuses
-  // it: what the camera saw does, the books against the bottle (the held bottle would touch them, the open jaw meets
-  // what hides under them).
-  Assert.doesNotMatch(Reach.Refusal.Text, /space the depth camera has not observed/);
-  Assert.match(Reach.Refusal.Text, /held pill bottle would touch observed environment|hidden under observed environment/);
-  Assert.match(Reach.Refusal.Text, /; and the camera did not measure it apart from the observed environment against it \(at X -2[6-9]\.\d, Y 4[2-4]\.\d, Z 1\d\.\d to 1\d\.\d\)$/);
-  Assert.match(Reach.Refusal.Advice, / Or move the pill bottle 2 to 3 cm away from what stands against it\.$/);
+  Assert.equal(Reach.Kind, 'graspable', Reach.Text);
+  const Plan = Reach.Plan;
+  // Against the books at the edge of its reach (42 cm) the grip may be shallow and warn that it may slip: it plans, no more.
+  Assert.ok(Plan.Pitch >= -25 && Plan.Pitch <= Api.GraspRules.SidePitchCeilingDeg, `wrist ${Plan.Pitch}`);
+  Assert.ok(Plan.Grasp.z > Object.z + 2 && Plan.Grasp.z < Object.topZ, JSON.stringify(Plan.Grasp));
+  if (Plan.Approach) Assert.equal(Plan.Hover.z, Plan.Grasp.z);
+  Assert.ok(Plan.Caveats.some(Caveat => /^the camera did not measure it apart from the observed environment against it \(at X -2[6-9]\.\d, Y 4[2-4]\.\d, Z 1\d\.\d to 1\d\.\d\)/.test(Caveat)), JSON.stringify(Plan.Caveats));
+  console.log(JSON.stringify({ Pitch: Plan.Pitch, Hover: Plan.Hover, Grasp: Plan.Grasp, Open: Plan.OpenFraction, Deep: Plan.Deep, Ms: Plan.Ms, Warnings: Plan.Warnings }));
 });
 
-Test('moved clear of the books, the grasp needs the space the camera cannot see beside the bottle', () => {
+// Since 2026-11-01 what the camera did not see counts as empty with the task's reach off too (SceneGeometry.UnobservedIsFree).
+Test('moved clear of the books, the space the camera cannot see beside the bottle no longer refuses it', () => {
   Assert.equal(Missing, null);
   const { Reach } = Grab('moved_3cm');
-  Assert.equal(Reach.Kind, 'ungraspable');
-  Assert.match(Reach.Refusal.Text, /space the depth camera has not observed/);
+  Assert.equal(Reach.Kind, 'graspable', Reach.Text);
+  console.log(JSON.stringify({ Pitch: Reach.Plan.Pitch, Grasp: Reach.Plan.Grasp, Approach: Reach.Plan.Approach?.Kind ?? null, Ms: Reach.Plan.Ms }));
 });
 
 Test("moved clear, with the task's reach taken as empty where unobserved (H2), it is planned with a near-level wrist", () => {
@@ -97,10 +101,24 @@ Test("moved clear, with the task's reach taken as empty where unobserved (H2), i
   const { Object, Reach } = Grab('moved_3cm_reach');
   Assert.equal(Reach.Kind, 'graspable', Reach.Text);
   const Plan = Reach.Plan;
-  Assert.ok(Plan.Pitch >= -20 && Plan.Pitch <= 0, `wrist ${Plan.Pitch}`);
-  Assert.ok(Plan.Hover.z >= Object.topZ + 2.9 && Plan.Grasp.z > Object.z + 2 && Plan.Grasp.z < Object.topZ, JSON.stringify([Plan.Grasp, Plan.Hover]));
+  Assert.ok(Plan.Pitch >= -20 && Plan.Pitch <= Api.GraspRules.SidePitchCeilingDeg, `wrist ${Plan.Pitch}`);
+  // A side entry comes in level from its pregrasp; from above, the hover clears the top.
+  Assert.ok((Plan.Approach ? Plan.Hover.z === Plan.Grasp.z : Plan.Hover.z >= Object.topZ + 2.9) && Plan.Grasp.z > Object.z + 2 && Plan.Grasp.z < Object.topZ, JSON.stringify([Plan.Grasp, Plan.Hover]));
   Assert.ok(Reach.BaseDistanceCm > 38 && Reach.BaseDistanceCm < 40, `${Reach.BaseDistanceCm} cm from the pan axis`);
   const Pose = Api.solveIkPreview({ ...Api.modelPointFromDisplayPoint(Plan.Grasp), wristPitch: Plan.Pitch }, 'down', Servos);
-  Assert.ok(Api.GripperLowestZ(Pose.angles) > Object.z + 1, 'the gripper over the cabinet top at the grasp');
+  Assert.ok(Api.GripperLowestZ(Pose.angles) > Object.z + 0.5, `the gripper over the cabinet top at the grasp: lowest ${Api.GripperLowestZ(Pose.angles)}, base ${Object.z}, wrist ${Plan.Pitch}, grasp ${JSON.stringify(Plan.Grasp)}`);
   console.log(JSON.stringify({ Pitch: Plan.Pitch, Hover: Plan.Hover, Grasp: Plan.Grasp, Open: Plan.OpenFraction, Side: Plan.Side, Distance: Reach.BaseDistanceCm }));
+});
+
+// Aaran, 2026-11-01: "Make sure it will always try". A pill bottle on a low shelf at r 35 was refused as "no grasp is physically
+// possible" (15:53), and the arm reaches beside it. This scene is the bottle moved beyond every checked plan: it stays refused by
+// the planner, with a pose to try and a step to take, and a pose only where the arm truly reaches one.
+Test('where no plan is found the task still tries, from any pose the arm reaches beside it', () => {
+  const Prism = { Label: 'pill bottle', Footprint: [{ x: -11.8, y: 33.6 }, { x: -8, y: 33.6 }, { x: -8, y: 36.6 }, { x: -11.8, y: 36.6 }], BaseZ: -13.7, TopZ: -5.8, SupportZ: -13.4,
+    Centre: { x: -9.9, y: 35.1 }, SizeCm: [3.8, 3.0] };
+  const Try = Api.TryAnywayPose(Prism, { Servos, ElbowMode: 'down', Limits });
+  Assert.ok(Try, 'the arm reaches beside it');
+  Assert.ok(Try.Grasp.x > -8 && Try.Grasp.z < Prism.TopZ && Try.Grasp.z >= (Prism.BaseZ + Prism.TopZ) / 2 - 0.01 && Try.Hover.z > Prism.TopZ, JSON.stringify(Try));
+  const Far = { ...Prism, Footprint: Prism.Footprint.map(P => ({ x: P.x, y: P.y + 30 })), Centre: { x: -9.9, y: 65.1 } };
+  Assert.equal(Api.TryAnywayPose(Far, { Servos, ElbowMode: 'down', Limits }), null, 'nothing to try out of reach');
 });

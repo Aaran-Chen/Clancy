@@ -207,6 +207,46 @@ real object firmly enough without heating the gripper servo over minutes, and
 that the servo's firmware overload protection does not unload the gripper
 during the 0.5 s of full-torque push before the hold.
 
+## Grip strength (2026-11-13)
+
+`grip_strength_version` `torque-limit-v1` (`/health` and the state), `GripStrength.py`.
+What presses an object hardest is that 0.5 s of velocity-mode push before the
+hold: the servo's whole output (Torque_Limit 1000, about 28 N at the jaw). The
+hold after it is about 72 of 1000 units (8 steps past the 1-step dead zone at 8
+units a step, plus the punch of 16), kept by the gear's friction.
+
+A gripper `move_servo` that closes may carry `"grip"`: `"gentle"` (Torque_Limit
+300, about 8 N), `"normal"` (600, about 17 N) or `"firm"` (1000: the full
+limit, what every close ran with before, and the most any level writes). The
+page sends the AI's `grip_strength` for the object, the task's words or the
+Settings choice (`AI Controlled WebApp/src/lib/GripStrength.ts`); no `grip`, no
+change: nothing is written and the close runs as before.
+
+- The gripper's Torque_Limit (register 48, RAM) is written and read back before
+  the jaws move (`SetGripStrength`). If it cannot be, the move is refused with
+  nothing sent, and no fault is latched.
+- It stays through the grasp hold and every route that leaves the gripper where
+  it is (a carry). The hold's 72 units are under every level's limit, so every
+  level holds the same once the jaws have stopped.
+- Any other gripper move gets the full limit back first: an opening, a close
+  without a level, a tip move that opens the jaws on the way, Home. Hold
+  (`enable_torque`) and connect (`configure_motors`) write the full limit to
+  every joint, so a Coast, a trip, an emergency stop or a reconnect never leaves
+  it lowered; a servo that restarts is back at 1000 on its own.
+- Protection is unchanged: the stall check and the grasp hold read positions,
+  and run the same at every level; the servo's own overload needs over 80 %
+  output, which a lowered limit cannot reach. A blocked opening still trips at
+  full strength.
+- The state reports `grip_strength` (`{"level", "torque_limit"}` while lowered,
+  else null); a `grip_strength` record goes to `bridge_events.jsonl` when it is
+  lowered and when it is restored, and the `grasp_hold` record carries the level.
+
+Needs checking on the arm: that the soft gripper's jaws close through free air
+at 300 and 600 without stopping short (a jaw that stops moving for 0.5 s is
+taken for a grasp), that "gentle" still holds a bag of chips through the lift
+and a carry, and how much each level really crushes: the limit caps the steady
+push, not the impact of jaws arriving at speed.
+
 False trips drop the arm just like real ones, so the feedback that feeds them is
 made hard to fake (2026-09-28, each with a fake-bus test):
 
@@ -231,6 +271,48 @@ made hard to fake (2026-09-28, each with a fake-bus test):
 duration: about 34 ms means the servo did not answer, much longer means the
 bridge thread was starved) and replies slower than 20 ms, plus `port_lost` and
 `reopens` (serial link drops, below).
+
+## Contact advance (contact-advance-v1, 2026-11-13)
+
+`contact_stop_version` `contact-advance-v1` (`/health` and the state), `ContactStop.py`, `TestContactStop.py`.
+
+A `send_ik` with `"until_contact": true` is a tip move that is meant to end against something: the way in of a
+grasp's push-in (the page's `GraspPlan.ts` `GraspRules.PushIn`: the open jaws come down 3.5 cm short of the object and
+push in level until it rests against the gripper, at most 1.5 cm past the planned grasp point). Without it, an arm
+that met the object would push on for the 3 s of the stall trip and then coast every joint, as for any blocked move.
+
+The route is planned and checked as any move's, and must be one straight run of at most 8 cm with the gripper as it
+is (anything else is refused, nothing sent). It runs at 10 % of full speed at most, and `CheckContactAdvance` watches
+it every control frame, after the route monitor and before any command is written:
+
+- stall: the arm joints' distance to the route's end, added up, has not fallen 3 steps in 1 s, with some joint still
+  more than 40 steps short. Over the 269 straight arm routes recorded 2026-10-01..11-13, all free moves, the longest
+  such pause was 0.66 s (0.30 s with tight waypoints, 0.36 s at a throttle of 25 % or less); within 24 to 40 steps of
+  their end five of them sat for up to 2.45 s while a joint in stiction settled, which is why the last 40 steps do
+  not count;
+- load (measured on every advance, acted on only with `ContactStop.LoadStop = True`; off until it is tuned on the
+  arm): a moving joint's `Present_Load` stands 200 units off its own running baseline for 3 readings in a row (read
+  every second frame; a reading that does not come is no contact and no fault). The figures are from the data sheet,
+  and the planner's stages this near the desk are short and each arrived at, so every stage starts with a burst of
+  drive that may well read like a contact: switched on untuned it could stop a free advance early, and the jaws would
+  close short of the object. So each advance only records what the rule saw (each joint's baseline, its largest
+  deviation, and `load_would_stop` where it would have stopped).
+
+On contact the route ends there as its plan meant it to: every joint is stopped and held where it is (`StopMotion`),
+torque on, nothing latched, nothing coasted, no trip to acknowledge, the gripper untouched. It is recorded as
+`contact_stop` in `bridge_events.jsonl` (a diagnostic record: never the last fault the page reads) and in the route's
+timing record, and the state's `contact_advance` says how the advance ended (`contact`, `cause`, `joint`, `target_cm`,
+`tip_cm`, `short_cm`, each joint's load baseline and largest deviation) until the next motion starts. An advance that
+reaches its target reports `contact: false`. A Stop, a hold or a fault mid-advance leaves no record.
+
+Every other protection runs as ever under it: the temperature poll, the status checks, the route monitor, the motion
+deadline (budgeted for the advance's own speed, and not shrunk when the throttle is raised under it). The 3 s stall
+trip stays behind it: an arm that is blocked and somehow not stopped by the watch still trips.
+
+Needs checking on the arm (the simulated servos cannot tell): that a light object slides along without tipping at this
+speed; that 1 s of pushing on something that does not move leaves the servos' own overload protection alone; and,
+before the load rule is switched on, what a free advance's loads wander by (each advance records it:
+`contact_advance.load_peak` and `load_would_stop` in `route_timing.jsonl`) against what a full can's resistance reads.
 
 ## Confirmed readings (auto-coast-v2-confirmed, 2026-10-12)
 
@@ -545,7 +627,9 @@ after a delay, and a re-assert goal taken from a corrupted position); see "Round
     really left the route), and also, a deliberate choice, when they agree with
     neither each other nor the route or go unanswered, since then no position
     confirms and holding or routing from a garbled one would jump the joint.
-    The latched fault's details carry the re-reads (`reads`).
+    The latched fault's details carry the re-reads (`reads`). (Since 2026-11-10
+    two re-reads agreeing a little outside hold the arm instead: "Route exits"
+    below.)
   - Grasp squeeze (findings 3 and 4): a gripper holding an object (GraspHold)
     under a streak or a pending restart check got round 5's tolerant Goal_Speed
     write, but its hold went through `SqueezeGrasp`, which kept the strict single
@@ -564,6 +648,268 @@ after a delay, and a re-assert goal taken from a corrupted position); see "Round
     hand (`TestFlyByRoutes.py`'s `MonitorInsideCertificates` and three tests that
     use `ProbedPositions`) now have their bus answer that position too, as a joint
     really there would; otherwise the re-read would answer the bus's own position.
+
+## Clean torque-off is re-asserted (clean-reassert-v1, 2026-11-13)
+
+Four trips, 2026-11-11 16:10:01 (pan), 16:10:27 (elbow) and 2026-11-13 22:42:26
+(lift), 22:42:43 (pan) (`bridge_events.jsonl`): the joint's Torque_Enable read 0
+on two status readings in a row with telemetry a healthy servo reports (status
+bits 0, load 0, about 9.0 V, 27 C, Lock 1, no bus failure). Each latched in the
+control frame right after `_stop_slider_velocity_locked` switched that joint from
+velocity to position mode. The bridge never wrote Torque_Enable 0 (only
+`disable_torque` and hand guiding's Release do) and no protection bit was set,
+yet the confirmed reading latched "torque unexpectedly off", every joint coasted
+and the arm fell. What clears the torque inside the servo is not known: the
+Operating_Mode write itself (Acceleration reads 0 although the bridge writes 51),
+or a servo reset from the stop's lurch (Goal_Speed is 0 until the profile is
+restored). That a restart leaves Lock 0 is `FakeServoSerial`'s rule and has not
+been checked on the arm.
+
+Now (`ReassertCleanTorqueOff`, from `_check_servo_faults_locked`;
+`torque_reassert_version` in `/health` and the state; `TestCleanTorqueReassert.py`)
+a confirmed reading of exactly "torque off" is re-asserted instead:
+
+1. The joint's registers 0-70 are read in one block (`ReadRegisters`, one
+   transaction) before anything is written, and kept in the record: the raw bytes
+   and the named values. Goal_Speed, Acceleration, Goal_Position, Goal_Time,
+   Torque_Limit, Lock and Operating_Mode retained or reset tells the two
+   mechanisms apart the next time it happens.
+2. Goal_Speed (the hold's profile, as the stop leaves it), Goal_Position at the
+   joint's present position (read again on its own twice, `ConfirmedReassertRaw`;
+   a gripper holding an object keeps its 8-step squeeze), Torque_Enable 1, and
+   Torque_Enable read back.
+3. Read on: a `torque_reasserted` record (diagnostic: never the latched fault's
+   record; also in `state.protection.glitches`) and the joint holds where it is.
+   Its hold point is unchanged, so the closed-loop hold corrects a sag as after
+   any stop.
+4. A route, calibration or other timed motion running in that frame is stopped
+   holding (`HoldRoute`: torque on, a `motion_abort`, the motion epoch moves on)
+   and is not resumed by the bridge. The page or the AI plans again from where
+   the arm holds. Carrying on would run the rest of a checked route with a joint
+   that holds where it was re-asserted, not where the route planned it, on a servo
+   that just lost its torque for a cause not known. With no route running (the
+   joint's stop ended it, or a hold correction's stop dropped the torque) nothing
+   else is stopped.
+5. One route goes on (2026-11-19, `GripperStageGoesOn`, a `gripper_stage_kept`
+   diagnostic record): a route that moves nothing but the gripper from its
+   current stage on (Home's close once the arm has arrived, or a gripper move),
+   when the re-asserted joints are arm joints. The route has nothing left for
+   the arm there, which holds as it does at rest; the route monitor still checks
+   every joint each frame. Home's close begins with every arm joint parking
+   (velocity to position mode), the very write the drop follows, so stopped
+   there Home left the jaws open at Home and only a second press closed them
+   (2026-11-19 18:57:21 and 19:01:40, the wrist flex, 25 and 29 ms after its
+   park, on the route's last stage with the gripper at 1711 starting toward
+   700). A drop on any stage that still moves the arm, a calibration, and a
+   gripper whose own torque dropped stop as in 4.
+
+It latches and coasts as before, the reason saying why it was not re-asserted and
+a `torque_not_reasserted` record keeping the same register snapshot, when:
+
+- the torque still reads off after the re-assert, or a write or the read-back
+  failed;
+- Lock reads 0 in either reading or on its own re-reads (a restart; also what
+  `disable_torque` leaves): never re-asserted;
+- any other status bit is set, in either reading or in the last status packet
+  (an unload is the servo's own protection, and a goal write would clear it);
+- the joint is streaming a command or does not read position mode, or its
+  position does not confirm (the re-reads disagree, or it is more than 30 steps
+  from its hold point);
+- the register block did not read, or the goal still in the register is more than
+  30 steps from where the joint is (a Goal_Speed write energises these servos
+  toward that goal until the Goal_Position write lands);
+- another fault latches in the same frame;
+- it is the joint's third drop within 60 s (`TorqueReassertLimit` 2 per
+  `TorqueReassertWindowS`; a drop with the park's signature has its own cap
+  since clean-reassert-v3, below).
+
+Never while torque is meant to be off: Coast, the emergency stop, a disconnect,
+a latched fault or pending trip, the serial link down, and hand guiding (whose
+Release turns torque off with Lock left 1; the control frame does not run then).
+
+Unchanged: the corrupted-reply streak's own re-assert (`StatusTorqueOff`: a goal
+write alone, once per streak), `ReadEveryJoint` after a control delay or a serial
+drop (torque off there still trips), and the stop itself. Skipping the mode write
+or reordering the profile write is not done: it needs a check on the arm first.
+
+The re-assert adds 10 transactions to that one frame (the block read, the mode,
+Lock twice, the position twice, three writes, one read-back); a route hold in the
+same frame costs what any `HoldRoute` does.
+
+`FakeServoSerial`: `DropTorqueOnModeWrite[Id] = k` clears a servo's Torque_Enable
+on its k-th Operating_Mode write, every other register kept, and as on the arm
+the goal writes that follow do not energise it again; `TorqueStaysOff` keeps it
+off whatever is written.
+
+On the arm, after the next drop, read the `torque_reasserted` record's
+`registers.decoded`: Goal_Speed, Goal_Position and Torque_Limit as the stop left
+them with Lock 1 points at the mode write; Goal_Speed 0, Torque_Limit 1000 or a
+goal reset to the present position points at a servo reset (and if Lock still
+reads 1 then, the Lock rule above is wrong and a reset servo is being
+re-asserted, which that record shows).
+
+### A gripper that springs open off its object (clean-reassert-v2, 2026-11-18)
+
+2026-11-18 20:20:51, "grab the tape measure": the gripper closed at grip
+"normal" (Torque_Limit 600), stalled on the object at raw 653 and went into its
+grasp hold (goal 645, the 8-step squeeze). 45 ms after that hold's velocity to
+position switch its Torque_Enable read 0 twice, cleanly (status 0, load 0, 9.0 V,
+28 C, Lock 1, Torque_Limit 600 and goal 645 retained): the same drop as above.
+The re-assert refused it: "its position did not confirm (read 662, re-read 679
+and 679)". Unpowered, a gripper that was squeezing an object is the one joint that
+moves at once: the object and the soft pads push the jaws open (Present_Speed 750
+in the block read), so the frame's reading and the re-reads differ by that
+rebound, and the retained squeeze goal lies that far from where the jaws then are.
+It latched and AutoCoast dropped the whole arm mid-grasp.
+
+Now a gripper in a grasp hold (`GraspHold`) gets its own position check
+(`GripReboundRaw`) in place of `ConfirmedReassertRaw`:
+
+- two re-reads agreeing within 8 steps (one more pair while the jaws still
+  settle; still moving after that: latches, "the jaws did not settle");
+- the last re-read on the **open** side of the frame's reading and of its grasp
+  hold point (8 steps of slack toward closed), at most `GripperReboundMaxRaw`
+  (150) steps open from either; toward closed or farther open latches as before;
+- the goal register still the hold's squeeze (within 8 steps).
+
+Then Goal_Speed, Goal_Position at the hold's squeeze (`GraspSqueezeGoal`, not
+where the jaws sprang to), Torque_Enable 1, read back: the jaws close back onto
+the object at the grip's Torque_Limit (still in its register) and hold it. The
+record carries `rebound` (the frame's reading, the re-reads, the bound).
+
+What changed in protection: only this one refusal, only for the gripper, only in
+a grasp hold. Every status bit (overheat, overcurrent, overload, anything else),
+Lock 0, the third drop in 60 s, a stream or velocity mode, a fault latching in
+the same frame and every other joint's position check are as in v1.
+
+### The park drops the torque (clean-reassert-v3, 2026-11-22)
+
+The mechanism, from all 75 recorded drops (`torque_reasserted` and
+`torque_not_reasserted` in `captures/*/recording/bridge_events.jsonl`): every one
+came right after `_stop_slider_velocity_locked`'s park (Goal_Speed 0,
+Goal_Position, Goal_Time 0, Operating_Mode 0, Goal_Position, read-back, profile
+Goal_Speed), the last write 19-45 ms before the frame read it off. The register
+dumps all match: Hardware_Error_Status 0, Present_Load and Present_Current 0,
+Lock 1, Operating_Mode 0, 23-34 C, about 9 V, and the registers kept (Goal_Speed
+the profile value, the goal the hold goal, a gripper's Torque_Limit 600). So the
+servo firmware switches its own torque off on that park; it is no restart and no
+protection. The third drop of a joint in 60 s latched and coasted the arm,
+mostly on shoulder_lift, and ended the task.
+
+Now:
+
+1. The park reads Torque_Enable back once it is done (`ReassertParkTorqueOff`,
+   one extra read per park). Read off, with torque meant on
+   (`ParkReassertGate`: never during Coast, whose own stop sets `CoastRequested`,
+   the emergency stop, hand guiding, a latched fault, a pending trip, a
+   disconnect or the link down) and the park drop's signature
+   (`ParkDropRefusal`: status exactly "torque off", Lock 1 in the reading and on
+   its own re-reads twice, under `ProtectionTemperatureC`, supply within
+   `ServoVoltageRangeDv`, position mode, not streaming, and the block read still
+   holding the park's goal and speed with mode 0, Lock 1, status 0): Goal_Position
+   at the hold goal, Torque_Enable 1, read back. A `torque_park_reasserted`
+   record (diagnostic) with the registers, the status reading and the timing.
+   No frame ever reads it off, so a route goes on. Anything else is a
+   `torque_park_not_reasserted` record with the reason, and the frame's status
+   check decides as before. A tolerant park (a joint whose replies read
+   corrupted) skips this.
+2. A drop the frame catches instead (it came after the park's read-back) within
+   `TorqueParkSignatureS` (0.1 s) of the joint's park, its registers still as
+   that park left them (`ParkDropSignature`: a block read is needed), is
+   re-asserted by `ReassertCleanTorqueOff` as before but does not count toward
+   `TorqueReassertLimit`. Park drops of both kinds share their own cap,
+   `TorqueParkReassertLimit` (30 per 60 s): past it the park refuses and the
+   frame latches ("its torque dropped right after its park 31 times in 60 s").
+   The record carries `park_signature`, `park_drops_in_window`, `parked_ms_ago`.
+   Every other drop keeps the 2-per-60-s limit.
+
+Unchanged: every refusal above (status bits, Lock 0, stream, mode, position,
+goal register, another fault latching), the temperature polls, the unload bits,
+the stall check, Stop and hold, Coast, the emergency stop, EEPROM protection
+settings. `FakeServoSerial.DropTorqueLateOnModeWrite` models the late drop (it
+lands at the next `Step()`); `ParkDropTests` in `TestCleanTorqueReassert.py`.
+
+## Route exits (hold-resume-v1, 2026-11-10)
+
+2026-11-10 19:25:20, the last stage of a ten-stage AI move (`route_timing.jsonl`,
+`bridge_events.jsonl`): the shoulder pan sat at 3096..3091 for 0.45 s while
+commanded -148 steps/s, then broke free at up to -742 steps/s, five times its
+command, and ran through the last waypoint and the route end (2999) to 2981: 18
+steps past the end, 2 past the 16-step tracking allowance. Both re-reads agreed,
+"shoulder_pan left the checked basket route" latched, every joint coasted, and
+the arm dropped with the lift and elbow 130 and 116 steps short of their goals.
+The page ended the AI's task on the fault. Three more routes ended that way the
+same evening, 1 to 15 steps outside (one of them a lift that sagged 8 steps as
+its velocity stream started, 3 frames into the route).
+
+Now (`HoldRouteExit`, `ResumeRoute`; `route_exit_version` in `/health` and the
+state):
+
+- **Held, not coasted**, when the joint's two re-reads agree (a position to hold
+  at) and every joint reads within `ROUTE_EXIT_HOLD_MARGIN_RAW` (32 steps) of
+  its checked envelope, the allowance included. Every joint is stopped holding
+  where it is, as Stop and hold does, the escaped joint where it stopped. The
+  arm has to stop either way; holding is the shortest stop (each servo brakes
+  and keeps its place, at most the margin outside what was checked), a coast
+  takes the brake off and lets every joint fall through space nothing checked.
+  Motor protection goes on reading the held arm. 32 steps: one 33 ms frame at
+  that lurch's top speed is 25, and it is the waypoint reach the planner already
+  certifies around a waypoint flown past.
+- **Still latched and coasted**: lost feedback, re-reads that confirm no
+  position, a joint further out than the margin (it travelled unsupervised for
+  more than a frame, or something moved it), a calibration's route (the page
+  ends a calibration on the fault), and a stop that cannot be confirmed.
+- **Carried on** after `ROUTE_EXIT_HOLD_S` (0.5 s) and once the arm is at rest:
+  a new route from where the arm holds to the same joint targets, planned and
+  certified by the planner every move uses, around the measured scene the route
+  was bound to (a scene that changed or expired meanwhile, or that leaves no
+  route, is a `scene_fallback` as for any move: planned against the certain
+  geometry alone), with every check
+  a new move gets (fresh feedback and status, the arm unmoved while it planned;
+  one more plan if it was still settling). Nothing drives the arm before that
+  passes, so it is never driven outside a checked region: the escaped joint is
+  not pulled back onto the old route. Planning runs on its own thread, off the
+  motor lock. At most `ROUTE_EXIT_RESUMES` (2) times a motion.
+- **Held and not carried on** (the arm keeps holding, no fault): a third exit on
+  one motion, a route that cannot be certified again, an
+  exit at a route's own start, a gripper that still had travel left on the route
+  (its timing is part of the plan), Stop, Hold or Coast meanwhile. A move, Home
+  or a settings change sent while a held route is about to carry on waits, as it
+  does while the route runs.
+- **What the page sees**: while a held route is about to carry on, the state
+  still reads as that one motion (`motion_route` with `held`, `moving`, the same
+  `motion_epoch`), so an AI task's settle wait and a chained motion go on. Not
+  carried on, the motion epoch steps as on any stop, the status says why for
+  20 s, and the task's check-in finds the arm where it holds.
+- **Records**: `route_exit` (the joint, the envelope, the re-reads, how far
+  outside, whether it resumes), `motion_abort`, then `route_resume` or a second
+  `motion_abort` saying why not; `route_timing.jsonl` keeps the held route's
+  frames (`held`, `stage_at_hold`) and marks the resumed route (`resumes`).
+
+Tests: `TestRouteExitHold.py` replays the logged route on the simulated servos
+with a pan that sticks and breaks free as logged (under the old rule: the latch
+and coast as recorded; now: held where it stopped, carried on, arrived).
+
+## Stalls and overloads wait for Clear fault (2026-11-10)
+
+2026-11-08 23:26-23:44 UTC the wrist roll was physically blocked at raw ~2590 on its way to ~2128: four stall trips and
+one "motion write failed ... Overload error!". Hold cleared each trip and the same move was sent into the block again.
+The servo's overload bit (status 32, load 200, 8.9 V, 30 C) was logged only as a "corrupted status reply" glitch: the
+Lock read in its fault telemetry failed for the overload bit in the reply, so the reading counted as one that did not
+read in full.
+
+- Lock reads as fault telemetry (feetech_simple read): a status packet's error byte is the servo's status, its data is
+  good. A confirmed overload now latches "Servo protection/torque fault (wrist roll overload)".
+- A confirmed stall, overload or overcurrent (two status readings in a row, a stall's 3 s without progress, or a motion
+  or hold write the servo refused with that bit in its reply) is kept in `state.protection.acknowledge` (joint, cause,
+  reason, `present_raw`, `target_raw`, `at_s`). The trip's status and event name the joint, the cause and where it
+  stopped; the event's details carry `cause` and `acknowledge: "required"`.
+- Until it is acknowledged every move is refused ("Cannot move: wrist roll overload (wrist roll stopped at raw 2590,
+  short of its target 2128). ... press Clear fault (or reconnect the arm) ..."). Hold still works and keeps it pending.
+  `clear_fault` (the protection card's Clear fault button) or a new connect acknowledges it (`trip_acknowledged` in
+  `bridge_events.jsonl`). Overheat is not included: it trips on its own temperature.
+- One-off corrupted, contradicted or unanswered readings are tolerated exactly as before: they never ask for one.
+- Tests: `TestTripAcknowledgement.py` (the 11-08 replay over the real driver), `TestTripAcknowledgeUi.mjs` (the card).
 
 ## Serial link drops (reopen-v1, 2026-10-01)
 

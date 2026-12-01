@@ -7,7 +7,12 @@ import { test as Test, after as After } from 'node:test';
 import Assert from 'node:assert/strict';
 import Path from 'node:path';
 import { fileURLToPath as FilePath } from 'node:url';
-import { Fixture } from './UiTestLib.mjs';
+// (2026-11-07: the arm wears the soft gripper since b6329b9. This suite replays what the planner did with the stock jaws,
+// so the current lib is bundled on their geometry: UiTestLib.mjs StockGripper, 11496b1's CAD, collision and gripper files
+// and GripperProfiles.stock.)
+// (And on the CAD alignment of the 2026-10-18 recordings and of Base's own back end, v4: UiTestLib.mjs RecordedAlignment, since
+// d2bbaa3, Aaran 2026-11-10, alignment v6.)
+import { Fixture, RecordedAlignment, StockGripper } from './UiTestLib.mjs';
 
 // "grab the white thing on the desk", 2026-10-18 20:24 local (03:24 UTC): the /locate reply of that task
 // (back end/TestFixtures/WhiteHolder-2026-10-18/Locate.json, from that day's grounding.jsonl) with the Home the app
@@ -28,7 +33,7 @@ const Home = { name: 'recorded-home', setup(Builder) {
 async function Load(LibDir, Extra = '') {
   const Output = await Build({ stdin: { contents: `export * from './AiMeasurements'; export * from './GraspPlan'; export { INITIAL_SERVOS } from './robotModel';${Extra}`,
     resolveDir: LibDir, loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.json': 'json' },
-    nodePaths: [Path.join(Root, 'node_modules')], plugins: [Home] });
+    nodePaths: [Path.join(Root, 'node_modules')], plugins: [Home, ...(LibDir.startsWith(Path.join(Root, 'src')) ? [RecordedAlignment, StockGripper] : [])] });
   const Module = { exports: {} };
   new Function('require', 'module', 'exports', Output.outputFiles[0].text)(CreateRequire(import.meta.url), Module, Module.exports);
   return Module.exports;

@@ -16,6 +16,9 @@ const Root = Path.dirname(FilePath(import.meta.url)), Backend = Path.resolve(Roo
 const Python = BackendPython();
 const State = JSON.parse(Execute(Python, ["-c", "import json, bridge_server; print(json.dumps(bridge_server.BridgeController().state_snapshot()))"], { cwd: Backend, encoding: "utf8" }));
 Object.assign(State, { arm_connected: true, torque: true, port: "FAKE", motion_epoch: 5, motion_route: null, motion_fault: null });
+// This suite runs the hover and descent, as a bridge without the contact advance gets them: the push-in approach (GraspPlan.ts
+// GraspRules.PushIn), which the page plans for a bridge that reports contact_stop_version, has its own suite (TestPushInUi.mjs).
+delete State.contact_stop_version;
 for (const Servo of Object.values(State.servos)) Servo.moving = false;
 const Output = Path.join(Backend, "TestArtifacts"); MakeDirectory(Output, { recursive: true });
 const Server = await StartUiServer();
@@ -38,6 +41,8 @@ await Page.route("**/ollama/**", async Route => {
   if (Url.pathname.endsWith("/ps")) return Route.fulfill({ json: { models: [{ name: "ObjectBoxTest", context_length: 32768 }] } });
   if (!Url.pathname.endsWith("/api/chat")) return Route.fulfill({ json: { data: [{ id: "ObjectBoxTest" }] } });
   const Body = Route.request().postDataJSON();
+  // The check-in prefix warm-up (App.tsx warmAiPromptPrefix): one token, its reply thrown away; not a model ask.
+  if (Body.options?.num_predict === 1 && Body.messages.at(-1)?.role === "assistant") return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "length" } });
   if (Body.messages.length === 0) return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "load" } });
   const Text = LastUserText(Body);
   Completions.push({ At: Date.now(), Text });

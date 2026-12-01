@@ -169,11 +169,11 @@ try {
     Assert.deepEqual(D.Connects(), [], "unlocking never connects the arm");
     Assert.equal(await D.Page.evaluate(() => localStorage.getItem("SO101.RemotePassword")), Password, "kept in this browser");
     const Before = D.Http.length;
-    await D.Page.getByRole("combobox", { name: "Serial port" }).focus();  // loads the ports again
+    // Connect loads the ports again (no port picker in the top bar since 2026-11-18: each arm found by its USB serial).
+    await D.Page.getByRole("button", { name: /^Connect( arms)?$/ }).click();
     await Until(() => D.Http.length > Before, "a bridge request after unlocking");
     Assert.equal(D.Http.at(-1).Password, Password, "requests to the bridge carry the password");
     Assert.ok(D.Side.some(Item => Item.Password === Password), "and the dev server's routes too");
-    await D.Page.getByRole("button", { name: "Connect", exact: true }).click();
     await Until(() => D.Connects().length > 0, "the clicked connect");
     Assert.deepEqual(D.Connects(), [{ Remote: true, type: "connect", port: "FAKE", explicit: true }], "only Connect connects, explicitly");
     await D.Page.getByRole("button", { name: "Disconnect", exact: true }).click();

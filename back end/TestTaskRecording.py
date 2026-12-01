@@ -99,7 +99,7 @@ class GateTests(unittest.TestCase):
     def TestTheDefaults(Self):
         Self.assertEqual((SessionRecorder.PreRollS, SessionRecorder.PostRollS), (5.0, 10.0))
         Self.assertEqual((SessionRecorder.LeaseS, SessionRecorder.MaxTaskS), (180.0, 3600.0))
-        Self.assertEqual(SessionRecorder.VideoRetention.KeepDays, 7.0)
+        Self.assertFalse(hasattr(SessionRecorder, "VideoRetention"), "the recorder deletes no video any more (2026-11-17)")
         Version = json.loads((Here / "RecorderVersion.json").read_text(encoding="utf-8"))["Version"]
         Self.assertEqual(SessionRecorder.RecorderVersion, Version)
 
@@ -534,62 +534,69 @@ class RealTimeTests(unittest.TestCase):
         Day = time.strftime("%Y-%m-%d", time.localtime(Started))
         Kinds = [json.loads(Line)["kind"] for Line in (Root / Day / "recording" / "recorder_events.jsonl").read_text(encoding="utf-8").splitlines()]
         Self.assertEqual(Kinds, ["task_start", "recording_start", "task_end", "recording_stop"])
-        Self.assertEqual(Keeper.Status()["retention"]["deleted_files"], 0)
+        Self.assertFalse(Keeper.Status()["retention"]["deletes"])
+        Self.assertIn("free_gb", Keeper.Status()["disk"])
 
 
 class SupervisorTests(unittest.TestCase):
-    def TestTheRetentionPassRunsAtStartAndReportsWhatItDeleted(Self):
+    """Since 2026-11-17 the supervisor deletes nothing: no 7-day retention pass. It looks at the drive instead and warns
+    when it runs low (DiskSpace.Watch), in its /health and its log."""
+
+    def TestOldVideoIsKeptAndTheDriveIsReported(Self):
         Root = Scratch / "supervisor"
         shutil.rmtree(Root, ignore_errors=True)
-        Old = time.time() - 8 * 86400
+        Old = time.time() - 400 * 86400
         Video = Root / time.strftime("%Y-%m-%d", time.localtime(Old)) / "recording" / "video"
         Video.mkdir(parents=True)
         Stem = time.strftime("%H%M%S", time.localtime(Old)) + "_123_depthcam"
         for Name in (f"{Stem}.mp4", f"{Stem}.frames.jsonl", "ai.jsonl"):
             (Video / Name).write_bytes(b"x")
             os.utime(Video / Name, (Old, Old))
+        Before = sorted(Path_.name for Path_ in Video.iterdir())
         Keeper = SessionRecorder.Supervisor([], Root, Every=3600)
         Thread = threading.Thread(target=Keeper.Run, daemon=True)
         Thread.start()
         Deadline = time.time() + 5
-        while Keeper.Status()["retention"]["last_pass"] is None and time.time() < Deadline:
+        while Keeper.Status()["disk"] is None and time.time() < Deadline:
             time.sleep(0.05)
         Keeper.Stopped.set()
         Thread.join(timeout=5)
-        Retention = Keeper.Status()["retention"]
-        Self.assertEqual((Retention["keep_days"], Retention["deleted_files"], Retention["errors"]), (7.0, 2, []))
-        Self.assertEqual(sorted(Path_.name for Path_ in Video.iterdir()), ["ai.jsonl"])
-        Self.assertIn(f"deleted {Video.relative_to(Root).as_posix()}/{Stem}.mp4", (Root / "video_retention.log").read_text(encoding="utf-8"))
+        Status = Keeper.Status()
+        Self.assertEqual((Status["retention"]["automatic"], Status["retention"]["deletes"]), (False, False))
+        Self.assertGreater(Status["disk"]["total_gb"], 0)
+        Self.assertEqual(sorted(Path_.name for Path_ in Video.iterdir()), Before, "400-day-old video is kept")
+        Self.assertFalse((Root / "video_retention.log").exists(), "no pass ran")
 
-    def TestTheFirstPassKeepsTheFaultVideoBeforeItDeletesAnything(Self):
-        # The merge starts this recorder by itself (Vite restarts on the changed vite.config.ts): its first pass keeps the
-        # video around every fault the bridge recorded before deleting (KeepVideo.KeepFaultsOnce), and when that cannot
-        # finish it deletes nothing that pass.
-        Root = Scratch / "supervisor-faults"
+    def TestALowDriveWarnsAndDeletesNothing(Self):
+        Root = Scratch / "supervisor-low"
         shutil.rmtree(Root, ignore_errors=True)
-        Fault = time.time() - 9 * 86400
-        Day = time.strftime("%Y-%m-%d", time.localtime(Fault))
-        Video = Root / Day / "recording" / "video"
+        Old = time.time() - 30 * 86400
+        Video = Root / time.strftime("%Y-%m-%d", time.localtime(Old)) / "recording" / "video"
         Video.mkdir(parents=True)
-        Stems = {Name: time.strftime("%H%M%S", time.localtime(Start)) + f"_000_{Name}" for Name, Start in (("depthcam", Fault - 60), ("webcam", Fault - 7200))}
-        for Name, Stem in Stems.items():
-            End = Fault + 60 if Name == "depthcam" else Fault - 3600
-            for File in (Video / f"{Stem}.mp4", Video / f"{Stem}.frames.jsonl"):
-                File.write_bytes(b"x")
-                os.utime(File, (End, End))
-        (Root / Day / "recording" / "bridge_events.jsonl").write_text(
-            json.dumps({"kind": "motion_fault", "reason": "elbow flex torque unexpectedly off", "t": Fault}) + "\n", encoding="utf-8")
-        Everything = sorted(Path_.name for Path_ in Video.iterdir())
-        Keeper = SessionRecorder.Supervisor([], Root, Every=3600)
-        with patch.object(SessionRecorder.KeepVideo, "KeepFaultsOnce", side_effect=OSError("bridge_events.jsonl unreadable")):
-            Keeper.Retain(time.time())
-        Self.assertEqual(sorted(Path_.name for Path_ in Video.iterdir()), Everything, "nothing deleted when the keep step failed")
-        Self.assertIn("unreadable", Keeper.Status()["retention"]["error"])
-        Keeper.Retain(time.time())
-        Self.assertEqual(sorted(Path_.name for Path_ in Video.iterdir()), [f"{Stems['depthcam']}.frames.jsonl", f"{Stems['depthcam']}.mp4"])
-        Retention = Keeper.Status()["retention"]
-        Self.assertEqual((Retention["deleted_files"], Retention["kept_by_list"]), (2, 2))
-        Self.assertTrue((Root / SessionRecorder.KeepVideo.FirstPassName).is_file())
+        for Name in ("120000_000_depthcam.mp4", "120000_000_depthcam.frames.jsonl"):
+            (Video / Name).write_bytes(b"x" * 100)
+            os.utime(Video / Name, (Old, Old))
+        Lines = []
+        Usage = shutil.disk_usage(Scratch)
+        Disk = SessionRecorder.DiskSpace.Watch(Root, WarnBelow=50e9, Every=0.0, Repeat=3600, Say=Lines.append,
+                                               Usage=lambda _: Usage._replace(free=3e9))
+        Keeper = SessionRecorder.Supervisor([], Root, Disk=Disk)
+        Now = time.time()
+        Keeper.CheckDisk(Now)
+        Keeper.CheckDisk(Now + 60)  # still low: said once until RepeatWarningS has passed
+        Status = Keeper.Status()["disk"]
+        Self.assertTrue(Status["low"])
+        Self.assertIn("3.0 GB free", Status["warning"])
+        Self.assertIn("Nothing is deleted automatically", Status["warning"])
+        Self.assertEqual(len(Lines), 1)
+        Self.assertIn("WARNING Low disk space", Lines[0])
+        Self.assertEqual(len(list(Video.iterdir())), 2, "nothing deleted to make room")
+        Keeper.CheckDisk(Now + 3700)
+        Self.assertEqual(len(Lines), 2, "said again after the repeat interval")
+        Disk.Usage = lambda _: Usage._replace(free=80e9)
+        Keeper.CheckDisk(Now + 3800)
+        Self.assertFalse(Keeper.Status()["disk"]["low"])
+        Self.assertIn("recovered", Lines[-1])
 
 
 FakeOldRecorder = r'''

@@ -1,13 +1,11 @@
-"""CheckCapture's order: the desk path first and unchanged; the robot decides only where the calibrated desk cannot.
+"""CheckCapture: the robot's own witnesses decide every capture; the desk in view is never compared (Aaran, 2026-10-31).
 
-With the desk out of view the camera is assumed where it was calibrated and the robot's witnesses check it
-(RobotReference.Check): either the gripper tape or the basket rim off past its limits blocks, the tape within its
-limit verifies (with the rim, or alone where the rim cannot judge), a tape that cannot judge passes as "assumed"
-with a warning. With a desk in view that disagrees and that the cart-move path could not explain (2026-10-25:
-CameraDrift._DeskDiffers), both witnesses must agree, nothing is assumed, and a tape that cannot judge leaves the
-desk's own block. Otherwise the robot's reading only rides along (RobotReference.ShadowKey). The desk path, the
-tape and the rim are patched here where their own results are beside the point; TestRobotReference.py and
-TestShelfCapture.py check them on real frames. No hardware.
+The camera is assumed where it was calibrated and the robot's witnesses check it (RobotReference.Check, robot_mode
+"desk_absent"): the rim off past its limits blocks, the tape within its limit verifies (with the rim, or alone where the
+rim cannot judge), the rim within its limits overrules a tape that is moved or cannot judge (2026-11-01: verified, by the
+rim alone), and with the rim not judging a moved tape blocks and one that cannot judge passes as "assumed" with a warning. A calibration with no baseline, or a capture with no depth, still blocks. The desk path (_DeskCapture) is
+patched to fail loudly: it must never be called. The tape and the rim are patched here where their own results are
+beside the point; TestRobotReference.py and TestShelfCapture.py check them on real frames. No hardware.
 
 Run:  python TestRobotReferenceGate.py
 """
@@ -45,6 +43,8 @@ Tapes = {"ok": {"tape_check": "ok", "tape_error_cm": 0.52, "tape_model": "roll_a
          "ambiguous": {"tape_check": "ambiguous", "tape_error_cm": 0.6, "tape_reason": "more than one red blob near the predicted tape"},
          "no offset": {"tape_check": "unavailable", "tape_error_cm": None, "tape_reason": "the calibration has no tape offset on the gripper"}}
 RimMoved = {"rim_check": "moved", "rim_yaw_deg": -3.1, "rim_shift_cm": [0.41, 0.63], "rim_bins": 24, "rim_agreeing_bins": 18}
+# The rim not judging: the tape decides alone. Since 2026-11-01 a rim that reads ok overrules a tape that is moved or cannot judge.
+RimUnjudged = {"rim_check": "not_judgeable", "rim_reason": "only 12 of 28 cm of the rim are clear, 8 agreeing"}
 
 
 class GateOrderTests(unittest.TestCase):
@@ -58,38 +58,35 @@ class GateOrderTests(unittest.TestCase):
             Patch.stop()
 
     def Capture(Self, DeskResult, Absent, Tape="ok", Rim=None, Depth_=Depth):
-        with patch.object(CameraDrift, "_DeskCapture", return_value=(dict(DeskResult), Absent)), \
+        with patch.object(CameraDrift, "_DeskCapture", side_effect=AssertionError("the desk path decided the gate")), \
                 patch.object(RobotReference, "TapeCheck", return_value=dict(Tapes[Tape])), \
                 patch.object(RobotReference, "RimCheck", return_value=dict(Rim or {"rim_check": "ok", "rim_yaw_deg": 0.2})):
             return CameraDrift.CheckCapture(Depth_, Intrinsics, Model, 7, Image, Arm)
 
-    def TestDeskInViewDecidesAndTheRobotOnlyRidesAlong(Self):
-        # Whatever the robot reads, a decided desk result stands key for key; the robot's reading is beside it.
-        for Name, Result, Tape in (("desk passes, tape moved", Desk(Ok=True), "moved"),
-                                   ("desk moved, tape ok", Desk(Code="camera_moved", Reason="desk plane changed by 0.80 deg"), "ok"),
-                                   ("cluttered desk", Desk(Reason="only 52% of the calibrated desk in view agrees"), "ok"),
-                                   ("desk moved, tape not judged", Desk(Code="desk_changed_unverified", Reason="the desk moved"), "ok")):
+    def TestTheDeskInViewNeverDecides(Self):
+        # Whatever the desk in view would have said (it is not asked), the robot's reading decides alone.
+        for Name, Result, Tape, Rim, Expected in (("desk passes, tape moved", Desk(Ok=True), "moved", RimUnjudged, (False, "moved")),
+                                                  ("desk passes, tape moved, rim ok", Desk(Ok=True), "moved", None, (True, "verified")),
+                                                  ("desk moved, tape ok", Desk(Code="camera_moved", Reason="desk plane changed by 0.80 deg"), "ok", None, (True, "verified")),
+                                                  ("cluttered desk", Desk(Reason="only 52% of the calibrated desk in view agrees"), "ok", None, (True, "verified")),
+                                                  ("desk moved, tape not judged", Desk(Code="desk_changed_unverified", Reason="the desk moved"), "not_visible", RimUnjudged, (True, "assumed"))):
             with Self.subTest(Name):
-                Checked = Self.Capture(Result, False, Tape)
-                Self.assertEqual({Key: Value for Key, Value in Checked.items() if Key != RobotReference.ShadowKey}, Result)
-                Self.assertEqual(Checked[RobotReference.ShadowKey]["tape_check"], Tapes[Tape]["tape_check"])
-                Self.assertNotIn("alignment_source", Checked)
-
-    def TestAMovedCameraFromTheDeskPathStandsWithTheDeskOutOfView(Self):
-        # The desk out of view but the cart-move path's tape (at the calibration's roll) said moved: it stays moved.
-        Moved = Desk(Code="camera_moved", Reason="gripper tape is 1.20 cm from where the arm puts it (limit 0.75 cm)")
-        Checked = Self.Capture(Moved, True, "ok")
-        Self.assertEqual({Key: Value for Key, Value in Checked.items() if Key != RobotReference.ShadowKey}, Moved)
+                Checked = Self.Capture(Result, False, Tape, Rim=Rim)
+                Self.assertEqual((Checked["ok"], Checked["robot_check"]), Expected, Checked)
+                Self.assertEqual((Checked["alignment_source"], Checked["robot_mode"]), ("robot", RobotReference.DeskAbsent))
+                Self.assertNotIn(RobotReference.ShadowKey, Checked)
+                Self.assertNotIn("desk_check", Checked)
+                Self.assertTrue(Checked["reason"].startswith("the desk is not checked; "), Checked["reason"])
 
     def TestDeskOutOfViewTheTipTapeDecides(Self):
         Failed = Desk()
         Verified = Self.Capture(Failed, True, "ok")
         Self.assertEqual((Verified["ok"], Verified["alignment_source"], Verified["robot_check"]), (True, "robot", "verified"), Verified)
         Self.assertNotIn("error_code", Verified)
-        Self.assertEqual(Verified["desk_check"], Failed, "the desk path's result rides along unchanged")
+        Self.assertNotIn("desk_check", Verified)
         Self.assertIn("0.52 cm from where the arm puts it", Verified["reason"])
         Self.assertEqual((Verified["seq"], Verified["reference_fitted_at"]), (7, "2026-10-02T21:09:22"))
-        Moved = Self.Capture(Failed, True, "moved")
+        Moved = Self.Capture(Failed, True, "moved", Rim=RimUnjudged)
         Self.assertEqual((Moved["ok"], Moved["error_code"], Moved["robot_check"]), (False, "camera_moved", "moved"))
         Self.assertEqual(Moved["error"], "The gripper tip is 2.7 cm from where the calibration at 21:09 puts it, so the camera moved "
                                          "on the robot: recalibrate (Automatic calibration).")
@@ -100,7 +97,21 @@ class GateOrderTests(unittest.TestCase):
         Beyond = Desk(Reason="fewer than 200 cells ...; the desk moved 6.16 deg / -1.58 cm against the camera since calibration, more than moving the cart does")
         Self.assertEqual(Self.Capture(Beyond, True, "ok")["robot_check"], "verified")
         Unverified = Desk(Code="desk_changed_unverified", Reason="the desk moved 2.0 deg, and the gripper tape could not check the camera")
-        Self.assertEqual(Self.Capture(Unverified, True, "moved")["error_code"], "camera_moved")
+        Self.assertEqual(Self.Capture(Unverified, True, "moved", Rim=RimUnjudged)["error_code"], "camera_moved")
+
+    def TestTheRimOverrulesATapeThatIsMovedOrCannotJudge(Self):
+        # 2026-11-01: in sunlight the tape's blob came and went and the arm's red wire read as the tape 11.39 cm off. The rim,
+        # within its limits, says the camera is where it was calibrated: verified by the rim alone, the tape's reading kept.
+        for Tape in Tapes:
+            if Tape == "ok":
+                continue
+            with Self.subTest(Tape):
+                Checked = Self.Capture(Desk(), True, Tape)
+                Self.assertEqual((Checked["ok"], Checked["robot_check"], Checked["robot_witnesses"], Checked["tape_check"]),
+                                 (True, "verified", ["rim"], Tapes[Tape]["tape_check"]), Checked)
+                Self.assertNotIn("error_code", Checked)
+                Self.assertNotIn("warning", Checked)
+                Self.assertIn("the gripper tape did not check it", Checked["reason"])
 
     def TestAnUnjudgeableTipPassesAsAssumedWithAWarning(Self):
         for Tape, Why in (("not_visible", "is not seen where the arm puts it"), ("pose_differs", "the jaw is not where it was at calibration"),
@@ -108,7 +119,7 @@ class GateOrderTests(unittest.TestCase):
                           ("ambiguous", "more than one red thing near the gripper"),
                           ("no offset", "the calibration has no tape offset on the gripper")):
             with Self.subTest(Tape):
-                Checked = Self.Capture(Desk(), True, Tape)
+                Checked = Self.Capture(Desk(), True, Tape, Rim=RimUnjudged)
                 Self.assertEqual((Checked["ok"], Checked["robot_check"], Checked["alignment_source"]), (True, "assumed", "robot"), Checked)
                 Self.assertNotIn("error_code", Checked)
                 Self.assertTrue(Checked["warning"].startswith("Camera assumed where it was calibrated at 21:09: the gripper tip could not be checked ("),
@@ -124,7 +135,7 @@ class GateOrderTests(unittest.TestCase):
                 Moved = Self.Capture(Desk(), True, Tape, Rim=RimMoved)
                 Self.assertEqual((Moved["ok"], Moved["error_code"], Moved["robot_check"], Moved["rim_check"]), (False, "camera_moved", "moved", "moved"))
                 Self.assertEqual(Moved["error"], "The camera turned on the robot since calibration at 21:09: the basket's front rim looks 3.10 deg / "
-                                                 "0.63 cm off (limits 1.25 deg / 0.75 cm). Lock the camera head, then run Automatic calibration.")
+                                                 "0.63 cm off (limits 3 deg / 2 cm). Lock the camera head, then run Automatic calibration.")
                 Self.assertNotIn("warning", Moved)
         Both = Self.Capture(Desk(), True, "ok")
         Self.assertEqual((Both["ok"], Both["robot_check"], Both["robot_witnesses"], Both["robot_mode"]), (True, "verified", ["tape", "rim"], "desk_absent"))
@@ -146,8 +157,7 @@ class GateOrderTests(unittest.TestCase):
 
     def TestAFaultInTheTipCheckFailsClosed(Self):
         # A fault in the check itself is no verdict on the camera: blocked, never passed as assumed.
-        with patch.object(CameraDrift, "_DeskCapture", return_value=(Desk(), True)), \
-                patch.object(RobotReference, "TapeCheck", side_effect=RuntimeError("detector crashed")), \
+        with patch.object(RobotReference, "TapeCheck", side_effect=RuntimeError("detector crashed")), \
                 patch.object(RobotReference, "RimCheck", return_value={"rim_check": "ok"}):
             Checked = CameraDrift.CheckCapture(Depth, Intrinsics, Model, 7, Image, Arm)
         Self.assertEqual((Checked["ok"], Checked["error_code"], Checked["robot_check"]), (False, "camera_check_failed", "failed"), Checked)
@@ -155,83 +165,53 @@ class GateOrderTests(unittest.TestCase):
         Self.assertNotIn("warning", Checked)
         Self.assertEqual(CameraDrift.Verdict(Checked), "camera_check_failed")
 
-    def TestAFailingShadowNeverStopsACaptureTheDeskPassed(Self):
-        # A fault in the tip check, or in the robot's reading altogether: the desk's pass stands, the shadow says so.
-        Passed = Desk(Ok=True)
-        for Name, Target, Verdict in (("tip check", "TapeCheck", "failed"), ("robot reading", "Check", "unavailable")):
-            with Self.subTest(Name), patch.object(CameraDrift, "_DeskCapture", return_value=(dict(Passed), False)), \
-                    patch.object(RobotReference, Target, side_effect=RuntimeError("detector crashed")), \
-                    patch.object(RobotReference, "RimCheck", return_value={"rim_check": "ok"}):
-                Checked = CameraDrift.CheckCapture(Depth, Intrinsics, Model, 7, Image, Arm)
-                Self.assertEqual({Key: Value for Key, Value in Checked.items() if Key != RobotReference.ShadowKey}, Passed)
-                Self.assertEqual(Checked[RobotReference.ShadowKey]["robot_check"], Verdict)
-
     def TestUnverifiedOrUnmeasuredCapturesKeepTheirBlocks(Self):
-        # No calibration baseline, or no depth: not a desk out of view, and nothing to assume against.
-        for Result in (Desk(Code="camera_not_verified", Reason="the calibration has no camera-position baseline"),
-                       Desk(Reason="no depth frame for this capture")):
-            with Self.subTest(Result["reason"]):
-                Checked = Self.Capture(Result, False, "ok", Depth_=None)
-                Self.assertEqual(Checked, Result)
+        # No calibration baseline, or no depth: nothing to check against, so the capture blocks before the robot is asked.
+        with patch.object(CameraDrift, "VerifiedReference", return_value=(None, "the calibration has no camera-position baseline")), \
+                patch.object(RobotReference, "Check", side_effect=AssertionError("the robot was asked")):
+            Checked = CameraDrift.CheckCapture(Depth, Intrinsics, Model, 7, Image, Arm)
+        Self.assertEqual((Checked["ok"], Checked["error_code"], Checked["reason"]),
+                         (False, "camera_not_verified", "the calibration has no camera-position baseline"), Checked)
+        Self.assertEqual(CameraDrift.Verdict(Checked), "camera_not_verified")
+        with patch.object(RobotReference, "Check", side_effect=AssertionError("the robot was asked")):
+            Checked = CameraDrift.CheckCapture(None, Intrinsics, Model, 7, Image, Arm)
+        Self.assertEqual((Checked["ok"], Checked["error_code"], Checked["reason"]), (False, "camera_check_failed", "no depth frame for this capture"), Checked)
+        Self.assertEqual((Checked["seq"], Checked["reference_fitted_at"]), (7, "2026-10-02T21:09:22"))
 
-    def TestADeskInViewThatDisagreesIsDecidedByBothWitnesses(Self):
-        # The cart-move path's blocks with the tape within its limit (2026-10-25 22:15 at the shelf): beyond a cart's tilt or
-        # shift, not re-measurable, and the desk's own camera_moved beyond a cart's; desk_changed_unverified too.
+    def TestADeskInViewThatDisagreesIsDecidedByTheRobotAlone(Self):
+        # The cart-move path's old blocks (2026-10-25 22:15 at the shelf, 2026-10-31 14:57 at the cabinet): the desk
+        # is not asked, so they decide nothing; the robot's witnesses decide as with no desk in view.
         Change = {"plane_angle_deg": 4.17, "plane_offset_cm": 3.771, "error_code": "camera_check_failed"}
-        Beyond = Desk(Reason="only 55% of the calibrated desk in view agrees ...; more than moving the cart does", tape_check="ok",
-                      tape_error_cm=0.58, desk_change=Change)
-        Cases = {"beyond a cart": Beyond,
-                 "not re-measurable": Desk(Reason="the desk moved ...; the desk could not be re-measured on this frame", tape_check="ok",
-                                           tape_error_cm=0.4, desk_change=dict(Change, plane_angle_deg=1.7, plane_offset_cm=0.1)),
+        Cases = {"beyond a cart": Desk(Reason="only 55% of the calibrated desk in view agrees ...; more than moving the cart does",
+                                       tape_check="ok", tape_error_cm=0.58, desk_change=Change),
                  "desk moved beyond a cart": Desk(Code="camera_moved", Reason="desk plane changed by 6.10 deg / +0.20 cm; ... more than moving the cart does",
                                                   tape_check="ok", tape_error_cm=0.5, desk_change=dict(Change, plane_angle_deg=6.1, error_code="camera_moved")),
                  "tape could not judge": Desk(Code="desk_changed_unverified", Reason="the desk moved 2.0 deg ...", tape_check="not_visible",
                                               desk_change=dict(Change, plane_angle_deg=2.0))}
         for Name, Result in Cases.items():
             with Self.subTest(Name):
-                Self.assertTrue(CameraDrift._DeskDiffers(Result))
                 Verified = Self.Capture(Result, False, "ok")
                 Self.assertEqual((Verified["ok"], Verified["alignment_source"], Verified["robot_mode"], Verified["robot_check"], Verified["robot_witnesses"]),
-                                 (True, "robot", "desk_differs", "verified", ["tape", "rim"]), Verified)
-                Self.assertEqual(Verified["desk_check"], Result, "the desk path's result rides along unchanged")
+                                 (True, "robot", "desk_absent", "verified", ["tape", "rim"]), Verified)
                 Self.assertNotIn("error_code", Verified)
                 Moved = Self.Capture(Result, False, "ok", Rim=RimMoved)
                 Self.assertEqual((Moved["ok"], Moved["error_code"], Moved["robot_check"]), (False, "camera_moved", "moved"))
-                Self.assertIn("limits 1 deg / 0.6 cm", Moved["error"], "closer rim limits where a desk disagrees")
-                Self.assertEqual(Self.Capture(Result, False, "moved")["error_code"], "camera_moved")
-                # Nothing is assumed: the tape alone never verifies, and a tape that cannot judge leaves the desk's own block.
-                for Rim, Words in (({"rim_check": "unavailable", "rim_reason": RobotReference.NoRimReason}, "has not been recorded for this calibration yet"),
-                                   ({"rim_check": "not_judgeable", "rim_reason": "only 12 of 28 cm of the rim are clear, 8 agreeing"}, "Take things off the basket's front edge"),
-                                   ({"rim_check": "not_judgeable", "rim_reference_short": True, "rim_reason": "only 19 of 28 cm ..."}, "has been recorded yet")):
-                    Alone = Self.Capture(Result, False, "ok", Rim=Rim)
-                    Self.assertEqual((Alone["ok"], Alone["error_code"], Alone["robot_check"]), (False, "camera_check_failed", "unverified"), Alone)
-                    Self.assertIn(Words, Alone["error"])
-                    Self.assertTrue(Alone["error"].endswith("No recalibration is needed."), Alone["error"])
-                for Tape in ("not_visible", "pose_differs", "arm moving", "ambiguous"):
-                    Unjudged = Self.Capture(Result, False, Tape)
-                    Self.assertEqual({Key: Value for Key, Value in Unjudged.items() if Key != RobotReference.ShadowKey}, Result)
-                    Self.assertEqual(Unjudged[RobotReference.ShadowKey]["robot_check"], "unverified")
-                    Self.assertNotIn("alignment_source", Unjudged)
-        # Never handed over: the tape said moved, a desk camera_moved within a cart's reach (the cart path re-measures or the
-        # tape decides there), blocks with no desk disagreement (no calibration, no depth, a cluttered desk with no cart check).
-        for Name, Result in (("tape moved", Desk(Code="camera_moved", tape_check="moved", tape_error_cm=1.2, desk_change=Change)),
-                             ("desk moved within a cart's", Desk(Code="camera_moved", tape_check="ok", tape_error_cm=0.5,
-                                                                 desk_change=dict(Change, plane_angle_deg=2.0, plane_offset_cm=0.5, error_code="camera_moved"))),
-                             ("desk moved beyond, tape not judged", Desk(Code="camera_moved", tape_check="not_visible",
-                                                                         desk_change=dict(Change, plane_angle_deg=6.1, error_code="camera_moved"))),
-                             ("no calibration", Desk(Code="camera_not_verified")),
-                             ("cluttered desk, no tape offset", Desk(Reason="only 52% of the calibrated desk in view agrees"))):
-            with Self.subTest(Name):
-                Self.assertFalse(CameraDrift._DeskDiffers(Result))
-                Checked = Self.Capture(Result, False, "ok")
-                Self.assertEqual({Key: Value for Key, Value in Checked.items() if Key != RobotReference.ShadowKey}, Result)
+                Self.assertIn("limits 3 deg / 2 cm", Moved["error"])  # widened 2026-11-01
+                Self.assertEqual(Self.Capture(Result, False, "moved", Rim=RimUnjudged)["error_code"], "camera_moved")
+                # The tape alone verifies where the rim cannot judge; a tape that cannot judge is assumed, with a warning.
+                Alone = Self.Capture(Result, False, "ok", Rim={"rim_check": "unavailable", "rim_reason": RobotReference.NoRimReason})
+                Self.assertEqual((Alone["ok"], Alone["robot_check"], Alone["robot_witnesses"]), (True, "verified", ["tape"]), Alone)
+                Unjudged = Self.Capture(Result, False, "not_visible", Rim=RimUnjudged)
+                Self.assertEqual((Unjudged["ok"], Unjudged["robot_check"]), (True, "assumed"), Unjudged)
+                Self.assertIn("warning", Unjudged)
 
     def TestVerdictNamesEachOutcome(Self):
         Self.assertEqual(CameraDrift.Verdict(Desk(Ok=True)), "desk_verified")
         Self.assertEqual(CameraDrift.Verdict(dict(Desk(Ok=True), desk_remeasured=True)), "desk_remeasured")
         Self.assertEqual(CameraDrift.Verdict(Self.Capture(Desk(), True, "ok")), "verified")
-        Self.assertEqual(CameraDrift.Verdict(Self.Capture(Desk(), True, "not_visible")), "assumed")
-        Self.assertEqual(CameraDrift.Verdict(Self.Capture(Desk(), True, "moved")), "camera_moved")
+        Self.assertEqual(CameraDrift.Verdict(Self.Capture(Desk(), True, "not_visible", Rim=RimUnjudged)), "assumed")
+        Self.assertEqual(CameraDrift.Verdict(Self.Capture(Desk(), True, "moved", Rim=RimUnjudged)), "camera_moved")
+        Self.assertEqual(CameraDrift.Verdict(Self.Capture(Desk(), True, "moved")), "verified")  # the rim overrules it (2026-11-01)
         Self.assertEqual(CameraDrift.Verdict(Desk(Code="camera_not_verified")), "camera_not_verified")
 
 

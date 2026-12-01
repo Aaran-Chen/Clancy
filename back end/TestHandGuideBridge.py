@@ -89,7 +89,7 @@ class HandPhysics:
             Effective = 0 if abs(Error) <= 1 else Error - (1 if Error > 0 else -1)
             Duty = 8 * Effective + (16 if Effective > 0 else -16 if Effective < 0 else 0)
             Limit = Device.Register(Id, 48, 2)
-            Device.SetLoad(Id, max(-Limit, min(Limit, Duty)))
+            Device.SetLoad(Id, -max(-Limit, min(Limit, Duty)))  # these servos report the effort with the opposite sign
 
 
 class SweepPhysics:
@@ -139,7 +139,7 @@ class SweepPhysics:
             Sign = 1 if Load > 0 else -1
             Self.Pos[Id] = Self.Blocked.get(Id, Goal - Sign * (1 + max(0.0, abs(Load) - 16) / 8))
             Device.SetPosition(Id, round(Self.Pos[Id]))
-            Device.SetLoad(Id, round(Load))
+            Device.SetLoad(Id, -round(Load))  # these servos report the effort with the opposite sign
 
 
 def Calibration(Controller, Device, **Over) -> dict:
@@ -156,12 +156,31 @@ def Calibration(Controller, Device, **Over) -> dict:
     return Data
 
 
+def RollLimitsAwayFromUrdf180(File: Path) -> None:
+    """The rig's wrist roll arc with its 197-step excluded window at the URDF's 180 deg (the roll's zero pose plus 2048),
+    the arc running the same way round (arc_inverted, which the joint angles' sign depends on).
+
+    Since CAD alignment v6 (2026-11-10) the roll's zero pose (raw 526) lies inside the committed excluded window (375..570,
+    gui_limits.json since 2026-09-13), so that arc crosses the URDF's +-180 deg and hand guiding refuses to start ("its
+    slider range crosses the URDF's 180 deg": HandGuideReady cannot read an arc across it). That refusal is kept
+    (TestARollArcAcrossTheUrdf180RefusesHandGuiding). On 2026-11-17 the live machine's own gui_limits.json already had the
+    window moved opposite the zero (2446..2616, uncommitted): TestLiveJointLimits checks whichever file is there. These
+    tests are about hand guiding itself, so they no longer hang on the joint-limits file for the roll."""
+    Limits = json.loads(File.read_text(encoding="utf-8"))
+    Reference = json.loads((Bridge.BACKEND_ROOT / "CadAlignment.json").read_text(encoding="utf-8"))["ReferenceRaw"]["wrist_roll"]
+    Window = 197
+    Limits["motor_raw_limits"]["wrist_roll"] = {"min": (Reference + 2048 - Window // 2 - 1) % 4096,
+                                                "max": (Reference + 2048 + Window // 2 + 1) % 4096, "arc_inverted": True}
+    File.write_text(json.dumps(Limits, indent=2), encoding="utf-8")
+
+
 class HandGuideRig(unittest.TestCase):
     def setUp(Self):
         Self.Temp = Path(tempfile.mkdtemp(prefix="HandGuideBridge"))
         Self.addCleanup(shutil.rmtree, Self.Temp, True)
         for Name in ("home_preset.json", "gui_limits.json"):
             shutil.copy(Bridge.BACKEND_ROOT / Name, Self.Temp / Name)
+        RollLimitsAwayFromUrdf180(Self.Temp / "gui_limits.json")
         Self.Device = Self.enterContext(Installed(FakeServoDevice(Positions)))
         Self.Physics = HandPhysics(Self.Device)
         Self.Device.OnStep = Self.Physics
@@ -273,6 +292,24 @@ class HandGuideRig(unittest.TestCase):
 
 class HandGuideBridgeTests(HandGuideRig):
     # -- entry --------------------------------------------------------------------------------------------------------
+    def TestARollArcAcrossTheUrdf180RefusesHandGuiding(Self):
+        # The roll's excluded window around its zero pose (as the committed gui_limits.json had it, 374..571, against CAD
+        # alignment v6's zero 526: here pinned relative to the zero, so the live file does not decide): its arc crosses the
+        # URDF's 180 deg, and hand guiding refuses rather than read it as its complement. TestLiveJointLimits checks that the
+        # live file's window does not do this.
+        Self.Hold()
+        Zero = Self.Controller.arm_geometry["CadAlignment"]["ReferenceRaw"]["wrist_roll"]
+        Limits = json.loads((Self.Temp / "gui_limits.json").read_text(encoding="utf-8"))
+        Limits["motor_raw_limits"]["wrist_roll"] = {"min": (Zero - 152) % 4096, "max": (Zero + 45) % 4096, "arc_inverted": True}
+        (Self.Temp / "gui_limits.json").write_text(json.dumps(Limits), encoding="utf-8")
+        with Self.Controller.lock:
+            Self.Controller._reload_persistent_data()
+        Ok, Text = Self.Guide()
+        Self.assertFalse(Ok)
+        Self.assertIn("wrist roll's slider range crosses the URDF's 180 deg", Text)
+        Self.assertIsNone(Self.Controller.HandGuide)
+        Self.assertEqual(set(Self.Torque().values()), {1}, "still holding")
+
     def TestEntryRefusals(Self):
         Self.Hold()
         Controller = Self.Controller
@@ -520,6 +557,11 @@ class HandGuideBridgeTests(HandGuideRig):
 
     # -- the help: a hand turning the roll slowly gets it -------------------------------------------------------------
     def TestASlowSteadyTurnOfTheRollIsAssistedAndItFloatsAgainAtRest(Self):
+        # The wrist 100 steps lower than Positions: since CAD alignment v6 and the measured front wall, the 18 deg turn
+        # below takes the gripper of the 2026-10-01 pose within the 3 deg guard band of the basket (from raw 1641 on), and
+        # the law then catches the roll instead of helping it, as it should. Here, clear of the basket all the way.
+        Self.Physics.Held[Ids["wrist_flex"]] = 756
+        Self.Device.SetPosition(Ids["wrist_flex"], 756)
         Self.Hold()
         Self.Started()
         Roll = Ids["wrist_roll"]
@@ -625,12 +667,15 @@ class HandGuideBridgeTests(HandGuideRig):
     def TestCalibrateHandGuidingSavesACalibrationThatThenGuides(Self):
         Ok, Text = Self.Calibrate()
         Self.assertTrue(Ok, Text)
-        Self.assertIn("Calibrating hand guiding (about 3 min)", Text)
+        Self.assertIn("Calibrating hand guiding (about 2 min)", Text)
         Controller = Self.Controller
         State = Controller.state_snapshot()["hand_guide"]
         Self.assertTrue(State["calibrating"])
         Self.assertFalse(State["on"])
+        Still = {Name: Self.Device.Position(Ids[Name]) for Name in Bridge.HandGuideCalibration.KeptJoints}
         Self.Run(370)
+        for Name, Was in Still.items():
+            Self.assertAlmostEqual(Self.Device.Position(Ids[Name]), Was, delta=3, msg=f"{Name} is not swept")
         Result = Controller.HandGuideCalibrationResult
         Self.assertIsNone(Controller.HandGuide, Controller.status)
         Self.assertTrue(Result["ok"], Result)
@@ -638,11 +683,12 @@ class HandGuideBridgeTests(HandGuideRig):
         Self.AssertHolding("Hand-guiding calibration finished and saved")
         Data = json.loads(Path(Controller.HandGuideCalibrationPath).read_text(encoding="utf-8"))
         Self.assertEqual(Data["Version"], 1)
-        Self.assertFalse(Data["CoastBrakes"], "the spin-down found a floating driver")
+        Self.assertFalse(Data["CoastBrakes"], "no spin-down: the expected floating driver")
         for J in HandGuide.COMP_JOINTS:
             Self.assertAlmostEqual(Data["Joints"][J]["k_v"], SweepPhysics.Slope, delta=10, msg=J)
-        for J in HandGuide.FREE_JOINTS:
-            Self.assertAlmostEqual(Data["Joints"][J]["f_kin"], SweepPhysics.FreeFriction, delta=5, msg=J)
+        Self.assertAlmostEqual(Data["Joints"]["shoulder_pan"]["f_kin"], SweepPhysics.FreeFriction, delta=5)
+        for J in Bridge.HandGuideCalibration.KeptJoints:
+            Self.assertEqual(Data["Joints"][J]["f_kin"], 0.0, f"{J} keeps built-in values: nothing was saved before")
         Self.assertTrue(Controller.state_snapshot()["hand_guide"]["calibrated"])
         json.dumps(Controller.state_snapshot(), allow_nan=False)  # the page's JSON.parse takes no NaN
         # and hand guiding starts with it

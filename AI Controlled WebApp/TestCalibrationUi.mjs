@@ -135,7 +135,7 @@ try {
   await Page.goto(Server.Url, { waitUntil: "domcontentloaded" });
   await Page.getByRole("button", { name: "Minimize Live Feed", exact: true }).click();
   await Page.getByRole("button", { name: "Settings", exact: true }).click();
-  await Page.getByRole("button", { name: "Calibrate", exact: true }).click();
+  await Page.getByRole("button", { name: "Calibrate camera", exact: true }).click();
   await Page.getByRole("button", { name: "Check marker", exact: true }).click();
   const Preview = Page.getByAltText("Click the red tape on the gripper tip");
   await Preview.waitFor();

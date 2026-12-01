@@ -16,6 +16,9 @@ const Root = Path.dirname(FilePath(import.meta.url)), Backend = Path.resolve(Roo
 const Python = BackendPython();
 const State = JSON.parse(Execute(Python, ["-c", "import json, bridge_server; print(json.dumps(bridge_server.BridgeController().state_snapshot()))"], { cwd: Backend, encoding: "utf8" }));
 Object.assign(State, { arm_connected: true, torque: true, port: "FAKE", motion_epoch: 5, motion_route: null, motion_fault: null });
+// This suite runs the hover and descent, as a bridge without the contact advance gets them: the push-in approach (GraspPlan.ts
+// GraspRules.PushIn), which the page plans for a bridge that reports contact_stop_version, has its own suite (TestPushInUi.mjs).
+delete State.contact_stop_version;
 for (const Servo of Object.values(State.servos)) Servo.moving = false;
 const HomeJoints = structuredClone(State.joint_positions);
 const Output = Path.join(Backend, "TestArtifacts"); MakeDirectory(Output, { recursive: true });
@@ -36,7 +39,7 @@ await Page.route("**/depth-server/**", Route => Route.fulfill({ json: {} }));
 // The model (Ollama's native /api/chat): each scenario queues replies; a reply
 // may read the prompt it answers. The page's warm-up (no messages) is kept apart.
 let Replies = [];
-const Preloads = [];
+const Preloads = [], PrefixWarms = [];
 // The prompt text: the last user message with text (each image is its own message after it).
 const LastUserText = Body => Body.messages.filter(Message => Message.role === "user" && Message.content).at(-1).content;
 const CurrentPose = Text => Object.fromEntries([["x", /X left\/right: (-?[\d.]+)/], ["y", /Y farther\/closer: (-?[\d.]+)/],
@@ -49,6 +52,8 @@ await Page.route("**/ollama/**", async Route => {
   if (Url.pathname.endsWith("/ps")) return Route.fulfill({ json: { models: [{ name: "SafetyTest", context_length: 32768 }] } });
   if (!Url.pathname.endsWith("/api/chat")) return Route.fulfill({ json: { data: [{ id: "SafetyTest" }] } });
   const Body = Route.request().postDataJSON();
+  // The check-in prefix warm-up (App.tsx warmAiPromptPrefix): one token, its reply thrown away; not a model ask.
+  if (Body.options?.num_predict === 1 && Body.messages.at(-1)?.role === "assistant") return PrefixWarms.push({ At: Date.now(), Body }), Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "length" } });
   if (Body.messages.length === 0) {
     Preloads.push({ At: Date.now(), Body });
     return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "load" } });
@@ -104,8 +109,9 @@ let Socket, Quiet = false, NeverStart = false, CommandQueue = Promise.resolve();
 // The chained motion's scenarios: RefuseWhen(Command) gives the refusal text for a chosen command; the
 // gripper may stop GripperShortRaw short of its target (the bridge's route ending there); and with
 // TipFollows the reported tip (the last joint position, model frame with X mirrored) goes to each
-// send_ik target, TipShortCm short of it along Y.
-let RefuseWhen = null, GripperShortRaw = 0, TipFollows = false, TipShortCm = 0;
+// send_ik target, TipShortCm short of it along Y. AbortsRoute: the bridge stops each send_ik's route on the way and
+// says so in its state (last_bridge_event motion_abort, as bridge_server's RecordBridgeEvent).
+let RefuseWhen = null, GripperShortRaw = 0, TipFollows = false, TipShortCm = 0, AbortsRoute = false;
 const Statuses = [];
 const Busy = "Wait for this motion to finish, or press Stop before another move";
 const RunCommand = async (Connected, Command) => {
@@ -132,6 +138,10 @@ const RunCommand = async (Connected, Command) => {
   if (Command.type === "send_ik") {
     State.target_cm = { x: Command.target.x, y: Command.target.y, z: Command.target.z }; State.wrist_pitch = Command.target.wrist_pitch;
     if (TipFollows) State.joint_positions = [...State.joint_positions.slice(0, -1), { x: -Command.target.x, y: Command.target.y - TipShortCm, z: Command.target.z }];
+    if (AbortsRoute) {
+      State.last_bridge_event = { kind: "motion_abort", reason: "Route stopped, holding: wrist_flex torque dropped and was re-asserted; the motion stopped where it is",
+        joint: null, details: {}, t: Date.now() / 1000 };
+    }
     // A gripper target carried with the tip move (gripper_with_tip_version): the route opens the jaws on the way.
     if (Command.gripper_raw != null) {
       Object.assign(State.servos.gripper, { target_raw: Command.gripper_raw - GripperShortRaw, present_raw: Command.gripper_raw - GripperShortRaw });
@@ -159,7 +169,7 @@ await Page.routeWebSocket("**/ws", Connected => {
 // The arm-still wait and the model and /locate time limits are cut to 5 s.
 await Page.route("**/src/lib/AiTaskLoop.ts*", async Route => {
   const Response = await Route.fetch(), Original = await Response.text();
-  const Modified = Original.replace("export const MAX_AI_TASK_STEPS = 8;", "export const MAX_AI_TASK_STEPS = 2;")
+  const Modified = Original.replace(/export const MAX_AI_TASK_STEPS = \d+;/, "export const MAX_AI_TASK_STEPS = 2;")
     .replace(/export const TaskStartLimitMs = (?:25000|25e3);/, "export const TaskStartLimitMs = 12000;")
     .replace(/export const ArmStillWaitMs = (?:10000|1e4);/, "export const ArmStillWaitMs = 5000;")
     .replace(/export const AiModelTimeoutMs = (?:120000|12e4);/, "export const AiModelTimeoutMs = 5000;")
@@ -267,8 +277,10 @@ try {
   // S9: the verified task object carries a right-arm reach tag, and the rules
   // no longer push the model toward any object "however far it is".
   Assert.match(First, /TASK OBJECT "eraser": detected[^\n]*RIGHT ARM: (graspable|grasp height)/);
-  // A grasp gets the fixed-jaw GRASP PLAN: the tip beside the eraser, not over its centre.
-  Assert.match(First, /RIGHT ARM: graspable: GRASP POINT X -?[\d.]+, Y [\d.]+, Z -?[\d.]+ with wrist -[\d.]+ deg; HOVER POINT X -?[\d.]+, Y [\d.]+, Z [\d.]+ with wrist -[\d.]+ deg \([\d.]+ cm from the right arm's pan axis\)\. GRASP PLAN \(checked by the app against the gripper's shape\): the tip is the inner face of the FIXED jaw \(the one with the red tape\)[^\n]*BESIDE the eraser, 1\.0 cm outside its left side, NOT over its centre/);
+  // A grasp gets the fixed-jaw GRASP PLAN: the tip beside the eraser, not over its centre. (Best effort since b6329b9, Aaran
+  // 2026-11-07: the soft gripper's jaws need friction for 22-23 deg at a pad on the 2 cm eraser; on its right side since
+  // d2bbaa3, 2026-11-10, alignment v6; 0.7 cm out since 26d75ef, 2026-11-10: grasp a little closer, 1.0 before.)
+  Assert.match(First, /RIGHT ARM: graspable \(best effort: the app is not sure it holds\): GRASP POINT X -?[\d.]+, Y [\d.]+, Z -?[\d.]+ with wrist -[\d.]+ deg; HOVER POINT X -?[\d.]+, Y [\d.]+, Z [\d.]+ with wrist -[\d.]+ deg \([\d.]+ cm from the right arm's pan axis\)\. BEST-EFFORT GRASP: [^\n]*GRASP PLAN \(checked by the app against the gripper's shape\): the tip is the inner face of the FIXED jaw \(the one with the red tape\)[^\n]*BESIDE the eraser, 0\.7 cm outside its right side, NOT over its centre/);
   const System = Completions.at(-1).Body.messages[0].content;
   Assert.doesNotMatch(System, /however far it is/);
   Assert.match(System, /If the TASK OBJECT line says OUT OF REACH or BLOCKED, do not move toward it/);
@@ -307,6 +319,15 @@ try {
   Assert.deepEqual(CheckInMessages.slice(1, CheckInMessages.findLastIndex(Message => Message.role !== "user") + 1)
     .map(Message => Object.keys(Message).sort().join() + ":" + Message.role),
     ["content,role:user", "content,role:assistant"], "History is whole turns of plain chat messages");
+  // The prefix warm-up after "Raising first." sent exactly this check-in's system prompt and history (so Ollama can
+  // resume there), before the check-in itself, with the same load options and one token out.
+  const Warmed = PrefixWarms.filter(Item => Item.At < Completions.at(-1).At).at(-1);
+  Assert.ok(Warmed, "a prefix warm-up was sent before the check-in");
+  Assert.deepEqual(Warmed.Body.messages, CheckInMessages.slice(0, Warmed.Body.messages.length), "the warmed prefix is the check-in's first messages");
+  Assert.equal(Warmed.Body.messages.at(-1).role, "assistant");
+  Assert.equal(CheckInMessages[Warmed.Body.messages.length].role, "user", "the check-in's own message follows the warmed prefix");
+  Assert.deepEqual([Warmed.Body.options.num_ctx, Warmed.Body.options.num_batch, Warmed.Body.keep_alive, Warmed.Body.options.num_predict],
+    [Warm.options.num_ctx, Warm.options.num_batch, Warm.keep_alive, 1]);
   await WaitFor(async () => await Page.locator(".ai-task-strip").count() === 0, "the task finishes");
   PlanMs = 300;
 
@@ -339,10 +360,11 @@ try {
   // A refused motion (ok=false from the bridge): nothing moved, so the first
   // refusal in a task goes back to the model at a check-in without using up
   // the step; the second stops the task (it used to stop at the first).
+  // The model asks for the same target again: it never ran, so that is a retry, not a repeat.
   StatusOk = false;
   ParkHeldTarget();
   Replies.push({ response_to_user: "Up a little.", task_status: "continue", motion_proposal: { move_delta_cm: { left: 0, farther: 0, up: 2 } } },
-    { response_to_user: "Up a bit less.", task_status: "continue", motion_proposal: { move_delta_cm: { left: 0, farther: 0, up: 1.5 } } });
+    { response_to_user: "Up a little, again: it did not run.", task_status: "continue", motion_proposal: { move_delta_cm: { left: 0, farther: 0, up: 2 } } });
   await Pause(300);
   await Submit("Grab the eraser");
   await Approve.waitFor();
@@ -449,6 +471,38 @@ try {
   await WaitFor(async () => /the same target as its previous motion/.test(await Reply.innerText()), "a repeated target stops the task");
   Assert.equal(await Approve.count(), 0);
   Assert.equal(await Page.locator(".ai-task-strip").count(), 0);
+  // (The mock arm did not move and the bridge reported no stop: the reason says the motion got nowhere.)
+  Assert.match(Stops().at(-1).reason, /the same target as its previous motion\. That motion stopped [23]\.\d cm short of it and got the tip no nearer it\.$/);
+
+  // A target the last motion was stopped short of on the way may be asked again: a retry, not a repeat (lib/AiTaskLoop.ts
+  // MarkStoppedShort). 2026-11-14 07:01: the bridge stopped the hover 3.9 cm short (wrist_flex torque dropped and was
+  // re-asserted), the NEXT STEP asked for the hover again, the model copied it, and the task ended as a repeat.
+  // First by the tip's progress (it came 0.7 cm nearer and stopped 2.3 cm short), then with the arm stopped where it
+  // stood and the bridge's motion_abort in its state. The second motion is this suite's last (the limit of 2).
+  for (const [What, Follows, Aborts] of [["the tip came nearer", true, false], ["the bridge says it stopped the route", false, true]]) {
+    ParkHeldTarget();
+    TipFollows = Follows; TipShortCm = 2.3; AbortsRoute = Aborts;
+    const StopsBefore = Stops().length;
+    Replies.push(Text => { const Pose = CurrentPose(Text); Repeated = { target_cm: { x: Pose.x, y: Pose.y + 3, z: Pose.z }, wrist_pitch_degrees: Pose.pitch };
+      return { response_to_user: "Reaching farther.", task_status: "continue", motion_proposal: Repeated }; },
+    () => ({ response_to_user: "Reaching farther again.", task_status: "continue", motion_proposal: Repeated }));
+    Asked = Completions.length;
+    await Submit("Grab the eraser");
+    await Approve.waitFor();
+    await Approve.click();
+    await WaitFor(async () => Completions.length >= Asked + 2 && /Reaching farther again/.test(await Reply.innerText()), `${What}: the check-in's reply`);
+    await Approve.waitFor();
+    Assert.equal(Stops().length, StopsBefore, `${What}: the same target again is offered, not stopped as a repeat`);
+    Assert.match(Completions.at(-1).Text, /and is now [23]\.\d cm from that motion's target/);
+    Sends = Commands.filter(Command => Command.type === "send_ik").length;
+    await Approve.click();
+    await WaitFor(async () => /used all 2 motions allowed for one task; the last one was sent/.test(await Reply.innerText()), `${What}: the retry is sent`);
+    Assert.equal(Commands.filter(Command => Command.type === "send_ik").length, Sends + 1);
+    TipFollows = false; TipShortCm = 0; AbortsRoute = false;
+    await WaitFor(async () => !State.motion_route, "the retry's route ends");
+    State.joint_positions = structuredClone(HomeJoints); State.last_bridge_event = null;
+    await Pause(300);
+  }
 
   // The motion limit (2 here) ends the task with a stated reason after the
   // last allowed motion is approved.
@@ -469,10 +523,13 @@ try {
 
   // S9: a task object measured beyond the right arm's reach on a verified
   // camera stops the task before any model call, advising to move it closer.
-  Locate = { ...Measured, objects: [{ ...Measured.objects[0], x: 16.1, y: 35.8, top_z: 5.2 }] };
+  // (X 17.8, Y 37.9, 49.0 cm out on the bearing of the X 16.1, Y 35.8 it was: since b6329b9, Aaran 2026-11-07, the soft gripper's
+  // tool point 2.5 cm farther out reaches above that spot, which the planner then calls BLOCKED, not OUT OF REACH, and the app
+  // stops only for OUT OF REACH. At 49.0 the closest pose misses by 3.3-3.5 cm, as the stock jaws missed X 16.1, Y 35.8 by 3.4.)
+  Locate = { ...Measured, objects: [{ ...Measured.objects[0], x: 17.8, y: 37.9, top_z: 5.2 }] };
   Asked = Completions.length;
   await Submit("Grab the eraser");
-  await WaitFor(async () => /out of the right arm's reach \(46\.3 cm from its shoulder\)/.test(await Reply.innerText()), "an unreachable object stops the task");
+  await WaitFor(async () => /out of the right arm's reach \(49\.0 cm from its shoulder\)/.test(await Reply.innerText()), "an unreachable object stops the task");
   Assert.equal(Completions.length, Asked, "No model call for an unreachable task object");
   Assert.match(await Reply.innerText(), /Move the eraser closer to the right arm/);
   Assert.equal(await Page.locator(".ai-task-strip").count(), 0);
@@ -567,8 +624,9 @@ try {
   Assert.equal(Completions.length, Asked + 1, "No feedback turn: the plan's own step passes the guard and the snap");
   // The grasp point is printed the arm's sag (0.45 cm) above where the jaws close: raised over mid-height Z 4.1 until the
   // jaws reach around the can (2026-10-03: the straddle) with the palm clear of it.
-  const Raised = Number(CanStep.Text.match(/The grasp height is (\d\.\d) cm above its mid-height \(at mid-height /)?.[1]);
-  Assert.ok(Raised >= 0.5 && Raised <= 3, `raised ${Raised}`);
+  // Since the jaw's swing stops at the object it closes on (2026-11-01), mid-height itself may do: "The grasp height is its mid-height."
+  const Raised = Number(CanStep.Text.match(/The grasp height is (\d\.\d) cm above its mid-height \(at mid-height /)?.[1] ?? (/The grasp height is its mid-height/.test(CanStep.Text) ? 0 : NaN));
+  Assert.ok(Raised >= 0 && Raised <= 3, `raised ${Raised}`);
   const GraspZ = (Math.ceil((4.095 + Raised + 0.45) * 10 - 1e-9) / 10).toFixed(1).replace(".", "\\.");
   Assert.match(CanStep.Text, new RegExp(`TASK OBJECT "can": detected this check-in[^\\n]*RIGHT ARM: graspable: GRASP POINT X -?[\\d.]+, Y [\\d.]+, Z ${GraspZ} with wrist -[\\d.]+ deg; HOVER POINT X -?[\\d.]+, Y [\\d.]+, Z 13\\.2`));
   // Both jaws reach at least 1.5 cm past its centre (GraspPlan.ts StraddleCm).
@@ -611,7 +669,7 @@ try {
   Assert.match(Completions.at(-1).Text, /- That move is not the NEXT STEP, and it ends low beside the eraser \(within 3 cm of it, below its top \+ 1 cm\)[^\n]* At that target the gripper's FIXED finger \(the red-taped jaw; the tip is on its inside\) would go \d\.\d cm into the eraser measured at X -5\.0, Y 35\.0/);
   Assert.ok(PlanHover.Seen?.target_cm, "The refusal gives the NEXT STEP's JSON");
   Assert.ok(PlanHover.Seen.target_cm.x > -5 && [0.8, undefined].includes(PlanHover.Seen.gripper_before), `The hover point is beside the eraser, on its +X side: ${JSON.stringify(PlanHover.Seen)}`);
-  Assert.match(Completions[Asked].Text, /\nNEXT STEP TO COPY \(from the TASK OBJECT line; the app refuses any other move near the eraser\): "motion_proposal":\{"target_cm":/);
+  Assert.match(Completions[Asked].Text, /\nNEXT STEP TO COPY \(from the TASK OBJECT line; the app warns the human about any other move near the eraser\): "motion_proposal":\{"target_cm":/);
   Assert.ok(Events.some(Event => Event.type === "grasp_plan" && Event.At >= Clicked && Event.height_by === "mid"));
   await Page.getByRole("button", { name: "Block", exact: true }).click();
   await WaitFor(async () => await Page.locator(".ai-task-strip").count() === 0, "the block ends the task");
@@ -656,7 +714,7 @@ try {
   await WaitFor(async () => /Stopping here\./.test(await Reply.innerText()), "the contact task's first check-in");
   Assert.equal(Completions.length, Asked + 1);
   Assert.match(Completions[Asked].Text, /TASK OBJECT "eraser": detected[^\n]*NEXT STEP of the grasp [^\n]*"motion_proposal":\{/);
-  Assert.doesNotMatch(Completions[Asked].Text, /NEXT STEP TO COPY|the app refuses any other move/);
+  Assert.doesNotMatch(Completions[Asked].Text, /NEXT STEP TO COPY|the app (refuses|warns the human about) any other move/);
   await WaitFor(async () => await Page.locator(".ai-task-strip").count() === 0, "the ask ends the contact task");
 
   // S2.5: a task object tagged [UNRELIABLE] is never an absolute descent target
@@ -811,7 +869,8 @@ try {
   await Pause(400);
   Sends = Commands.filter(Command => Command.type === "send_ik").length;
   await Approve.click();
-  await WaitFor(async () => /the approved motion could not be sent/.test(await Reply.innerText()), "an unsendable motion stops the task");
+  // And says why (NotSentReasons), not "the bridge or arm is not ready" (11 recorded task ends said only that).
+  await WaitFor(async () => /the approved motion could not be sent: the arm's torque is off/.test(await Reply.innerText()), "an unsendable motion stops the task, naming why");
   Assert.equal(Commands.filter(Command => Command.type === "send_ik").length, Sends);
   Assert.equal(await Page.locator(".ai-task-strip").count(), 0);
   State.torque = true;
@@ -1026,7 +1085,7 @@ try {
     // The card shows both legs, in the order they run.
     const Steps = await Page.locator(".ai-chain-steps li").allInnerTexts();
     Assert.equal(Steps.length, 2, Steps.join(" | "));
-    Assert.match(Steps[0], /^Open the gripper to 80% \(raw 1922\)$/);
+    Assert.match(Steps[0], /^Open the gripper to 80%$/);
     Assert.match(Steps[1], new RegExp(`^Move the tip to X -?[\\d.]+ Y [\\d.]+ Z [\\d.]+ cm, wrist ${Chain.Seen.wrist_pitch_degrees.toFixed(1)} deg$`));
     Assert.match(await Page.locator(".ai-chain-steps").innerText(), /Chained motion: one approval runs both, in this order/);
     const ApprovedAt = Date.now();
@@ -1269,7 +1328,7 @@ try {
       await Approve.waitFor();
       const Steps = await Page.locator(".ai-chain-steps li").allInnerTexts();
       Assert.equal(Steps.length, 1, Steps.join(" | "));
-      Assert.match(Steps[0], /^Open the gripper to 80% \(raw 1922\) while moving the tip to X -?[\d.]+ Y [\d.]+ Z [\d.]+ cm, wrist -?[\d.]+ deg$/);
+      Assert.match(Steps[0], /^Open the gripper to 80% while moving the tip to X -?[\d.]+ Y [\d.]+ Z [\d.]+ cm, wrist -?[\d.]+ deg$/);
       Assert.match(await Page.locator(".ai-chain-steps").innerText(), /Chained motion: one approval, one motion: the gripper opens while the tip moves/);
       const At = Date.now();
       await Approve.click();
@@ -1506,7 +1565,9 @@ try {
   Assert.deepEqual(TaskEnds(Since).map(Event => Event.source), ["timeout"]);
   Locate = Measured;
 
-  // The model's done and ask end tasks too, and a new prompt ends the task it replaces.
+  // The model's done and ask end tasks too. A prompt sent during a task no longer replaces it (Aaran 2026-11-22): it is
+  // queued for the next check-in (lib/QueuedMessages.ts, TestQueuedMessagesUi.mjs); Stop task puts it back in the box
+  // unsent, and sent then it is a task of its own.
   Replies.push({ response_to_user: "All done.", task_status: "done", motion_proposal: null });
   Since = Date.now();
   await Submit("Describe the workspace; do not move.");
@@ -1517,9 +1578,17 @@ try {
   Since = Date.now();
   await Submit("Grab the eraser");
   await Approve.waitFor();
+  const AskedBeforeQueue = Completions.length;
   await Submit("Describe the workspace; do not move.");
+  await Page.locator(".ai-queue-chip").waitFor();
+  Assert.equal(await Approve.count(), 1, "queued: the task goes on");
+  Assert.equal(Completions.length, AskedBeforeQueue);
+  await Page.getByRole("button", { name: "Stop task", exact: true }).click();
+  await WaitFor(async () => (await Page.getByPlaceholder("Describe a task or movement").inputValue()) === "Describe the workspace; do not move.", "the queued prompt is back in the box");
+  Assert.equal(Completions.length, AskedBeforeQueue, "a stop sends nothing");
+  await Page.getByRole("button", { name: "Send to AI", exact: true }).click();
   await WaitFor(async () => /Fine\./.test(await ReplyText()), "the second task's reply");
-  Assert.deepEqual(TaskEnds(Since).map(Event => Event.source), ["new_task", "model_ask"]);
+  Assert.deepEqual(TaskEnds(Since).map(Event => Event.source), ["stop_task", "model_ask"]);
   Assert.equal(await Approve.count(), 0);
 
   // Every prompt of this page load reused the one warm-up: none of them asked again.

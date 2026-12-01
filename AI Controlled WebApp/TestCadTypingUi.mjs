@@ -37,6 +37,8 @@ try {
     if (Url.pathname.endsWith("/ps")) return Route.fulfill({ json: { models: [{ name: "TypingTest", context_length: 32768 }] } });
     if (!Url.pathname.endsWith("/api/chat")) return Route.fulfill({ json: { data: [{ id: "TypingTest" }] } });
     const Body = Route.request().postDataJSON();
+    // The check-in prefix warm-up (App.tsx warmAiPromptPrefix): one token, its reply thrown away; not a model ask.
+    if (Body.options?.num_predict === 1 && Body.messages.at(-1)?.role === "assistant") return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "length" } });
     if (Body.messages.length === 0) return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "load" } });
     Prompts.push(JSON.stringify(Body.messages));
     const Reply = { response_to_user: "Which cup do you mean?", task_status: "ask", motion_proposal: null };
@@ -125,7 +127,7 @@ try {
 
   // The chat still works: the typed task is sent and answered.
   const Send = Page.getByRole("button", { name: "Send to AI", exact: true });
-  await Page.waitForFunction(() => !document.querySelector("button[title='Send to AI']")?.disabled, null, { timeout: 60000 });
+  await Page.waitForFunction(() => !document.querySelector("button[aria-label='Send to AI']")?.disabled, null, { timeout: 60000 });
   await Send.click();
   await Page.waitForFunction(() => document.querySelector(".ai-reply")?.textContent?.includes("Which cup do you mean?"), null, { timeout: 60000 })
     .catch(async Failure => { throw new Error(`no reply shown (${Prompts.length} model calls). AI panel: ${await Page.locator(".ai-panel").innerText()}\n${Lines.slice(-15).join("\n")}`, { cause: Failure }); });

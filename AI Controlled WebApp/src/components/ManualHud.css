@@ -167,14 +167,14 @@
 @container panel-column (max-height: 1100px) or style(--fit-dense: 1) {
   .dashboard-app .dashboard-layout .servo-panel-card:has(.servo-row.joint-selected) .bot-diagnostics { display: none; }
 }
-/* Short columns keep today's density: the diagram, the radar, the codes and the reserved row go first,
-   and the keys drop their capitals so five still fit on two rows. */
+/* Short columns keep today's density: the diagram, the radar and the reserved row go first. The keys keep their
+   codes and capitals (EXEC SEND, PWR COAST, ...) at every size, so a key reads the same whatever the window; they
+   wrap onto another row instead. */
 @container panel-column (max-height: 760px) or style(--fit-compact: 1) {
   .dashboard-app .dashboard-layout .bot-diagnostics,
   .dashboard-app .dashboard-layout .tip-radar,
-  .dashboard-app[data-mode="Manual"] .dashboard-layout .hud-code,
   .dashboard-app[data-mode="Manual"] .dashboard-layout .hand-guide-slot:empty { display: none; }
-  .dashboard-app[data-mode="Manual"] .dashboard-layout .button-grid .action-button { text-transform: none; letter-spacing: 0; font-weight: 400; }
+  .dashboard-app[data-mode="Manual"] .dashboard-layout .button-grid .action-button { letter-spacing: .03em; gap: 5px; }
   .dashboard-app[data-mode="Manual"] .dashboard-layout .servo-angle { font-size: 13px; }
   /* The fields sit beside their labels here: the channel prefix would squeeze the numbers. */
   .dashboard-app[data-mode="Manual"] .dashboard-layout .target-grid label span::before { content: none; }

@@ -53,7 +53,7 @@ try {
   await Calibrate.click();
   await Until(() => Sent("hand_guide_calibrate").length === 1, "the calibration command");
   Assert.deepEqual(Sent("hand_guide_calibrate")[0], { type: "hand_guide_calibrate", explicit: true });
-  Assert.match(Dialogs.at(-1), /about 6 minutes/);
+  Assert.match(Dialogs.at(-1), /about 2 minutes/);
   State.hand_guide = { ...State.hand_guide, calibrating: true, progress: 0.25, phase: "sweep", roles: {}, notes: [] };
   await Page.getByRole("button", { name: "Stop calibration", exact: true }).waitFor();
   await Page.locator(".hand-guide-status").filter({ hasText: "Calibrating hand guiding · 25 %" }).waitFor();
@@ -80,7 +80,7 @@ try {
   // Coast keeps its name, and says it drops the arm (2026-10-10 review L5)
   const Coast = Page.getByRole("button", { name: "Coast", exact: true });
   Assert.equal((await Coast.textContent()).trim(), "Coast: arm drops");
-  Assert.match(await Coast.getAttribute("title"), /torque off: the arm drops/);
+  Assert.match(await Coast.getAttribute("data-tip"), /torque off: the arm drops/);
   Assert.equal(await Page.getByRole("button", { name: "Send", exact: true }).isDisabled(), true);
   Assert.equal(await Page.getByRole("button", { name: "Home", exact: true }).isDisabled(), true);
   Assert.equal(await Page.locator(".annunciator").filter({ hasText: "GUIDE" }).count(), 1);
@@ -96,7 +96,7 @@ try {
   State.hand_guide = { ...State.hand_guide, on: false, phase: "", last_exit: { kind: "preloaded", reason: "Hold here: hand guiding ended, holding where it is", at_s: 5, mode: "guide" } };
   await Page.getByRole("button", { name: "Emergency stop", exact: true }).waitFor();
   Assert.equal((await Page.getByRole("button", { name: "Coast", exact: true }).textContent()).trim(), "Coast");
-  Assert.equal(await Page.getByRole("button", { name: "Coast", exact: true }).getAttribute("title"), null);
+  Assert.doesNotMatch(await Page.getByRole("button", { name: "Coast", exact: true }).getAttribute("data-tip"), /arm drops/);
   // A second press in this session does not ask again
   await Page.getByRole("button", { name: "Manual control mode", exact: true }).click();
   const Asked = Dialogs.length;

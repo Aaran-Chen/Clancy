@@ -1,0 +1,64 @@
+# QLoRA fine-tune of the 27B task model itself (qwen3.8:27b in Ollama) into Clancy's pointer and spatial reasoner,
+# with LLaMA-Factory, on the RTX 5090 (32 GB). RUN 2026-11-18 as runs\pointer-27b-r1 (LLaMA-Factory 0.9.6.dev0 from
+# GitHub main, transformers 5.17.0, peft 0.18.1, bitsandbytes 0.50.2, torch 2.11.0+cu128, Windows 11):
+#   python "back end/training/TrainCapped.py" "back end/training/recipes/pointer_27b_qlora.yaml" 0.82
+# Start it through TrainCapped.py, not llamafactory-cli directly: it caps PyTorch's CUDA cache at 0.82 of the card.
+# Uncapped, the cache grew past the 32 GB (shared with the desktop) and Windows paged it to system RAM: 13 s per step
+# became 36 s by step 11. Set HF_DATASETS_CACHE to a short folder (e.g. C:\Users\Aaran\.cache\hfds): the default
+# under TrainingCache\hf makes a lock file path longer than Windows' 260 characters.
+# <BASE_27B>: Qwen/Qwen3.8-27B on Hugging Face (Apache-2.0, not gated, 55.6 GB of BF16 safetensors, class
+# Qwen3_5ForConditionalGeneration: the same model Ollama serves as qwen3.8:27b, vision included), or its local folder
+# (TrainingCache/models/Qwen3.8-27B). Ollama's GGUF cannot be trained.
+# <EXPORT>: an ExportPointingSft.py output folder (it holds llamafactory/dataset_info.json).
+# Measured: 116.7M trainable parameters (0.42%), about 23-25 GB of VRAM with the cap, 12 s per step of 8 samples
+# (about 1.5 s per sample of ~600 tokens; the Gated DeltaNet layers run without fla/causal-conv1d kernels on Windows),
+# a 1.4 GB checkpoint (adapter + optimizer). Stop Ollama (and the AI tasks) while it trains.
+# Resume: start it again with the same output_dir; LLaMA-Factory picks up its last checkpoint-N.
+
+### model
+model_name_or_path: <BASE_27B>
+trust_remote_code: true
+image_max_pixels: 262144            # about 680x384 for a 1280x720 capture
+quantization_bit: 4
+quantization_method: bnb
+double_quantization: true
+
+### method
+stage: sft
+do_train: true
+finetuning_type: lora
+lora_rank: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target: all                    # 496 modules: attention, Gated DeltaNet in/out projections and MLP of the language model
+freeze_vision_tower: true           # the vision tower and projector stay as trained, so Ollama's own projector still fits
+freeze_multi_modal_projector: true
+
+### dataset
+dataset_dir: <EXPORT>/llamafactory
+dataset: clancy_pointing_train
+template: qwen3_8                   # Qwen3.8's own (a reasoning template)
+enable_thinking: false              # the stage asks with "think": false: train the answer straight after the empty think block
+cutoff_len: 2048
+preprocessing_num_workers: 4
+dataloader_num_workers: 0           # Windows
+
+### output
+output_dir: <EXPORT>/runs/pointer-27b-qlora
+logging_steps: 1
+save_steps: 40                      # about every 8 minutes at 12 s per step
+save_total_limit: 6
+plot_loss: true
+report_to: none
+
+### train
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8
+learning_rate: 1.0e-4
+lr_scheduler_type: constant_with_warmup   # round 1 is stopped by hand at a deadline: any checkpoint is a fair stop
+warmup_steps: 5
+max_steps: 2000                     # an upper bound: stop on a checkpoint when the time is up
+bf16: true
+optim: adamw_torch
+gradient_checkpointing: false       # LLaMA-Factory turns checkpointing on itself while loading; the Trainer's own call
+                                    # passes every_n_layers (transformers 5.17), which LLaMA-Factory's patch rejects

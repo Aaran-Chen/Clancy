@@ -51,7 +51,7 @@ using it on your own arm:
 3. **Rebuild the display meshes** for the 3D view with the scripts in `Cad/` (see `Cad/ReadMe.md`), from the
    repository root: `pip install -r Cad/Requirements.txt`, then `python Cad/FetchSources.py` (downloads the pinned
    SO-ARM100 files to `~/Downloads/SO101Cad`), `python Cad/PrepareGuiAssets.py` (`SO101Parts.glb`), and with a clone of
-   [Vector-Wangel/XLeRobot](https://github.com/Vector-Wangel/XLeRobot) at `../XLeRobot-main`,
+   [Vector-Wangel/XLeRobot](https://github.com/Vector-Wangel/XLeRobot) at `../Clancy Misc/XLeRobot-main`,
    `python Cad/PrepareXLeRobotAssets.py` (`XLeRobotBody.glb`).
 
 The replay tests that read recorded frames (`back end/TestFixtures/`, `back end/captures/`) report them missing.

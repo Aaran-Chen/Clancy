@@ -1,5 +1,6 @@
 """The bridge's share of the recording clean-up (2026-10-08): its access log without the camera polls, the camera
-SDK's log capped before the SDK opens it, and capture names that are never reused (the 7-day retention matches them).
+SDK's log rolled over (every old one kept, 2026-11-17) before the SDK opens it, and capture names that are never
+reused (the manual video prune matches them).
 
 No camera is opened (the SDK is a fake module here) and everything is written to scratch folders
 (TestArtifacts/BridgeRecordingFiles, git-ignored).
@@ -119,8 +120,9 @@ class SdkLogTests(unittest.TestCase):
             Self.assertEqual(Calls.count("rotate"), 2)
             Self.assertTrue(OrbbecCamera._SdkLogRotated)
         Self.assertFalse(Log.exists())
-        Kept = Folder / "OrbbecSDK.log.1.txt"
-        Self.assertLessEqual(Kept.stat().st_size, 50_000)
+        [Kept] = Folder.glob("OrbbecSDK.log.*.txt")
+        Self.assertRegex(Kept.name, r"^OrbbecSDK\.log\.\d{8}-\d{6}\.txt$")
+        Self.assertEqual(Kept.read_bytes().count(b"\n"), 20000, "kept whole, never cut (2026-11-17)")
         Self.assertTrue(Kept.read_bytes().endswith(b"missing 19999\n"))
         Self.assertEqual(OrbbecCamera.SdkLogCapBytes, 10_000_000)
         Self.assertEqual(OrbbecCamera.SdkLogKeep, 3)
@@ -131,7 +133,7 @@ class SdkLogTests(unittest.TestCase):
         Folder.mkdir(parents=True)
         (Folder / "OrbbecSDK.log.txt").write_bytes(b"x\n" * 100)
         with patch.object(OrbbecCamera, "_SdkLogRotated", False), patch.object(OrbbecCamera, "SdkLogCapBytes", 10):
-            Self.assertEqual(OrbbecCamera.RotateSdkLog(Folder), "cut")
+            Self.assertEqual(OrbbecCamera.RotateSdkLog(Folder), "rotated")
             (Folder / "OrbbecSDK.log.txt").write_bytes(b"x\n" * 100)
             Self.assertEqual(OrbbecCamera.RotateSdkLog(Folder), "done before")
         Self.assertTrue((Folder / "OrbbecSDK.log.txt").exists(), "the SDK's open log is never moved from under it")
@@ -194,6 +196,59 @@ class CaptureNameTests(unittest.TestCase):
         Self.assertEqual(len(Paths), 5)
         Self.assertTrue(all(Path(Item).name.endswith("_vision.jpg") and Path(Item).stat().st_size > 0 for Item in Paths))
         Self.assertFalse(any(VideoRetention.TaskClipName.match(Path(Item).name) for Item in Paths), "photos are not video: kept")
+
+    def TestAPhotoKeepsWhereEveryArmAndItsToolPointWere(Self):
+        """2026-11-18: the tool point at a capture was only in prompt text. Beside each photo, HHMMSS_mmm_<kind>.json
+        (CaptureState.py): every arm's joints and tool point by the bridge's FK, the page's reading taken with the frame
+        standing for the arm it drives, the bridge's own reading beside it as the gap."""
+        import base64
+        import cv2
+        import numpy as np
+        from arm_geometry import forward_tip_position
+        import CaptureState
+        Image = "data:image/jpeg;base64," + base64.b64encode(cv2.imencode(".jpg", np.zeros((8, 8, 3), np.uint8))[1].tobytes()).decode()
+        Arms = bridge_server.ArmControllers()
+        Primary = next(iter(Arms.values()))
+        Bridge = {Name: Servo.present_raw for Name, Servo in Primary.servos.items()}
+        Page = {Name: (Raw + 25) % 4096 for Name, Raw in Bridge.items()}  # moved 25 steps since the frame was taken
+        Reply = bridge_server.save_capture({"image": Image, "kind": "vision", "mirrored": True,
+                                            "arm_state": {"joints_raw": Page, "depth_seq": 812, "captured_at": "2026-11-18T19:00:00.000Z"}})
+        Self.assertTrue(Reply["ok"], Reply)
+        Self.assertIsNone(Reply["state_error"])
+        Photo, Sidecar = Path(Reply["path"]), Path(Reply["state"])
+        Self.assertEqual(Sidecar, Photo.with_suffix(".json"))
+        Self.assertFalse(VideoRetention.TaskClipName.match(Sidecar.name), "the manual video prune never matches it")
+        State = json.loads(Sidecar.read_text(encoding="utf-8"))
+        Self.assertEqual((State["version"], State["kind"], State["mirrored"], State["depth_seq"]), (CaptureState.Version, "vision", True, 812))
+        Self.assertEqual([Arm["arm"] for Arm in State["arms"]], list(Arms))
+        Arm = State["arms"][0]
+        Self.assertTrue(Arm["primary"])
+        Self.assertEqual((Arm["joints_from"], Arm["joints_raw"]), ("page", Page))
+        Self.assertEqual(Arm["page_vs_bridge_raw"], {Name: Page[Name] - Bridge[Name] for Name in Bridge})
+        Angles = {Name: Primary._ik_angle_from_raw(Primary.servos[Name], Page[Name]) for Name in Page}
+        Tip = forward_tip_position(Primary.arm_geometry, Angles)
+        Visual = Primary.VisualPointFromModelPoint(Tip)
+        for Axis in ("x", "y", "z"):
+            Self.assertAlmostEqual(Arm["tool_point_cm"]["model"][Axis], Tip[Axis], places=2)
+            Self.assertAlmostEqual(Arm["tool_point_cm"]["visual"][Axis], Visual[Axis], places=2)
+        # The AI's frame: the visual frame with X mirrored.
+        Self.assertEqual(Arm["tool_point_cm"]["display"], {"x": round(-Visual["x"], 2), "y": round(Visual["y"], 2), "z": round(Visual["z"], 2)})
+        Self.assertTrue(-180 <= Arm["wrist_pitch_deg"] <= 180)
+        Self.assertTrue(0 <= Arm["gripper_fraction"] <= 1)
+        for Other in State["arms"][1:]:
+            Self.assertEqual((Other["primary"], Other["joints_from"]), (False, "bridge"))
+            Self.assertNotIn("display", Other["tool_point_cm"], "only the primary arm has the AI's frame")
+        # Without the page's reading (an older page), or with a broken one, the bridge's own: never a lost photo.
+        for ArmState in (None, {"joints_raw": {"gripper": "x"}}, {"joints_raw": {**Page, "gripper": 9999}}, "nonsense"):
+            Reply = bridge_server.save_capture({"image": Image, "kind": "vision", **({"arm_state": ArmState} if ArmState else {})})
+            Self.assertTrue(Reply["ok"], Reply)
+            State = json.loads(Path(Reply["state"]).read_text(encoding="utf-8"))
+            Self.assertEqual((State["arms"][0]["joints_from"], State["arms"][0]["joints_raw"]), ("bridge", Bridge), ArmState)
+        # A sidecar that cannot be built says so; the photo is kept.
+        with patch.object(CaptureState, "Build", side_effect=RuntimeError("geometry gone")):
+            Reply = bridge_server.save_capture({"image": Image, "kind": "vision"})
+        Self.assertTrue(Reply["ok"] and Path(Reply["path"]).stat().st_size > 0)
+        Self.assertIn("geometry gone", Reply["state_error"])
 
 
 Cases = (AccessLogTests, SdkLogTests, CaptureNameTests)

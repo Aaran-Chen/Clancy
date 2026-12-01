@@ -1,9 +1,9 @@
-"""Keep the session video around chosen moments: the 7-day retention never deletes what captures/video_keep.txt names.
+"""Keep the session video around chosen moments: no prune ever deletes what captures/video_keep.txt names.
 
-Why: video is kept 7 days (VideoRetention.py, Aaran's decision 3), and the recorder that deletes older video starts
-the moment the dev server picks up the new vite.config.ts, which a merge does by itself (Vite restarts on a changed
-config). The video of the servo faults behind audit 2 M1 (2026-10-03, -05 and -06) would be gone within days of that.
-This marks such video as kept, by name, and copies, moves or deletes nothing.
+Why: until 2026-11-17 video was kept 7 days (VideoRetention.py, Aaran's decision 3), and the video of the servo faults
+behind audit 2 M1 (2026-10-03, -05 and -06) had to outlive that. Since 2026-11-17 nothing is deleted by itself, and
+old video goes only when Prune.py is told to delete it; the list still protects this video from such a prune. This
+marks such video as kept, by name, and copies, moves or deletes nothing.
 
   python KeepVideo.py                  lists the video around every servo fault and protection trip the bridge
                                        recorded (captures/<day>/recording/bridge_events.jsonl)
@@ -16,8 +16,8 @@ A segment covers the time from its name (when it started) to its last write; one
 kept with its frame index, both cameras alike, and so is a per-task clip. Remove a line from video_keep.txt (or the
 file) to let retention have it again.
 
-The recorder does the same once by itself (KeepFaultsOnce), before its first retention pass on a captures folder
-deletes anything, in case the merge came before anyone ran this: video_keep_first_pass.json there says it did.
+KeepFaultsOnce does the same once (video_keep_first_pass.json says it did); the recorder ran it before its first
+retention pass until 2026-11-17, when the recorder stopped deleting anything.
 """
 
 from __future__ import annotations

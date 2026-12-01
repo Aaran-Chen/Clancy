@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
-import { Bot, Layers } from "lucide-react";
+import { Bot, Ghost, Layers } from "lucide-react";
 import FloatingCameraWindow from "./FloatingCameraWindow";
 import HoverLoupe from "./HoverLoupe";
 import { DepthReadingText, VideoPixelAt, type DepthReading } from "../lib/LiveViewDepth";
@@ -51,10 +51,28 @@ async function OpenWebcam(Profile: "Smooth" | "Detail"): Promise<MediaStream> {
   return Open(Other.deviceId);
 }
 
+// Onion skin: a reference frame (same camera, same 1280x720 size) drawn over the live view, stop-motion style, so
+// objects on the desk can be moved back to exactly where they were. Display only: captures read the depth canvas.
+const OnionSkinUrl = "/onion/kitkat-drop.jpg?v=2";
+const OnionSkinKey = "SO101.OnionSkin.v1";
+type OnionSkinSettings = { On: boolean; Opacity: number; Difference: boolean };
+function LoadOnionSkin(): OnionSkinSettings {
+  const Defaults = { On: false, Opacity: 40, Difference: false };
+  try {
+    const Saved = JSON.parse(localStorage.getItem(OnionSkinKey) ?? "null") as Partial<OnionSkinSettings> | null;
+    if (!Saved) return Defaults;
+    const Opacity = Number(Saved.Opacity);
+    return { On: Saved.On === true, Opacity: Number.isFinite(Opacity) ? Math.min(100, Math.max(0, Math.round(Opacity))) : Defaults.Opacity,
+      Difference: Saved.Difference === true };
+  } catch { return Defaults; }
+}
+
 export default memo(function LiveCamera({ VideoRef, Profile, Source, DepthFrameUrl, OnStatus, OnActive, Countdown, ReconnectKey,
   DepthOverlay, DepthOverlayUrl, OnDepthOverlayChange }: LiveCameraProps) {
   const [State, SetState] = useState("Connecting"), [Active, SetActive] = useState(false);
   const [Expanded, SetExpanded] = useState(false);
+  const [Onion, SetOnion] = useState(LoadOnionSkin);
+  useEffect(() => { try { localStorage.setItem(OnionSkinKey, JSON.stringify(Onion)); } catch { /* storage blocked: the choice lasts this session */ } }, [Onion]);
   const LastFrame = useRef(0);
   const OverlayRef = useRef<HTMLCanvasElement>(null);
   const [OverlayNote, SetOverlayNote] = useState<string | null>(null), [OverlayRange, SetOverlayRange] = useState<string | null>(null);
@@ -240,15 +258,29 @@ export default memo(function LiveCamera({ VideoRef, Profile, Source, DepthFrameU
   }, [Profile, Source, DepthFrameUrl, ReconnectKey, OnActive, OnStatus, VideoRef]);
   useEffect(() => { if (!Expanded) return; const Close = (Event: KeyboardEvent) => { if (Event.key === "Escape") SetExpanded(false); }; window.addEventListener("keydown", Close); return () => window.removeEventListener("keydown", Close); }, [Expanded]);
   const OverlayToggle = Source === "depth" ? <button type="button" aria-label="Depth overlay" aria-pressed={DepthOverlay}
-    title={DepthOverlay ? "Hide the depth overlay" : "Show depth over the live view (blue near, red far)"}
+    data-tip={DepthOverlay ? "Hides the depth overlay." : "Shows depth over the live view: blue near, red far. Never sent to the AI."}
     onClick={() => OnDepthOverlayChange(!DepthOverlay)}><Layers size={16} /></button> : null;
-  return <FloatingCameraWindow Expanded={Expanded} OnExpandedChange={SetExpanded} Actions={OverlayToggle}>
+  const OnionToggle = <button type="button" aria-label="Onion skin" aria-pressed={Onion.On}
+    data-tip={Onion.On ? "Hides the onion skin reference frame." : "Onion skin: shows a reference frame over the live view, to move objects back to exactly where they were."}
+    onClick={() => SetOnion(Previous => ({ ...Previous, On: !Previous.On }))}><Ghost size={16} /></button>;
+  return <FloatingCameraWindow Expanded={Expanded} OnExpandedChange={SetExpanded} Actions={<>{OverlayToggle}{OnionToggle}</>}>
     <div ref={FrameRef} className="video-frame" data-depth-hover={ShowOverlay} onPointerMove={ShowOverlay ? TrackHover : undefined} onPointerLeave={EndHover}>
       <video ref={VideoRef} autoPlay playsInline muted />
       {/* With the depth readout on, a magnifier follows the pointer too (the exact frame, from the depth canvas). */}
       <HoverLoupe ElementRef={VideoRef} ListenRef={FrameRef} Enabled={ShowOverlay && Active} Live HideWhilePressed Name="Live view magnifier"
         GetSource={() => { const Canvas = DepthCanvasFor(VideoRef.current); return Canvas && Canvas.width > 0 ? { Source: Canvas, Width: Canvas.width, Height: Canvas.height } : null; }} />
       {ShowOverlay && <canvas ref={OverlayRef} className="depth-overlay" aria-hidden="true" />}
+      {Onion.On && <img className="onion-skin" src={OnionSkinUrl} alt="" aria-hidden="true" draggable={false}
+        style={{ opacity: Onion.Opacity / 100, mixBlendMode: Onion.Difference ? "difference" : "normal" }} />}
+      {Onion.On && <div className="onion-skin-controls" onPointerMove={Event => Event.stopPropagation()}>
+        <input type="range" min={0} max={100} step={1} value={Onion.Opacity} aria-label="Onion skin opacity"
+          data-tip="How strongly the reference frame shows over the live view."
+          onChange={Event => { const Opacity = Number(Event.target.value); SetOnion(Previous => ({ ...Previous, Opacity })); }} />
+        <span>{Onion.Opacity}%</span>
+        <button type="button" aria-label="Onion skin difference" aria-pressed={Onion.Difference}
+          data-tip="Difference blend: anything that lines up with the reference turns dark, so the bright parts are what still has to move."
+          onClick={() => SetOnion(Previous => ({ ...Previous, Difference: !Previous.Difference }))}>Diff</button>
+      </div>}
       {ShowOverlay && <div className="depth-legend" role="status">
         {HoverText ?? OverlayNote ?? (Near && Far ? `Depth: blue ${Near} cm to red ${Far} cm` : "Depth overlay")}</div>}
       {!Active && <div className="video-placeholder robot-avatar"><Bot size={50} strokeWidth={1.2} /><span>{State}</span></div>}

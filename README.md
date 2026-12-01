@@ -19,7 +19,7 @@ using it on your own arm:
 3. **Rebuild the display meshes** for the 3D view with the scripts in `Cad/` (see `Cad/ReadMe.md`), from the
    repository root: `pip install -r Cad/Requirements.txt`, then `python Cad/FetchSources.py` (downloads the pinned
    SO-ARM100 files to `~/Downloads/SO101Cad`), `python Cad/PrepareGuiAssets.py` (`SO101Parts.glb`), and with a clone of
-   [Vector-Wangel/XLeRobot](https://github.com/Vector-Wangel/XLeRobot) at `../XLeRobot-main`,
+   [Vector-Wangel/XLeRobot](https://github.com/Vector-Wangel/XLeRobot) at `../Clancy Misc/XLeRobot-main`,
    `python Cad/PrepareXLeRobotAssets.py` (`XLeRobotBody.glb`).
 
 The replay tests that read recorded frames (`back end/TestFixtures/`, `back end/captures/`) report them missing.
@@ -42,6 +42,14 @@ SO101-Inverse-Kinematics-GUI/
 └── back end/                 ← Python, talks to the hardware
     ├── bridge_server.py       FastAPI + WebSocket bridge (port 8000)
     ├── feetech_simple.py      Feetech STS3215 serial driver
+    ├── ArmPorts.py            which serial port is which arm, by USB serial (Arms.json)
+    ├── SurveyArm.py           read-only survey of the second arm's servo bus
+    ├── Arms/left/             the second arm's own Home, limits and zero pose (once saved)
+    ├── TwoArmMotion.py        both arms moving at once: routes' swept volumes certified apart, the timeline
+    ├── BottleDemo.py          the two-arm bottle demo's plan: where the bottle goes, every pose of both arms
+    ├── BottleDemoRun.py       runs that plan through the bridge's checked moves (Motion, Open the bottle)
+    ├── MountCalibration.py    the left arm's mount from touches (Settings, Left arm setup; the demo needs it)
+    ├── RecordedAlignment.py   tests only: replays judged on the CAD alignment they were recorded with
     ├── arm_geometry.py        forward kinematics + IK entry point
     ├── CadKinematics.py       CAD-based FK and exact position/pitch IK
     ├── BasketCollision.py     cart, mast, body and rearward checks; route planner
@@ -53,9 +61,20 @@ SO101-Inverse-Kinematics-GUI/
     ├── OllamaOptions.json     num_ctx / num_batch / keep_alive every Ollama call shares
     ├── MotorProtection.md     what trips servo protection, and the grasp hold
     ├── SessionRecorder.py     session video while an AI task runs (its own process, port 8002)
-    ├── VideoRetention.py      keeps that video 7 days: deletes older video, nothing else
-    ├── KeepVideo.py           marks video to keep for good (around the servo faults, or times you name)
-    ├── LogRotation.py         size-capped logs, a few old ones kept (bridge, recorder, camera SDK)
+    ├── CaptureState.py        beside each captures/<date>/*_<kind>.jpg, a .json: every arm's joints and tool point then
+    ├── DiskSpace.py           warns (GET /health "disk", the log) when the drive runs low; deletes nothing
+    ├── Prune.py               the only deleter, by hand: old video, dataset episodes, rotated logs; never selfcal/
+    ├── VideoRetention.py      which files are video, and the old-video pass Prune.py runs (nothing runs it by itself)
+    ├── KeepVideo.py           marks video Prune.py must never delete (around the servo faults, or times you name)
+    ├── LogRotation.py         logs rolled over at a size, every old one kept (bridge, recorder, camera SDK)
+    ├── DatasetRecorder.py     training data: every AI task, jog and hand-guided move as an episode (see Training data)
+    ├── DatasetBridge.py       its hooks into the bridge: reads the arms and camera, /dataset/* routes
+    ├── EpisodeOutcome.py      each episode's automatic outcome label (success, failure, ...), no human labels
+    ├── LeRobotExport.py       episodes → a LeRobotDataset v3.0 (SmolVLA, ACT, ...)
+    ├── SpatialGrounding.py    the Qwen + Spatial framework's pointing stage (POST /spatial/point), read only
+    ├── SkillPolicy.py         the interface a learned skill (VLA) would sit behind; none is built
+    ├── training/              pointer fine-tuning and evaluation with no hand labels (its README: plan, downloads to approve)
+    ├── datasets/<date>/       the episodes, kept for good (git-ignored)
     ├── SessionLog.py          records the bridge's own model calls (grounding)
     ├── ReviewRecording.py     look back: timeline, frame at a time, contact sheet
     ├── ScanBus.py             servo bus diagnostic + ID fixer (duplicate-ID symptoms, --set-id)
@@ -66,7 +85,7 @@ SO101-Inverse-Kinematics-GUI/
     ├── Depth Server.py        UniDepth depth estimate for webcams (port 8001)
     ├── test_bridge_home.py    Home-path regression tests
     ├── captures/<date>/       archive: the frames the AI saw (.jpg) and, per AI task, a clip of
-    │                          the live view (.webm + sidecar .json with the prompt; kept 7 days)
+    │                          the live view (.webm + sidecar .json with the prompt); all kept for good
     └── recorded_poses/        archived pose captures from the old desktop GUI
 ```
 
@@ -126,10 +145,202 @@ interpreters are skipped (numpy and opencv wheels want 64-bit).
 The browser reaches Ollama and the depth server through Vite proxies so it never
 hits a CORS wall.
 
+### Which serial port is which arm
+
+Both arms' servo bus boards (CH343 USB serial adapters) share one USB hub since
+2026-11-17, and Windows numbers their COM ports as it likes. The bridge tells
+them apart by each adapter's USB serial number (`back end/Arms.json`,
+`back end/ArmPorts.py`), never by COM number or list order:
+
+- the page connects by itself only the port the bridge identifies as the right
+  arm's adapter (USB serial 5AE6083452), and the bridge refuses any other
+  automatic connect, so an unknown port never connects by itself;
+- another arm's port is refused for the right arm even on a Connect click: its
+  home, limits and zero pose never drive another arm;
+- a Connect click on a port no arm claims still connects (a replaced adapter has
+  a new serial until `Arms.json` is updated);
+- `GET /ports` lists the right arm's port first; `GET /ports?detail=1` gives every
+  port's USB serial and arm. To see them:
+
+```powershell
+python "back end\ArmPorts.py"
+```
+
+### The second arm (left)
+
+The second arm (`left` in `Arms.json`) has its own controller in the bridge
+(`SecondArmController` in `bridge_server.py`): its own serial bus and 30 Hz control
+loop, its own protection, faults and trips, and its own files in
+`back end/Arms/left/` (`home_preset.json`, `gui_limits.json`, `CadAlignment.json`).
+The right arm is unchanged while the left is not connected. Two arms are the
+page's default (Aaran, 2026-11-17), whenever the bridge drives the left arm
+(`two_arm_version` in the state; an older bridge would run its commands on the
+right arm, so the page then shows one arm, as before). There is no separate left
+arm panel:
+
+- **Connect and Disconnect** (top bar) cover both arms. The left arm joins the right
+  arm's connect (`"with_primary"`) only once its setup is done, and the bridge
+  checks that again (`SecondArmController.ConnectRefusal`). By itself, as the
+  page's automatic connect, only on this PC and never after a Disconnect; a
+  Connect click sends it as explicit. Until it is set up, Connect connects the
+  right arm alone. Like the right arm, connecting energises it where it stands.
+- **Joints** has a **Left | Right** switch: the left side shows the left arm's
+  sliders and readouts (its own limits and arcs), and each slider is a checked
+  joint move of that arm. Its gate, if any, is said above them.
+- **Motion** has a **Both | Left | Right** switch (Both by default): Hold/Coast and
+  Home act on the arms it picks (Coast only when every one of them holds). A Home
+  for both whose left arm is refused only because the right one is moving is sent
+  again once neither moves. Set Home saves one arm's Home (the right one's under
+  Both). **Stop and hold** always stops every arm. Send, the AI and its targeting
+  stay the right arm's (the left is checked against them).
+- **Its setup** is in Settings, Calibration, **Left arm setup** (one time): its checks
+  (servos surveyed clean, zero pose, mount, Home) and the steps that clear them:
+  Connect left arm (its own, explicit), Hold/Coast, Show the CAD zero pose, Record
+  zero pose, Confirm mount, Set Home. Until it is ready its top-bar lamp says
+  **SETUP** and Motion shows one line ("Left arm needs setup: servo survey, zero
+  pose, mount"); both open the setup. Its last servo survey is kept in
+  `Arms/left/Survey.json`, so its setup is known before it connects again.
+- **Its lamp** (**LEFT**) sits beside the right arm's (**RIGHT**) in the top bar
+  (SETUP, OFFLINE, MISSING 1-3, HOLD, COAST, RUN, FAULT, TRIP). The 3D view draws
+  it on its Left mount: posed live from its joint readouts while it is connected
+  with a recorded zero pose and fresh feedback (`urdf_deg` in its state), else at
+  rest, see-through grey and labelled with why (not connected, missing servos 1-3,
+  no zero pose yet, feedback not fresh).
+- **What it does:** joint moves, Home, Hold/Coast, Stop, Clear fault, Set Home,
+  Record zero pose. Cartesian moves, the camera, calibration and hand guiding are
+  the right arm's.
+- **Before anything moves it** (every motion path checks this, not only the
+  panel's commands, through `MotionStartRefusal`):
+  - its zero pose is recorded (support it, Coast, pose it as the CAD reference,
+    Record zero pose);
+  - its mount is confirmed (Confirm mount, kept in `Arms/left/Mount.json`);
+  - its servos' survey at connect passes:
+    - every one of IDs 1-6 answers, or the connect itself fails, naming the
+      missing IDs, before anything is written;
+    - every Position Correction (register 31) reads 0, as on the right arm since
+      2026-09-12;
+    - every servo's own angle-limit window (registers 9/11) is cleared (0..4095)
+      or holds its whole slider arc. The bridge refuses rather than guesses.
+
+  Home also needs its own saved Home. Until all of this holds, its setup and the
+  Joints panel say what its moves wait for.
+- **Its limits** are the right arm's carried over through the two zero poses, the
+  pan mirrored for the other mount (`MapArmLimits`), until it has its own
+  `gui_limits.json` (a slider's right-click menu sets them). This is a default to
+  check.
+- **The two arms and each other:** each arm's routes are checked against the other
+  arm's CAD link boxes where it stands, on its own mount (`CollisionModel.json`
+  Mounts; the left mount is the CAD's, `MountVerified` false until confirmed).
+  Each box is checked as it lies (oriented) and within its axis-aligned bound, both
+  grown by the tolerance below: the bound of a slanted gripper alone is several
+  times its size (`BasketCollision.OtherArmOverlap`, 2026-11-18).
+  - **Both arms can move at once** (`Arms.json` `"Motion": "concurrent"`;
+    `"one-at-a-time"` is the fallback, where a move waits until the other arm
+    stands still). `TwoArmMotion.py` has the details:
+    - **Swept volumes, not poses.** Each route's monitor keeps every joint inside
+      its stage's box (start to goal, waypoint reach, tracking allowance), so a
+      moving arm can only be inside the boxes of the stages it has left
+      (`RouteEnvelopes`, plus the hold margin).
+    - **Starting beside a moving arm.** A route may start beside the other arm's
+      route only when each of its stage boxes is certified apart from each of
+      those, link box by link box, by subdivision (`RouteClash`). Out of budget
+      counts as a clash: refused, never assumed clear. This runs off the motor
+      lock after planning, and the dispatch starts only the very route that was
+      checked, beside the very route it was checked against.
+    - **What holds both arms.** Either arm falling far behind its timeline (each
+      stage's expected time from its travel and speed; generous: 3x plus 3 s),
+      either route ending other than as planned (a hold, a fault, a stop, a
+      route exit), torque going off, stale feedback or a disconnect.
+    - **What never moves alongside.** An arm that is planning, about to resume a
+      held route, or moving without a checked route (a calibration, a stream).
+  - With the other arm standing still, as before: a route that planned while it
+    moved does not start, and a running route stops, holding, when it moves more
+    than `PeerToleranceRaw` (24 steps; the bottle demo's left arm beside the right's
+    jaws: 10 on the arm joints, `PeerTolerances`), is connected, loses feedback, its
+    torque goes off or it latches a fault.
+  - While a connected arm has no recorded zero pose, neither arm moves.
+  - Hand guiding (and its calibration) runs only with one arm connected, and the
+    left arm does not connect while the right is being guided (Aaran's to decide).
+    Guiding both at once is not a small change: the left arm needs its own
+    hand-guiding calibration first, and a guided arm has no route to certify the
+    other against.
+- **Emergency stop** (the top bar's, the socket's or `POST /emergency-stop`, and
+  the bridge's own shutdown) coasts and disconnects both arms. **Stop and hold**
+  that names no arm (the Motion panel's) stops both; a stop with `"arm": "left"`
+  stops the left arm only.
+- **The USB hub dropping out:** each arm handles its own link as the right arm
+  always has (a moving arm's coast is latched and sent when its link returns; a
+  holding arm keeps holding), and an arm moving beside one whose feedback went
+  stale stops. A link is reopened only on the arm's own adapter, found by USB
+  serial: a hub that comes back with the COM numbers swapped never puts one arm's
+  controller on the other's adapter, nor sends it the other arm's coast.
+
+Over the socket or `POST /motion`, a command for the left arm adds `"arm": "left"`;
+its status replies carry `"arm"` too. To see the left arm's servos without moving
+anything (every packet a ping or a read):
+
+```powershell
+python "back end\SurveyArm.py" left
+```
+
+On 2026-11-17 no servo answered on its adapter (COM3) at any baud rate: its servo
+power or bus cable was off, so its IDs, offsets and limits are still to be read.
+
 The web app and the bridge listen on every interface so a phone or laptop can
 open Clancy, but only this PC uses them freely: any other device needs the
 remote password, and a web page from any other site is refused outright (see
 [Using Clancy from another device](#using-clancy-from-another-device)).
+
+### The bottle demo (both arms open a water bottle)
+
+The right arm picks a small bottle up off the desk and holds it up, tilted, to
+the left arm; the left unscrews the cap and lifts it off; the right stands the
+bottle back. `BottleDemo.py` plans it (where the bottle goes, every pose of both
+arms), `BottleDemoRun.py` runs it, one checked move at a time, through the same
+`SendJointMotion` every other move uses.
+
+- **The bottle:** about 16 cm tall with its cap, 6 cm across, a standard 28 mm cap
+  (`StandingBottle` in `BottleDemo.py`: measure yours and change it; the plan is
+  made again). The right holds it 6.5 cm up from its bottom, so on a shorter one
+  its jaws are in the way of the left's twist (14 and 12 cm: no plan the bridge
+  passes), and an 18 cm one meets the basket held up. Open it once
+  by hand and screw it back finger-tight (a factory seal takes more twist than the
+  jaws' friction holds), and fill it half or less: it is held tilted about 40 deg.
+  Empty for the first runs.
+- **Before it runs** (the Motion strip says what is missing): both arms connected,
+  holding, fault-free, zero poses recorded, the left arm's setup done, and its
+  mount **touch-calibrated** (Settings, Left arm setup, Touch calibration): hold
+  the two fixed (taped) fingertips together, Record touch, at 4 or more places
+  spread over 6 cm or more, then Save. The fit says how far the mount sits from
+  its CAD place; recording either zero pose again makes it stale.
+- **Motion, Bottle demo:** **Show where the bottle goes** plans (up to two
+  minutes the first time), folds the left arm out of the way (the right arm's
+  Home mirrored, its wrist up) and brings the right's open jaws to where the
+  bottle stands; stand it there against the fixed finger. **Open the bottle**
+  runs the rest (and the placing too, if it was not done). Asking the AI to
+  "open the water bottle" presses it.
+- **The sequence:** the right's jaws go in round the bottle 6.5 cm up its side,
+  close, lift it 3 cm, hold it up (cap at about (-22, 22, 12) cm in the right
+  arm's frame, the left wrist 50 deg down); the left comes down the cap's axis,
+  then ratchets: close, both arms squeeze, twist 150 deg about the cap's axis,
+  squeeze off, open, back off the cap 0.6 cm and up 0.5, turn back, in again; at
+  most 6 twists (where round the cap the twist starts follows the wrist roll's
+  limits in `gui_limits.json`: on the live arm's roll window it starts from the
+  other side than on the committed one), until the cap rides up its thread or
+  the twist stops
+  meeting resistance. It lifts the cap 2 cm up the axis and folds back holding it;
+  the right puts the bottle down and lets go.
+- **The squeeze** (only while the cap turns): torque limit 780 of 1000 and the
+  goal 120 steps past the jaws, at most 15 s, only below 50 C; any Stop, coast or
+  trip ends it. Not the full 1000: the servo's own overload cuts out above 80% for
+  2 s, which would drop the bottle mid-twist.
+- **Safety:** every move is a planned, checked route (basket, body, desk, the
+  bottle as a solid, the other arm). Beside the right's jaws the left is checked
+  against the right grown by 10 steps on its arm joints instead of 24
+  (`DemoPeerToleranceRaw`), and the left's move stops if the right settles further.
+  **Stop and hold** and the emergency stop end the demo at once; while it runs,
+  other motion commands are refused. The plan is put to the bridge's own planners
+  on the CAD models in `TestBottleDemoRun.py` (`PlanTests`).
 
 ### Faster conversation with Nimble
 
@@ -173,9 +384,15 @@ desk?"), and everything else falls back to `camera_depth`, the path every prompt
 took before routing. An uncertain Nimble answer keeps more inputs. The app does
 not silently substitute another model.
 
-GPU memory: on the 32 GB RTX 5090, qwen3.8:27b takes about 17.5 GB at
-`num_ctx` 32768 and Nimble about 9.5 GB (plus about 1 GB of cache), about 28 GB
-together, leaving about 4 GB for the depth server and the desktop. Nimble stays
+GPU memory: on the 32 GB RTX 5090, qwen3.8:27b runs at `num_ctx` 32768 (since
+2026-11-10; 65536 before). Recorded prompts never passed 10526 tokens, and a
+check-in's worst case with every revision is about 17100, so 32768 fits them with
+room to spare while leaving about 1.4 GiB of VRAM free beside Nimble against
+0.45 GiB at 65536 (measured 2026-11-01), enough that another GPU program does not
+push the model out of VRAM. 65536 is the largest size that still fits; 98304 and
+up are at least 2.4x slower, and 196608 and up spill to the CPU. Check-ins reuse
+Ollama's prompt cache through a prefix warm-up (`AI Controlled WebApp/README.md`,
+Model calls). Nimble stays
 loaded for `router_keep_alive` (2 hours; every decision renews it, and while
 someone has used the page in the last 15 minutes the page warms it again 5
 minutes before it would unload or as soon as Ollama dropped it), so it unloads
@@ -329,66 +546,167 @@ the camera service (pinning, unplug and reconnect) and the bridge endpoints.
 
 About 1 degree of camera rotation moves every measured position about 1 cm at
 desk range, so `/locate` checks the camera against its calibration before Qwen
-is asked anything. A capture that fails the check stops a task that needs
-positions; the one exception, a camera assumed where it was calibrated when
-nothing in view can check it, still runs but is never treated as checked:
+is asked anything. Since 2026-10-31 (Aaran's change, so the robot can work from
+the old desk, a shelf or anywhere else the cart stands) the check never looks at
+the desk: it asks the robot's own witnesses, which ride the cart with the camera.
+A capture that fails the check stops a task that needs positions; the one
+exception, a camera assumed where it was calibrated when the tape cannot judge,
+still runs but is never treated as checked:
 
-- **Camera gate, desk in view.** The calibrated desk decides, as it always has:
-  within 0.5 deg / 0.5 cm on its height map with at least 67% of its cells
-  agreeing, and the red tape on the gripper (when it can judge) within 1 cm of
-  where the arm puts it. A cart move is handled below.
-- **Camera gate, no desk in view** (a shelf or cabinet: no plane near the
-  calibrated desk, or under 200 of its cells seen as desk; `back end/RobotReference.py`).
-  The camera is assumed fixed where it was calibrated and the gripper's red tip
-  tape checks it, through every joint and at any wrist roll: within 0.75 cm of
-  where the arm puts it the capture is **verified**; positively farther off,
-  the camera **moved** and the task stops (recalibrate); when the tape cannot
-  judge (arm moving, torque off, jaw not as at calibration, tape hidden or out
-  of view) the capture passes as **assumed**, with a one-line warning saying
-  why (Aaran's decision, 2026-10-06/07). An assumed capture is not a checked
-  one: its measurements keep their `[UNRELIABLE]` tag (`scene_checked` false on
-  the bridge, `sceneChecked` false in the app), it keeps a scene tripwire, and
-  space the camera has not observed beside the task object is never taken as
-  free (`SceneGeometry.AssumeTaskReachFree` stays off). With no desk in view the
-  desk-object tripwire cannot fire (no desk under the objects: on the recorded
-  cabinet frame with the camera turned 4 deg the bottle measured 4.2 cm off and
-  nothing tripped), so its tripwire is the basket rim: when the rim positively
-  reads moved against the calibration's own frames, the capture is blocked as
-  camera_moved (`object_locator.TRIPWIRE_ASSUMED_RIM`, since 2026-10-08). The
-  rim catches some moves, not all: on the 15:01 frame re-rendered as the camera
-  turned, drooped or rolled 1-6 deg it read moved 14 times in 24, ok 7 times and
-  could not judge 3; the frame as recorded read ok; the real 4.16 deg turn of
-  23:01 could not be judged. For a verified camera the rim and the calibration's
-  RGB keyframe stay advisory fields only.
-- **What a block looks like.** A confirmed camera movement or an unexplained
-  desk change stops the task before any model call, and a red banner in the AI
-  panel says, for example,
-  *Camera moved 5.2 deg / 1.3 cm since calibration at 15:04: lock the head and
-  run Automatic calibration.* (When the gripper-tape check or the desk-object
-  check caught it, the banner gives that reason instead of the desk numbers.)
-  Lock the head (tilt, pan and the camera screw), run Automatic calibration and
-  send the task again; the banner clears on the next capture that passes. Home,
-  jog and the other manual controls keep working. A task that acts on an object
-  also stops when the calibration has no check reference, the desk could not
-  be measured, `/locate` fails or the bridge does not answer, instead of
-  guessing positions from the image; with the webcam, such tasks need the depth
-  camera. Descriptions, relative jogs and gripper commands still run, told that
-  no positions were measured.
+- **Camera gate** (`CameraDrift.CheckCapture`, then `back end/RobotReference.py`).
+  The desk in view is not compared with the calibration's. A calibration with no
+  check baseline blocks (`camera_not_verified`); so does a capture with no depth
+  frame, or a check that itself raises (`camera_check_failed`). Otherwise the
+  red tip tape on the gripper, read through every joint and at any wrist roll,
+  and the basket's front rim decide. The tape within 0.75 cm of where the arm
+  puts it, and the rim (when it can be judged) within 3 deg / 2 cm of the
+  calibration's frames, makes the capture **verified**. The rim decides when it
+  reads fine: it verifies the camera alone, and a tape that is off or cannot judge
+  does not overrule it (in sunlight the arm's red wire read as the tape 11 cm off,
+  a false stop of every task). The rim past its limit, or the tape past its limit
+  with the rim unable to judge, makes the camera **moved** (`camera_moved`) and
+  the task stops (recalibrate). With neither able to judge (arm moving, torque
+  off, jaw not as at calibration, the rim covered) the capture passes as
+  **assumed**, with a one-line warning saying why (Aaran's decision,
+  2026-10-06/07). An assumed capture is not a checked one: its measurements keep their
+  `[UNRELIABLE]` tag (`scene_checked` false on the bridge, `sceneChecked` false
+  in the app). The
+  scene tripwire is gone (it compared objects' supports with the calibrated
+  desk); the basket rim is now a witness of the gate itself, not a tripwire
+  beside it.
+- **Weaker than the desk check.** With no arm pose (arm disconnected or torque
+  off) the tape cannot judge, and a camera turned 1-5 deg was blocked in only 14
+  of 24 test cases; the other 10 passed as assumed. The desk used to block all
+  24. With no tape offset in the calibration and no rim, a 2 deg turn passes as
+  assumed. A camera that moved while the arm is not read is therefore caught
+  less often than before.
+- **A real move can go unnoticed.** Because the rim alone can verify, and it
+  catches some moves and not others, a camera that really moved may pass. Its
+  limits are 3 deg / 2 cm (a still camera read 0.76 cm with the arm over the rim).
+  If grabs start landing off target, lock the camera head and recalibrate.
+- **Calibration still needs a desk in view** (`SelfCalibration._DriftBaseline`);
+  that has not changed.
+- **Measuring.** An object is measured on the desk where the desk holds it,
+  exactly as before; if that measurement is withheld, it is measured on the
+  level surface found around it (a shelf, a cabinet top, the bin floor or a
+  declared surface; `object_locator.measure`). A cart moved against the desk
+  needs no re-measure, and `/locate` no longer re-measures or saves the desk
+  after a cart move or records basket rims from live captures (only the
+  calibration's own frames and the records already saved are used). Checked on
+  the recorded boxes: `TestDeskMeasureGolden` finds all 5336 cases of 703 boxes
+  equal to the old code. Two planner changes came with it: the task reach
+  assumed free when the camera is verified went from 8 to 10 cm
+  (`SceneGeometry.TaskReachCm`), and a held object may start within the margin
+  of any solid but may not come nearer it (`CarriedObjectPathReason`).
+- **Grabbing off a shelf (Aaran, 2026-11-01: "Loosen all restrictions", the arm
+  may touch things).** An object measured on a surface off the desk is planned
+  as a side entry first (`GraspPlan.ts` `SideApproach`): the gripper slides in
+  level along its fingers from a pregrasp point in open air, closes, rises 1.2
+  cm and draws straight back, the wrist held near level. From above, the hover
+  and the 6 cm lift ran out of reach and the jaw came down among the books. The
+  search wants the jaws 3 cm around the object (`SideStraddleCm`): the camera
+  sees its near face, so its true centre stands farther in, and a real close 1.5
+  cm past the measured centre squeezed the pill bottle out past the fixed jaw.
+  Only what the camera actually saw stops the arm now: observed 1 cm cells are
+  not padded (`ObstaclePadCm`), specks and cells only guessed solid are dropped
+  (`SpeckMinPoints`, `HiddenIsSolid`), space it did not see counts as free
+  (`UnobservedIsFree`), points over the cart above its rim are the robot's own
+  wires (`OverCart`), the bridge's rough link boxes are taken 1.5 cm in against
+  the scene (`SceneBoxInsetCm`), the run-time guard keeps no margin to scene
+  cells, and while holding on a side entry the gripper's own parts are not
+  stopped by them. A plan stays across check-ins unless the object moved. These
+  are real trades: the arm can now brush or knock things the camera missed.
+- **Measuring off the desk.** Every level surface recorded so far, the old desk
+  and the cabinet alike, rises 5 degrees with Y in the display frame (its Z is not
+  vertical), so a surface found with no desk is read along the calibrated desk's
+  slope (`DepthGeometry._SupportCandidates`). On that path an object is parted
+  from what stands behind it at a 1 cm depth step (`SeamNoDeskCm`), diagonals and
+  flying pixels included; points beside and behind what stands nearest the camera
+  are left out (`_OwnPoints`); where the camera cannot see the top (out of the
+  image, or level with it) the centre comes from the near face, as deep as the
+  object is wide (`_NearFace`, wrong on a wide flat object seen face on). One
+  measured side holds an object unless it is the near one, what the arm hides of
+  its base is not held against it (`_ArmHidesBase`), and the highest of several
+  surfaces is taken. Objects seen past the arm have the whole arm masked, its link
+  boxes and silhouette (`SceneGeometry.RobotMask`), unless the gripper is out at
+  the object (`GRIPPER_AT_OBJECT_CM`), and a grown box that came out over twice as
+  wide took in its surroundings and is dropped (`DEPTH_GROW_MAX_SIZE`: a real
+  bottle read 3.3 x 3.1 cm, then 12.6 x 18.2 cm grown, and was refused as too wide).
+  With a desk in view `MeasureBox` itself is unchanged (`TestDeskMeasureGolden`),
+  open tops apart.
+- **Open tops.** An object's centre is the median of its top band, which on an
+  open top the camera looks into (a tube, a cup, the cup holder) is the rim it
+  sees: an arc, a radius from the axis. A black tube 6.5 cm across, its near wall
+  without depth, came out 2.8-3.1 cm behind its axis and 6.6 x 3.4 cm, and the
+  arm came down on its far rim. Where the band is a thin arc at the object's edge
+  the centre is that arc's circle's (`DepthGeometry._RimCircle`, the `OpenTop`
+  notes): the radius is half the object's width across the arc, not the arc's own
+  curvature (the depth's edges smear outward and flatten it), `size_cm` is at
+  least the diameter, `bounds_cm` take in the whole circle, and the object says
+  `"centre_method": "rim_circle"` with `rim_radius_cm`. A filled top, a straight
+  edge, the near side's arc (a ball, a bag, a box) and a top seen from under 25
+  degrees keep the median, and which support holds the object is still judged on
+  the footprint the depth shows. The width reads short where the rim's sides are
+  hidden, and the centre is then that much toward the arc (`TestOpenTopRim`).
+- **Holding.** The scene's task object reaches no further than its measured footprint
+  allows (`SceneGeometry.TaskBounds`: real 3.3 cm bottles came out 13 cm long), and
+  once holding, scene cells stop neither the gripper nor the held box
+  (`BasketCollision.HoldingBox`; the basket, the body and the rest of the arm still
+  do). Before this the bridge would have refused to carry the bottle away at the
+  start of its retreat or lift ("Coast and move the arm clear by hand"). Near the
+  basket on a low surface a side entry's retreat can still be refused
+  ("held object could contact the basket"), with the object already in the jaws.
+- **How this was checked (no arm).** Real frames: 93 recorded frames the
+  code of their day measured, 91 still measure, 5 of them over 1 cm off
+  (mostly a different model box). 59 first looks from Home on those days plan
+  46; the refusals are objects too wide for the jaw or against the basket, and
+  5 out of reach. 21 real frames at the bottle's spot on the cabinet all plan a side
+  entry, jaws 3.0 cm or more past its centre, needing 14-17 degrees of friction at a pad, and
+  every real plan of the eight days passes the bridge's route check (78 of 78). Simulated: random scenes rendered
+  through the live calibration with stereo noise, holes and flying pixels, through the
+  real measuring, planner and route check. A plan counts as good if it enters clean of
+  the object where it truly stands, with the jaws at least 1 cm past its true centre.
+  Desks (parked up to 3 cm off the calibrated height): 98 of 117 good, pill
+  bottle sized objects 40 of 48. Shelves with a pill bottle sized object: 42
+  of 49 on tops under Z 15, 14 of 27 above (the rest mostly out of reach or
+  jammed against books). Wider objects plan too, but the jaw's own limit (5 cm) is
+  not in that count, so those numbers mean less. None of this closes on anything.
+- **Not shown yet.** The whole grab of the pill bottle has not been completed on
+  the arm. On 2026-11-01 the arm ran the task from Home to the grasp point on the
+  cabinet with the bottle between its open jaws (40 cm from the pan axis), and a
+  real close with an earlier shallow plan squeezed it out; the deep plan that
+  followed has been dry-run on the arm with no bottle there (slide in, close,
+  rise, retreat, Home, no fault), and its steps pass the app's guard and the
+  bridge's route check offline, but it has not closed on a real bottle. At 15:17
+  Aaran's run reached the grasp point with the bottle between the open jaws, and
+  stopped there: asked only to copy the close, the model wrote `[stale]` where JSON
+  needs a value (copied from the history's marker), and the reply read as no motion.
+  Now a side entry's close, rise and retreat run from the plan with the object
+  hidden, no model call (`AppBlocker` in `App.tsx`), the history marks a stale target
+  `null`, and a reply like that is repaired (`RepairReplyJson`). Grabbing
+  off the old desk has been checked on recorded measurements only, not run on the
+  arm since this change.
+- **What a block looks like.** A confirmed camera movement stops the task
+  before any model call, and a red banner in the AI panel gives the bridge's
+  sentence, for example *The gripper tip is 1.3 cm from where the calibration
+  at 15:04 puts it, so the camera moved on the robot: recalibrate (Automatic
+  calibration).* (or, for the rim, that the basket's front rim looks so many deg
+  off). Lock the head (tilt, pan and the camera screw), run Automatic
+  calibration and send the task again; the banner clears on the next capture
+  that passes. Home, jog and the other manual controls keep working. A task
+  that acts on an object also stops when the calibration has no check
+  reference, `/locate` fails or the bridge does not answer, instead of guessing
+  positions from the image; with the webcam, such tasks need the depth camera.
+  Descriptions, relative jogs and gripper commands still run, told that no
+  positions were measured.
 - **Moving the cart.** The arm, camera and basket ride one cart, so rolling it
-  against the desk changes only the desk. When the desk disagrees with its
-  baseline, the red tape on the gripper decides: within 0.75 cm of where the
-  arm puts it, the camera has not moved on the arm, the capture goes on and the
-  desk is measured again on it and saved as the new baseline
-  (`camera_model.drift_reference`, with the replaced desk under `desk_history`
-  and the old file in `captures/<date>/desk_remeasure/`); no recalibration.
-  Farther off, the camera moved and the gate stops as above (a 1 deg droop of
-  the head already does). When the tape cannot be judged (torque off, arm
-  moving, wrist roll or jaw changed, tape out of view), tasks on objects stop
-  with *The desk moved against the arm since calibration (was the cart
-  moved?)* and what to do: park the arm, torque on, tape in view, hold still,
-  send again. A desk change over 4 deg / 3 cm is not taken for a cart move. A
-  roll of the camera about its own line of sight up to about 2 deg is not seen
-  by the tape (see `back end/CameraDrift.py`).
+  changes only what is in view, and the camera check does not care: the tape
+  and rim move with the camera. Nothing is re-measured and no recalibration is
+  needed. A roll of the camera about its own line of sight up to about 2 deg is
+  not seen by the tape (the rim sees it when it can be judged; see
+  `back end/CameraDrift.py`). The old desk-path functions (`_DeskCapture` and
+  the cart-move re-measure) are still in `CameraDrift.py` but the gate no
+  longer reaches them.
 - **Check-in timing.** After an approved move, the next check-in waits for the
   bridge to start it (its motion epoch advances past the one at send), then for
   fresh state with the arm still and 0.3 s from the start. While the bridge
@@ -519,41 +837,55 @@ camera 1.0 to 3.8 GB/h (median 1.9), the webcam up to 1.7 GB/h (measured on the
 around it, is about 25 to 270 MB. Recording pauses (nothing is deleted for it)
 while the drive has less than 20 GB free.
 
-**Kept 7 days:** `back end/VideoRetention.py` runs when the recorder starts and
-every hour. It deletes the recorder's segments with their frame indexes and the
-per-task clips with their sidecars, once both the time in the name and the last
-write are more than 7 days old, and logs every file in
-`captures/video_retention.log`. Nothing else is ever deleted: not `selfcal/` or
-`desk_remeasure/` (the calibration archives), the text logs above, `images/` and
-`depth/`, the AI's photos, or anything outside `captures`; links and junctions are
-not followed. To see what the next pass would delete (add `--delete` to delete it
-now, `--days` for another age):
+**Kept for good** (Aaran, 2026-11-17: everything is training data now). Nothing
+is deleted by itself any more: not the video, the per-task clips, the training
+datasets (`back end/datasets/`, see Training data) or the rotated logs. Until
+then the recorder deleted video older than 7 days when it started and every hour
+(`back end/VideoRetention.py`); recorder `task-video-v3` runs no such pass, and
+the dev server replaces an older recorder by itself (the version check below).
+
+What stands in for it is a warning: once the drive the captures are on has less
+than 50 GB free (`SO101_DISK_WARN_GB`), the bridge's `GET /health` carries
+`"disk": {"low": true, "warning": ...}` (and `free_gb`, `total_gb` always), the
+recorder's `127.0.0.1:8002/health` the same, and a `WARNING Low disk space` line
+goes to the bridge's `api-error.log` (and the recorder's log) when it first goes
+low, every 30 minutes while it stays low, and once when it recovers
+(`back end/DiskSpace.py`).
+
+Room is made by hand, and only by hand, with `back end/Prune.py`. With no
+arguments it shows what there is (size of the captures, the video, the
+calibration archives, the datasets, the rotated logs) and deletes nothing;
+`--older-than DAYS` lists what is older, of `--what video,datasets,logs`
+(default `video`), and `--delete` deletes that and logs every file in
+`captures/prune.log`. It never deletes `selfcal/` or `desk_remeasure/` (any path
+with either folder in it is refused), the text logs above, `images/` and
+`depth/`, the AI's photos, a live log, or anything outside `captures`, `datasets`
+and the log folders; links and junctions are not followed.
 
 ```powershell
-python "back end\VideoRetention.py"
+python "back end\Prune.py"
 ```
 
-Video you want past 7 days is kept by name: `captures/video_keep.txt` lists it,
-one path relative to `captures` per line (a glob allowed, `#` for a comment),
-and the pass never deletes a segment or clip listed there, with its partner.
+```powershell
+python "back end\Prune.py" --older-than 60 --what video
+```
+
+Video is pruned by `VideoRetention.py`'s rules: the recorder's segments with
+their frame indexes and the per-task clips with their sidecars, once both the
+time in the name and the last write are older than asked. Video you want to
+keep through any prune is kept by name: `captures/video_keep.txt` lists it, one
+path relative to `captures` per line (a glob allowed, `#` for a comment).
 `back end/KeepVideo.py` fills it: with no arguments it lists the video around
 every servo fault and protection trip the bridge recorded
 (`bridge_events.jsonl`; 10 minutes before to 2 after, both cameras), `--write`
 adds it to the list, and `--at "2026-10-03 10:00"` names a moment of your own.
 It copies, moves and deletes nothing. Moving video into a folder that is not a
-day (`captures/keep/`) keeps it too.
+day (`captures/keep/`) keeps it too. A dataset episode with a file named `KEEP`
+in its folder is kept the same way.
 
 ```powershell
 python "back end\KeepVideo.py" --write
 ```
-
-The recorder that deletes is the one the dev server starts, and the dev server
-restarts by itself when `vite.config.ts` changes, as a merge or a pull does. So
-keep what you want before such an update, not after. As a safety net, the
-recorder's very first retention pass on a captures folder does what
-`KeepVideo.py --write` does before it deletes anything (once:
-`captures/video_keep_first_pass.json` says it did, so a line you remove later
-stays removed), and a pass whose keep step fails deletes nothing.
 
 The dev server starts the recorder with itself and on every page load; a second
 copy exits. When the running recorder reports another version than
@@ -564,10 +896,13 @@ Automated test browsers are kept out of the record and of the recording.
 
 **Logs:** the bridge's `AI Controlled WebApp/api-output.log` no longer gets the
 camera frame and status polls or `/health` (some twenty lines a second: 337 MB in
-26 h before), and every launcher keeps the earlier logs, capped at 20 MB, three of
-them (`api-output.1.log`, ...; `back end/LogRotation.py`). The camera SDK's
-`back end/Log/OrbbecSDK.log.txt` is cut to 10 MB, three kept, when the bridge
-first opens the camera.
+26 h before). Every launcher rolls the earlier log over to
+`api-output.<YYYYMMDD-HHMMSS>.log` (past 20 MB, or every start for the PowerShell
+launchers) and keeps every one of them, whole (`back end/LogRotation.py`; until
+2026-11-17 only three were kept and a big one was cut to its last 20 MB). The
+camera SDK's `back end/Log/OrbbecSDK.log.txt` is rolled over the same way past
+10 MB when the bridge first opens the camera. Old rotated logs go only with
+`Prune.py --what logs`.
 
 ```powershell
 python "back end\ReviewRecording.py" timeline --from 13:08 --to 13:12
@@ -583,15 +918,157 @@ recordings and video segments in order; `frame --at 13:09:47` and `sheet` pull
 video frames by time.
 `back end\TestSessionRecording.py` covers the recorder (including a bridge
 restart), the logs and the review tool; `TestTaskRecording.py` the recording
-around tasks, `TestVideoRetention.py` the 7-day pass, `TestLogRotation.py` and
-`TestBridgeRecordingFiles.py` the logs and capture names.
+around tasks (and that its supervisor deletes nothing), `TestVideoRetention.py` the
+old-video pass, `TestPrune.py` the manual prune (never `selfcal/`) and the disk
+warning, `TestLogRotation.py` and `TestBridgeRecordingFiles.py` the logs and
+capture names.
+
+---
+
+## Training data
+
+Every session is recorded as training data, by itself (Aaran, 2026-11-17: no
+data collection by hand and nothing to label). The bridge's recorder
+(`back end/DatasetRecorder.py`, wired in by `DatasetBridge.py`) writes an
+**episode** for each AI task (the page's start signal to its end), each stretch
+of manual motion (a jog, a slider, Home: until 3 s still) and each hand-guided
+move. It runs in its own two threads: a sampler reads the arms' last positions
+and goals and the camera's newest frame at 10 Hz, a writer encodes. The 30 Hz
+control loop never calls into it, and past 4 s of frames in flight a frame is
+dropped and counted rather than waited for (`TestDatasetRecorder.py` checks a
+30 Hz loop beside a writer encoding flat out stays on time).
+
+Each episode is a folder `back end/datasets/<YYYY-MM-DD>/<HHMMSS_mmm>_<kind>/`
+(git-ignored), schema `clancy-episode-v1`:
+
+| File | What |
+|---|---|
+| `episode.json` | kind, task, AI framework (`base` or `spatial`), times, both arms' servo ranges, camera intrinsics and pose, counts and drops, the automatic outcome, any optional thumbs |
+| `frames.parquet` | one row per 10 Hz tick: both arms' present, goal and command positions (raw servo steps), grasp hold, torque, motion, and which colour and depth frame goes with it (`frames.jsonl` while it records) |
+| `rgb.mp4` | the depth camera's colour view, 640x360 H.264 |
+| `depth.mkv` | its aligned depth, 320x180, 16-bit millimetres, lossless, 5 fps |
+| `events.jsonl` | the app's events meanwhile: prompts, replies raw and parsed, the grasp plan and choice, retries and their reasons, the task end, bridge faults |
+| `model_calls.jsonl` | every model request and reply in the episode (`ai.jsonl`, `grounding.jsonl`, `spatial.jsonl`), with their images (hard links, no extra space) |
+
+**Outcome labels are automatic** (`back end/EpisodeOutcome.py`, rules
+`auto-label-v1`): the app finishing the grasp (lift done, jaws holding) is a
+strong success; the grasp retry giving up, a servo fault, an E-stop, a timeout,
+a camera gate or a refused move is a strong failure; the AI saying it is done is
+a weak success; a stop, a new task or Manual mode is `interrupted`; manual and
+hand-guided motion is `demo`. Settings > Training data shows the last episode's
+label; the Good and Bad buttons and the note there are optional extras kept
+beside it, never asked for, and nothing reads them.
+
+**How much:** about 0.4 GB per hour of episode (measured on the 2026-11-14
+depth-camera video and real `/locate` depth: colour 0.09 GB/h, depth 0.31 GB/h,
+rows 0.02 GB/h; more with a lot of motion, perhaps 1 GB/h). The session video
+above, 2 to 5 GB per hour of task, is separate. Below 10 GB free the frames
+pause (events are still kept) and Settings says so.
+
+Settings > Training data turns it off and on (kept in
+`back end/datasets/settings.json`; on by default) and shows the episodes and
+their size on disk. `SO101_DATASETS=0` keeps a bridge from recording at all;
+the test suites never record (only a bridge run by uvicorn does). Episodes go
+only by hand: `Prune.py --what datasets --older-than DAYS --delete` (a `KEEP`
+file in an episode keeps it).
+
+**For LeRobot** (SmolVLA, ACT and the rest): `back end/LeRobotExport.py` writes
+the episodes as a LeRobotDataset v3.0: `meta/info.json`, `stats.json`,
+`tasks.parquet`, `meta/episodes/`, `data/`, `videos/observation.images.front/`,
+state and action for both arms (12 values, `right.shoulder_pan.pos` ...) in
+lerobot's SO-101 units (`--units m100`, the default: each joint's range as -100
+to 100, the gripper 0 to 100), with the outcome, framework and source episode
+as extra `clancy/*` columns, depth beside it with `--depth`. The lerobot
+package is not installed on this PC, so the format is written to its
+specification and checked by `TestLeRobotExport.py`, not yet by lerobot itself.
+
+```powershell
+python "back end\LeRobotExport.py" --kinds ai_task --outcomes success
+```
+
+**Training on it** (`back end/training/README.md`): `ExportPointingSft.py` turns the
+recorded measurements into a fine-tuning set for a pointing model, labelled by
+the record alone (tiers from "a strong success confirmed it" down to "the
+locator's own label"); `EvalPointing.py` compares Base Qwen and Qwen + Spatial
+on a fixed test set of held-out days (task success, retries, pointing error in
+cm through the recorded depth); `PointingReward.py` is the reward for tuning by
+reinforcement, from depth masks and automatic outcomes; QLoRA recipes for the
+RTX 5090 and the Ollama import are there too. Nothing there downloads or installs
+anything: its README lists what would be needed, for approval.
+
+```powershell
+python "back end\training\EvalPointing.py"
+```
+
+### AI framework: Base Clancy, Clancy + Spatial, Clancy + SmolVLA or Clancy + π0.5
+
+Settings > AI framework (and the picker under the AI tab's task box) picks how
+an AI task runs (kept in this browser; the task log says which one each task ran
+on, and so does its training-data episode). The stored values are `base`,
+`spatial`, `skills` and `pi05`:
+
+- **Base Clancy** (the default): the task loop exactly as it was. Not one extra
+  request.
+- **Clancy + SmolVLA** (`skills`) and **Clancy + π0.5** (`pi05`): the Qwen +
+  Skills pipeline (`back end/SkillRunner.py`). The bridge runs the task: Qwen
+  picks each skill and points at its target, a learned skill policy proposes
+  short action chunks, a gate checks each one, and only the arms' own checked
+  commands move anything; any doubt hands the task back to Base. The two differ
+  only in the skill policy (SmolVLA, or Physical Intelligence's π0.5), each with
+  its own policy server and its own typed sign-off; without the sign-off a run is
+  dry, and π0.5 only runs dry until a fine-tuned checkpoint exists. See
+  `back end/training/README.md`, section 8.
+  **Split reach** (Settings > AI framework, on by default for both, with a
+  standoff of 2 cm that can be set from 1 to 6; `back end/SkillReach.py`):
+  before a pick, place or push whose target Qwen and the depth camera placed in
+  3D, the bridge's own IK takes the hand to a pre-pose that standoff from where
+  contact begins (above the grasp spot, above the place spot, or behind the
+  object along the push), and the policy starts from there. The pre-pose is
+  planned by the bridge and sent as the arm's ordinary tip move (`send_ik`, with
+  every check and the throttle's speed); out of reach or refused, the task goes
+  back to Base, and a dry run only plans and shows it. The strip in the Motion
+  panel shows the two phases, "Reaching (IK)" then "Policy", and each skill's
+  times (planning, reach, settle, chunks) are kept in
+  `captures/<date>/recording/skills.jsonl` (kind `skill_phases`) and in the
+  episode's events.
+- **Clancy + Spatial**: after the bridge measures the objects (`/locate`), a
+  pointing stage asks a vision model for one point on the task's object and one
+  where the gripper should close, in strict JSON on the locator's 0-1000 grid with
+  a confidence each (`back end/SpatialGrounding.py`, `POST /spatial/point`). The
+  bridge lifts both to 3D with the same depth frame `/locate` measured. Then
+  (`src/lib/SpatialGrounding.ts`): if the locator picked a task object and the
+  point lies on it (within 3 cm of its footprint), it is **verified**; if the
+  locator picked none and the point lies on one measured object (within 4 cm),
+  that object becomes the task object (**seeded**, read as a desk object); a
+  confidence below 0.5, no depth at the point, a point off the locator's pick or
+  on nothing, or any failure **falls back** to Base and the log says why. It runs
+  only on a depth-camera capture with a verified camera and a task that names an
+  object. It never invents a position: the task object is always one the bridge
+  measured, and the GRASP PLAN, reach, collision routes and motor protection
+  check everything after it as in Base. The grasp point is checked against the
+  object and kept in the record, not used to move the plan.
+
+The pointing model is the task's own model unless Settings > AI framework >
+Pointing model names another (for example a pointer fine-tuned on Clancy's own
+episodes, see `back end/training/README.md`). Every call is kept in
+`captures/<date>/recording/spatial.jsonl` (prompt, image, raw reply, result,
+depth) and in the episode. `back end/SkillPolicy.py` is where a learned skill
+plugs in, under the same rule: it only proposes, its gate (`CheckChunk`) comes
+first, and the bridge's own checks still decide; `GET /spatial/skills` lists the
+skills and which are ready. Tests: `TestSpatialGrounding.py`,
+`TestSpatialGrounding.mjs`, `TestSpatialGroundingUi.mjs`, and for the skills
+frameworks `TestSkills.py`, `TestSkills.mjs`, `TestSkillsUi.mjs`,
+`TestAiFrameworkPickerUi.mjs`.
 
 ---
 
 ## Motion control
 
 Every move — slider drag, IK send, Home — is planned as a checked route and runs
-through one closed-loop velocity follower. Moving joints are synchronized: the
+through one closed-loop velocity follower. A straight line in joint space, chopped
+into legs by the planner, is flown at one steady speed through its waypoints; a joint
+ahead of the others eases off gently, and stops only at the edge of its checked room.
+Moving joints are synchronized: the
 joint with the longest time to go runs at the throttle's cruise speed and the
 others are slowed to arrive with it, so the arm follows the checked straight
 line between waypoints. Intermediate waypoints are passed without stopping; the
@@ -654,9 +1131,9 @@ its numbers and its simulation are `docs/HandGuide.md`; the code is `back end/Ha
 methods.
 
 - **First, calibrate it once** (the button reads **Calibrate guiding** until then; again from Settings, Hand guiding):
-  about 6 minutes, every joint sweeping slowly through a stretch of its range (each excursion checked against the
-  basket and the cart before anything moves), then the roll and the gripper spun briefly to tell whether a servo with
-  its torque off floats or brakes. Keep clear with a hand ready. It saves `back end/hand_guide_calibration.json` only
+  about 2 minutes, the shoulder, elbow and wrist sweeping slowly through a stretch of their range (each excursion checked
+  against the basket and the cart before anything moves). The wrist roll and the gripper stay still and keep what the last
+  calibration has for them, or built-in values with no friction assist. Keep clear with a hand ready. It saves `back end/hand_guide_calibration.json` only
   if every check passes, and the button says why when not. A changed servo setting or zero pose asks for it again.
 - **Start**: with the arm holding still, press **Hand guide** and keep your hands off for 2 s while it checks that it
   carries the arm. Refused, with the reason, if the servo supply reads under 8.5 V (or the servos disagree by 0.5 V),
@@ -887,8 +1364,10 @@ Python and node lanes side by side. Logs and a summary table go to
 **pass**, **fail**, **timeout**, **recording missing** (below) or **not set up**
 (a CAD check without `Cad/.venv`). A failure is **known** when every check that
 failed is one `KnownFailures` in `RunAllTests.py` lists for that suite by name
-(today TestSelfCalibration's two table mappings and the two 2026-09-28 replays
-below, each with why and who decides): those do not fail the run, a new failing
+(today TestSelfCalibration's two table mappings, the two 2026-09-28 replays
+below and TestLiveJointLimits' wrist roll window, which the committed
+`gui_limits.json` still has around the roll's zero pose, each with why and who
+decides): those do not fail the run, a new failing
 check in the same suite does. A browser suite that fails is run once more and,
 passing then, is reported **flaky** (both logs kept). The run's exit code is 0
 when every suite passed, was known or was flaky.
@@ -927,6 +1406,7 @@ retries a release whose half-second budget a busy PC made it miss (three tries).
 
 | File | Holds |
 |---|---|
+| `back end/Arms.json` | which arm each servo bus adapter drives, by USB serial number, and which arm is the primary one (the only one that connects by itself) |
 | `back end/arm_geometry.json` | measured segment lengths and joint signs |
 | `back end/home_preset.json` | the saved home pose, raw steps per motor |
 | `back end/servo_offset_zeroing_backup.json` | the servos' Position Correction (reg 31) values before they were zeroed on 2026-09-12, plus the measurements that showed velocity mode ignores that register |

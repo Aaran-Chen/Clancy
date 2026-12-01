@@ -1,7 +1,12 @@
-"""Session video is kept 7 days: a pass deletes older video, and nothing else (Aaran, 2026-10-08).
+"""Which files are recorded video, and an old-video pass that runs only by hand (Aaran, 2026-11-17: keep everything).
 
-Only these are deleted, once they are more than KeepDays old by both the time in their name and their last write
-(so a segment still being written, a file copied in recently, or a name that does not read as a time always stays):
+Nothing runs this by itself any more. Until 2026-11-17 the session recorder ran a pass when it started and every hour
+and deleted video older than 7 days (Aaran, 2026-10-08); now every recording is kept as training data, low disk space
+is warned about instead (DiskSpace.py), and a pass runs only when you ask for one, through Prune.py
+(`python Prune.py --what video --older-than <days>`; it lists, and deletes only with --delete) or here with --days.
+
+What a pass may delete, once it is more than Days old by both the time in its name and its last write (so a segment
+still being written, a file copied in recently, or a name that does not read as a time always stays):
   captures/YYYY-MM-DD/recording/video/HHMMSS[_mmm][-n]_<camera>.mp4 and .frames.jsonl
       the session recorder's segments and their frame indexes (SessionRecorder.py)
   captures/YYYY-MM-DD/HHMMSS_mmm[-n]_task.webm (or .mp4, .mkv, .bin) and .json
@@ -19,10 +24,10 @@ images/ and depth/ folders the logs point into, the photos the AI saw, ReviewRec
 outside the captures folder. Only the two places above are looked in (no other subfolder is ever entered), and
 links and junctions are never followed. Every deletion is logged in captures/video_retention.log.
 
-The session recorder runs a pass when it starts and every hour (SessionRecorder.py). By hand:
-  python VideoRetention.py              lists what a pass would delete now (deletes nothing)
-  python VideoRetention.py --delete     deletes it, and logs each file
-      [--root <captures folder>] [--days 7]
+By hand:
+  python VideoRetention.py --days 30           lists what a pass would delete now (deletes nothing)
+  python VideoRetention.py --days 30 --delete  deletes it, and logs each file
+      [--root <captures folder>]
 """
 
 from __future__ import annotations
@@ -39,7 +44,8 @@ from typing import Any, Callable
 
 import LogRotation
 
-KeepDays = 7.0
+# No age is assumed any more: a pass is given its Days by whoever runs it (Prune.py, or --days here).
+KeepDays = None
 LogName = "video_retention.log"
 KeepName = "video_keep.txt"
 LogCapBytes = 2_000_000
@@ -144,11 +150,14 @@ def AppendLog(Root: Path, Lines: list[str]) -> None:
         File.write("".join(Line + "\n" for Line in Lines))
 
 
-def RunRetention(Root: Path, Now: float | None = None, Days: float = KeepDays, Delete: bool = True,
+def RunRetention(Root: Path, Now: float | None = None, Days: float | None = None, Delete: bool = False,
                  Say: Callable[[str], None] | None = None) -> dict[str, Any]:
-    """One pass over Root: deletes (or, with Delete False, lists) the video older than Days, and logs each deletion
-    in Root/video_retention.log. Returns {"checked_at", "kept_after", "deleted": [relative paths], "bytes",
+    """One pass over Root, by hand only: lists (or, with Delete True, deletes) the video older than Days, and logs
+    each deletion in Root/video_retention.log. Days must be given (no default age); Delete is off unless asked for.
+    Returns {"checked_at", "kept_after", "deleted": [relative paths], "bytes",
     "errors": [...], "dry_run"}. Never raises for a file it cannot delete; that is logged and the pass goes on."""
+    if Days is None or not float(Days) >= 0:
+        raise ValueError("a video pass needs its age in days (nothing is deleted by a default age)")
     Now = time.time() if Now is None else float(Now)
     Root = Path(Root)
     Cutoff = Now - Days * 86400.0
@@ -201,7 +210,7 @@ def RunRetention(Root: Path, Now: float | None = None, Days: float = KeepDays, D
 def Main(Arguments: list[str] | None = None) -> int:
     Parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     Parser.add_argument("--root", type=Path, default=None, help="the captures folder (default: back end/captures)")
-    Parser.add_argument("--days", type=float, default=KeepDays)
+    Parser.add_argument("--days", type=float, required=True, help="only video older than this many days")
     Parser.add_argument("--delete", action="store_true", help="delete (without it, only list what would go)")
     Args = Parser.parse_args(Arguments)
     Root = Args.root or DefaultRoot()

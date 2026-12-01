@@ -260,8 +260,9 @@ The same task also switches the session video (`back end/SessionRecorder.py`, bo
 cameras): `src/lib/SessionVideo.ts` tells the dev server when the task starts and
 ends, and every 15 s that it still runs (`POST /session-log/recording`), and the
 recorder records from 5 s before the task to 10 s after it. Between tasks nothing
-is recorded. Both kinds of video are kept 7 days (`back end/VideoRetention.py`);
-see the main README's Session recording.
+is recorded. Both kinds of video are kept for good (since 2026-11-17 nothing is
+deleted by itself; `back end/Prune.py` removes old video by hand, and the bridge
+warns on low disk space); see the main README's Session recording.
 
 ### Model calls: Ollama's native API, thinking off
 
@@ -285,7 +286,13 @@ capped at 1024 tokens (`AiMaxOutputTokens`), and one cut off there is an error,
 never a motion; if thinking is turned on again, that budget must grow.
 
 Opening the page in AI mode sends one empty warm-up call, so the first task does
-not wait for a cold model load (Manual mode loads nothing). A model call has
+not wait for a cold model load (Manual mode loads nothing). After a reply that a
+check-in will follow, the app also warms that check-in's prompt prefix (its
+system prompt and history, ending on the reply, one token out): qwen3.8 is a
+hybrid model, so Ollama's llama-server resumes a cached prompt only from a
+checkpoint near the end of an earlier prompt, and without this every check-in
+re-read its whole ~9000-token prompt (3.0-3.5 s). With it a check-in reads only
+its own ~4300 new tokens (see `docs/HOW_IT_WORKS.txt` STEP 2). A model call has
 120 s and `/locate` 60 s; at the limit the task ends with the reason.
 
 Recommended model: `qwen3.8:27b`, the one the app tries first (`"model"` in
@@ -334,7 +341,7 @@ The full rules are in [docs/HOW_IT_WORKS.txt](docs/HOW_IT_WORKS.txt), section 8.
 | Web app | `127.0.0.1:5181` | `server.port` in `vite.config.ts` (`scripts/run-app.ps1` passes `--port 5181` too) |
 | Python bridge | `127.0.0.1:8000` | `WS_URL` / `API_URL` in `src/App.tsx` |
 | Ollama | `127.0.0.1:11434` (this machine) | `OLLAMA_BASE_URL` / `vite.config.ts` |
-| Session recorder | `127.0.0.1:8002` (this PC only) | started by `vite.config.ts`; video only while an AI task runs, kept 7 days |
+| Session recorder | `127.0.0.1:8002` (this PC only) | started by `vite.config.ts`; video only while an AI task runs, kept for good |
 | Browser test suites | the first free port of `127.0.0.1:5191-5199` | `UiTestLib.mjs`: each suite serves this checkout itself and never reaches the ports above |
 
 Both the web app and the bridge listen on every interface, but only this PC

@@ -39,6 +39,8 @@ await Page.route("**/ollama/**", async Route => {
   }
   if (Url.pathname.endsWith("/api/chat")) {
     const Body = Route.request().postDataJSON();
+    // The check-in prefix warm-up (App.tsx warmAiPromptPrefix): one token, its reply thrown away; not a model ask.
+    if (Body.options?.num_predict === 1 && Body.messages.at(-1)?.role === "assistant") return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "length" } });
     if (Body.messages.length === 0) return Route.fulfill({ json: { done: true, done_reason: "load", message: { role: "assistant", content: "" } } });
     Completions.push(Body);
     if (HoldChat) await new Promise(Resolve => Held.push(Resolve));

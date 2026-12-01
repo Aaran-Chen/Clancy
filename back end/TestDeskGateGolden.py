@@ -25,6 +25,11 @@ Since robot-verified-camera-2026-10-25 a desk in view that disagrees and that th
 rides along as desk_check, as before but for the two changes above. A desk pass may carry a rim record
 (RobotReference.RimRecordKey), left out of the comparison like the shadow.
 
+Since 2026-10-31 (Aaran: grab from the old desk, shelves and anywhere) CheckCapture never compares the desk in view
+with the calibration's: every case is decided by the robot's witnesses (robot_mode "desk_absent"). The desk path is no
+longer compared key for key (TestEveryCaptureIsDecidedByTheRobot): each new verdict is printed against 8f4d27a's, and no
+capture 8f4d27a blocked as camera_moved may now be verified. The notes above are kept as the history of the replay.
+
 Run:  python TestDeskGateGolden.py
 """
 import datetime
@@ -52,6 +57,8 @@ import CameraDrift as CD  # noqa: E402
 import RecordedCaptures as RC  # noqa: E402
 import RobotCameraReference  # noqa: E402
 import RobotReference as RR  # noqa: E402
+import RecordedAlignment  # noqa: E402
+import StockGripperGeometry  # noqa: E402
 from TestRobotReference import ArmFromRaw  # noqa: E402
 
 Root = Path(__file__).resolve().parent
@@ -213,6 +220,9 @@ class DeskGateGoldenTests(unittest.TestCase):
     @classmethod
     def setUpClass(Class):
         RC.Need(*(Captures / Day / "recording" / "grounding.jsonl" for Day in Days), What="the recorded captures of 2026-10-03, 10-04 and 10-06")
+        # Recorded with the stock gripper and CAD alignment v4: the arm poses are replayed on them (RecordedAlignment.py).
+        Class.enterClassContext(StockGripperGeometry.Active())
+        Class.enterClassContext(RecordedAlignment.Active(4))
         Class.Backend = OldBackend()
         if Class.Backend is None:
             raise AssertionError(f"git archive {OldCommit} failed: this replay needs git and that commit of this repo")
@@ -303,43 +313,26 @@ class DeskGateGoldenTests(unittest.TestCase):
                          {Key: Value for Key, Value in Old.items() if Key not in Allowed})
         return "+".join(Kinds) + (": verdict changed" if Verdict(New) != Verdict(Old) else "")
 
-    def TestEveryCaptureWithTheDeskInViewIsUnchanged(Self):
-        Present, Absent, Altered, Differs = 0, {}, {}, {}
+    def TestEveryCaptureIsDecidedByTheRobot(Self):
+        # The desk is never asked (2026-10-31): every case is the robot's verdict, with nothing of the desk path beside it.
+        Table: dict[tuple, int] = {}
         for Case in Self.Cases:
             Old, New = Self.Old[Case["id"]], Self.New[Case["id"]]
             Row = Self.Rows[Case["row"]]
             with Self.subTest(capture=Row["time"], model=Case["model"], arm=Case["arm_key"]):
-                if New.get("robot_mode") == RR.DeskDiffers:
-                    # A desk in view that disagrees, which the cart-move path could not explain (robot-verified-camera-2026-10-25):
-                    # the robot's witnesses decided, the desk path's block (as before, but for the changes named) rides along.
-                    Self.assertTrue(CD._DeskDiffers(New["desk_check"]), New["desk_check"])
-                    Self.assertFalse(Old["ok"])
-                    Self.assertNotEqual(Old.get("tape_check"), "moved")
-                    Self.AssertOnlyTheOcclusionAndRollChanges(Old, Normal(New["desk_check"]))
-                    Differs[(Row["time"][:16], Case["model"], Case["arm_key"])] = (New["robot_check"], New.get("tape_error_cm"), New.get("rim_check"))
-                elif New.get("alignment_source") == "robot":
-                    # The calibrated desk out of view: the old result rides along unchanged as desk_check.
-                    Self.assertEqual(Normal(New["desk_check"]), Old)
-                    Self.assertFalse(Old["ok"])
-                    Self.assertNotEqual(Old.get("error_code"), "camera_moved")
-                    Absent[(Row["time"][:16], Case["model"], Case["arm_key"])] = (New["robot_check"], New.get("tape_error_cm"))
-                else:
-                    Changed = Self.AssertOnlyTheOcclusionAndRollChanges(Old, Normal(New))
-                    if Changed:
-                        Altered[Changed] = Altered.get(Changed, 0) + 1
-                    Self.assertIn(RR.ShadowKey, New)
-                    Present += 1
-        # As live, exactly the recorded no-desk captures go to the robot. (On the desk the calibration was fitted
-        # on, before the 2026-10-03 cart move, a capture may see too little of it as well; checked the same way.)
-        Self.assertEqual({Clock for Clock, ModelKey, _ in Absent if ModelKey == "live"}, NoDeskCaptures, Absent)
-        print(f"  {len(Self.Rows)} captures, {len(Self.Cases)} cases: {Present} with the desk deciding, as before key for key but for the changes named; "
-              f"{len(Absent)} with no calibrated desk in view; changed as occluded-desk-check-2026-10-22 means to: {Altered}")
-        print("  no calibrated desk in view:")
-        for (Clock, ModelKey, ArmKey), (Verdict, Error) in sorted(Absent.items()):
-            print(f"    {Clock}Z  {ModelKey:6s} {ArmKey:16s} -> {Verdict}" + (f" (tape {Error} cm)" if Error is not None else ""))
-        print(f"  a desk in view that disagrees, decided by the robot: {len(Differs)}")
-        for (Clock, ModelKey, ArmKey), (Verdict, Error, Rim) in sorted(Differs.items()):
-            print(f"    {Clock}Z  {ModelKey:6s} {ArmKey:16s} -> {Verdict} (tape {Error} cm, rim {Rim})")
+                Self.assertEqual((New["alignment_source"], New["robot_mode"]), ("robot", RR.DeskAbsent), New)
+                for Key in ("desk_check", RR.ShadowKey, RR.RimRecordKey, CD.RemeasuredKey, "desk_remeasured"):
+                    Self.assertNotIn(Key, New)
+                Self.assertIn(New["robot_check"], ("verified", "assumed", "moved", "unverified", "failed"))
+                # A capture the old gate blocked as a moved camera is verified now only on the rim's word, which overrules the
+                # tape within its limits (2026-11-01: 2026-10-06 23:01, the real head turn, is one).
+                if Old.get("error_code") == "camera_moved" and New["robot_check"] == "verified":
+                    Self.assertEqual((New["robot_witnesses"], New["rim_check"]), (["rim"], "ok"), (Old, New))
+                Key = (Case["model"], Case["arm_key"], "pass" if Old["ok"] else Old.get("error_code"), New["robot_check"])
+                Table[Key] = Table.get(Key, 0) + 1
+        print(f"  {len(Self.Rows)} captures, {len(Self.Cases)} cases, all decided by the robot; 8f4d27a's verdict -> the robot's:")
+        for (ModelKey, ArmKey, OldVerdict, NewVerdict), Count in sorted(Table.items()):
+            print(f"    {ModelKey:6s} {ArmKey:16s} {OldVerdict:24s} -> {NewVerdict:9s} {Count}")
 
     def TestTheLiveReplayMatchesWhatTheBridgeRecorded(Self):
         # With the arm as recorded, the old code reproduces the camera_check each locate recorded (where the
@@ -363,9 +356,10 @@ class DeskGateGoldenTests(unittest.TestCase):
         for Case in Self.Cases:
             Row = Self.Rows[Case["row"]]
             if (Case["model"], Case["arm_key"]) == ("live", "recorded") and Row["time"][:16] in NoDeskCaptures:
-                Verdicts[Row["time"][:16]] = (Self.New[Case["id"]]["robot_check"], Self.New[Case["id"]].get("tape_error_cm"))
+                Verdicts[Row["time"][:16]] = (Self.New[Case["id"]]["robot_check"], Self.New[Case["id"]].get("tape_error_cm"), Self.New[Case["id"]].get("tape_check"))
         Self.assertEqual(Verdicts["2026-10-06T15:01"][0], "verified")
-        Self.assertEqual(Verdicts["2026-10-06T23:01"][0], "moved")
+        # The tape reads 23:01's head turn as moved; the rim within its limits overrules it (2026-11-01).
+        Self.assertEqual((Verdicts["2026-10-06T23:01"][0], Verdicts["2026-10-06T23:01"][2]), ("verified", "moved"))
         print(f"  no-desk captures, as recorded: {Verdicts}")
 
 

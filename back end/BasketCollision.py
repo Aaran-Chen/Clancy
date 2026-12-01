@@ -31,6 +31,7 @@ import time as Time
 from pathlib import Path
 
 import numpy as Np
+import ArmSurface
 import CadKinematics as Cad
 import BasketSurface
 import SceneSafety
@@ -139,6 +140,116 @@ def BoxesOverlap(Center, Rotation, Half, Bounds, Padding=0.0):
     return True
 
 
+def OrientedOverlap(Center, Rotation, Half, OtherCenter, OtherRotation, OtherHalf, Padding=0.0):
+    """OBB/OBB separating-axis test: BoxesOverlap in the second box's own frame, where it is axis-aligned (Padding grows
+    it along its own axes)."""
+    Turn = OtherRotation.T
+    return BoxesOverlap(Turn @ (Np.asarray(Center, dtype=float) - OtherCenter), Turn @ Rotation, Half,
+                        Np.array([-OtherHalf, OtherHalf]), Padding)
+
+
+def OrientedItem(Item):
+    """An OtherArmBoxes entry as (label, centre, rotation, half size, bounds): its oriented box when it has one ("box": an
+    arm link) and its axis-aligned "bounds", or the bounds alone as the box (a solid: the desk, the bottle; bounds None)."""
+    Label = str(Item.get("label", "other arm"))
+    Bounds = Np.array(Item["bounds"], dtype=float)
+    Box = Item.get("box")
+    if Box is None:
+        return Label, Bounds.mean(axis=0), Np.eye(3), (Bounds[1] - Bounds[0]) / 2, None
+    return (Label, Np.array(Box["center"], dtype=float), Np.array(Box["rotation"], dtype=float),
+            Np.array(Box["half"], dtype=float), Bounds)
+
+
+def OtherArmOverlap(Entry, Center, Rotation, Half, Padding=0.0):
+    """Whether a box meets an OrientedItem entry. A link of the other arm lies in its oriented box and in its axis-aligned
+    bound (each grown by its padding: neither holds the other at the corners), so in both: a box meets it only if it
+    meets both."""
+    _, Middle, Turn, Size, Bounds = Entry
+    if not OrientedOverlap(Center, Rotation, Half, Middle, Turn, Size, Padding):
+        return False
+    return Bounds is None or BoxesOverlap(Center, Rotation, Half, Bounds, Padding)
+
+
+SceneBoxInsetCm = 1.5
+
+
+def MountShift(Side, OtherSide):
+    """The offset (cm) from Side's model frame to OtherSide's: their pan axes' difference (CollisionModel.json Mounts)."""
+    return Np.array(Model["Mounts"][OtherSide]["PanCm"], dtype=float) - Np.array(Model["Mounts"][Side]["PanCm"], dtype=float)
+
+
+def PeerArmEntry(Geometry, Angles, OtherSide, Label="other arm"):
+    """A Frame["PeerArms"] entry: the other arm where it stands (its geometry and zero pose, joint angles, mount), which
+    CollisionWorld checks CAD-exact (ArmSurface.PeerArm). Plain data: the route check workers rebuild the world from it."""
+    return {"label": str(Label), "geometry": Geometry, "angles": {Name: float(Angles[Name]) for Name in Names},
+            "side": str(OtherSide)}
+
+
+class NoSurface:
+    """A surface nothing meets (NearMissWorld: the other arm's padded boxes alone)."""
+
+    @staticmethod
+    def Overlaps(Center, Rotation, Half, Padding=0.0):
+        return False
+
+
+def NearMissWorld(Geometry, Frame, Boxes):
+    """A world holding only Boxes (OtherArmBoxes entries: the other arm's link boxes grown by how far it may settle, the
+    check that refused moves before 2026-11-18), against the arm and the object it holds (SceneCarried): no basket, body,
+    scene obstacle, CAD other arm or rearward limit. A route that
+    certifies in the real world but not here passes the other arm closer than that padding: a near miss, which warns and
+    may coast the other arm (bridge_server PeerNearMiss), never refuses."""
+    Frame = {Key: Value for Key, Value in Frame.items()
+             if Key not in ("OtherArmBoxes", "PeerArms", "SceneObstacles", "SceneFree")}
+    Frame["OtherArmBoxes"] = list(Boxes)
+    World = CollisionWorld(Geometry, Frame)
+    World.Surface = World.BodySurface = NoSurface
+    World.MountReason = None
+    World.MinimumY = -Math.inf
+    return World
+
+
+def OtherArmBoxes(Geometry, Angles, Side, OtherSide, MotionDegrees=0.0, Label="other arm"):
+    """The other arm's link boxes at Angles (its own geometry and zero pose, mounted at OtherSide), as axis-aligned boxes
+    in the model frame of the arm mounted at Side, for that arm's CollisionWorld (Frame["OtherArmBoxes"]).
+
+    Since 2026-11-18 the other arm itself is checked CAD-exact (Frame["PeerArms"], ArmSurface.PeerArm): these padded
+    boxes only find a near miss (NearMissWorld). Frame["OtherArmBoxes"] still carries the bottle demo's solids.
+
+    Two arms on one cart (2026-11-17): each arm's routes are checked against where the other one stands. Both mounts face
+    the cart's front, so the two model frames differ by the mounts' pan offset alone (CollisionModel.json Mounts). Each
+    box encloses its CAD box over every pose within MotionDegrees of Angles on every joint (MotionRadii, as the route
+    checks pad a moving box), so the other arm may sag or settle that far and still be inside it; the bridge stops a route
+    whose other arm moves further (BridgeController.PeerMovedReason). MotionDegrees: one figure for every joint, or
+    {joint: degrees}.
+
+    Each entry carries the box as it lies ("box": centre, rotation, half size grown by the padding: every point of the
+    link moves less than the padding, so the grown box holds it), and its
+    axis-aligned bound ("bounds"): CollisionWorld takes the link to be in both (OtherArmOverlap). The axis-aligned bound
+    of a slanted gripper alone is several times its size (2026-11-18: the
+    right gripper holding a bottle up to the left arm covered 27 x 26 x 23 cm), which kept the two grippers too far
+    apart for any work together."""
+    Links, _ = Cad.Forward(Geometry, Angles)
+    Shift = Np.array(Model["Mounts"][OtherSide]["PanCm"], dtype=float) - Np.array(Model["Mounts"][Side]["PanCm"], dtype=float)
+    if isinstance(MotionDegrees, dict):
+        Motion = Np.array([float(MotionDegrees.get(Name, 0.0)) for Name in Names]) * Degrees
+    else:
+        Motion = Np.full(len(Names), float(MotionDegrees) * Degrees)
+    Out = []
+    for Box in Model["ArmBoxes"]:
+        Bounds = Np.array(Box["BoundsCm"], dtype=float)
+        Corners = Np.array(list(Itertools.product(*zip(Bounds[0], Bounds[1]))))
+        Transform = Links[Box["Link"]]
+        World = Corners @ Transform[:3, :3].T + Transform[:3, 3] + Shift
+        Radii = CollisionWorld.MotionRadii(Box["Link"], float(Np.max(Np.linalg.norm(Corners, axis=1))))
+        Pad = float(Radii @ Motion)
+        Out.append({"label": f"{Label} ({Box['Name'].split('__')[0].replace('_', ' ')})",
+                    "bounds": [(World.min(axis=0) - Pad).tolist(), (World.max(axis=0) + Pad).tolist()],
+                    "box": {"center": (Transform[:3, :3] @ Bounds.mean(axis=0) + Transform[:3, 3] + Shift).tolist(),
+                            "rotation": Transform[:3, :3].tolist(), "half": ((Bounds[1] - Bounds[0]) / 2 + Pad).tolist()}})
+    return Out
+
+
 class CollisionWorld:
     def __init__(Self, Geometry, Frame):
         Side = Frame.get("RobotFrame", {}).get("ControlledArm", "Right")
@@ -148,10 +259,18 @@ class CollisionWorld:
         Self.Bounds = BasketBounds(Frame)
         Self.Surface = Surfaces[Side]
         Self.BodySurface = BodySurfaces[Side]
+        # The other arm where it stands (PeerArms; only while both arms are connected): its CAD, exact, like the basket
+        # and the body (ArmSurface.PeerArm, no padding), which no relief for a held object or a measured scene's inset
+        # ever shrinks. OtherArmBoxes: solids given as boxes (the bottle demo's bottle and desk; NearMissWorld's padded
+        # boxes of the other arm).
+        Self.Peers = [ArmSurface.PeerArm(Item["geometry"], Item["angles"], MountShift(Side, Item["side"]), Item["label"])
+                      for Item in Frame.get("PeerArms", ())]
+        Self.OtherArm = [OrientedItem(Item) for Item in Frame.get("OtherArmBoxes", ())]
         Items = Frame.get("SceneObstacles", [])
         Self.SceneObstacles = [(str(Item.get("label", "measured scene obstacle")), Bounds)
                                for Item, Bounds in zip(Items, SceneSafety.ModelBoundsList(Items, Frame))]
         Carried = Frame.get("SceneCarried")
+        Self.Carrying = bool(Carried)
         Self.SceneFree = SceneSafety.ModelBoundsList(Frame["SceneFree"], Frame) if "SceneFree" in Frame else None
         Self.IndexScene()
         Self.MinimumY = (Model["RearwardLimit"]["MinimumDisplayYCm"]
@@ -232,11 +351,24 @@ class CollisionWorld:
             Link = Joint["Parent"]
         return Radii
 
-    def ObstacleReason(Self, Center, Rotation, Half, Padding=0.0):
+    def HoldingBox(Self, Name, Link):
+        """Whether a box is the held object or the gripper holding it, which scene cells do not stop (BoxReason)."""
+        return getattr(Self, "Carrying", False) and (Name == "held object" or Link in ("gripper_link", "moving_jaw_so101_v1_link"))
+
+    def ObstacleReason(Self, Center, Rotation, Half, Padding=0.0, Scene=True):
         if Self.Surface.Overlaps(Center, Rotation, Half, Padding):
             return "basket"
         if Self.BodySurface.Overlaps(Center, Rotation, Half, Padding):
             return "robot body or camera head"
+        for Peer in getattr(Self, "Peers", ()):
+            Part = Peer.Overlaps(Center, Rotation, Half, Padding)
+            if Part:
+                return Part
+        for Entry in getattr(Self, "OtherArm", ()):
+            if OtherArmOverlap(Entry, Center, Rotation, Half, Padding):
+                return Entry[0]
+        if not Scene:
+            return None
         Obstacles = Self.SceneObstacles
         for Index in Self.SceneCandidates(Center, Rotation, Half, Padding):
             Label, Bounds = Obstacles[Index]
@@ -255,7 +387,7 @@ class CollisionWorld:
             return RearwardReason
         return None
 
-    def SweptObstacleReason(Self, Center, Half, Radii, Transform, Frames, Motion):
+    def SweptObstacleReason(Self, Center, Half, Radii, Transform, Frames, Motion, Scene=True):
         """Refine coarse contact with the directions joints can actually move.
 
         Both envelopes contain every pose in the interval. Either can prove
@@ -274,11 +406,37 @@ class CollisionWorld:
                 if not Surface.Overlaps(*Envelope, Model["ClearanceCm"]):
                     continue
             return Reason
-        return Self.SweptSceneReason(Center, Half, Radii, Transform, Frames, Motion)
+        for Peer in getattr(Self, "Peers", ()):
+            # The other arm's CAD as the basket's surface: the coarse padded box first, the motion envelope decides.
+            Part = Peer.Overlaps(WorldCenter, Transform[:3, :3], Half, Padding)
+            if not Part:
+                continue
+            if Np.any(Motion):
+                if Envelope is None:
+                    Envelope = BoxEnvelope(Center, Half, Radii, Transform, Frames, Motion)
+                Part = Peer.Overlaps(*Envelope, Model["ClearanceCm"])
+                if not Part:
+                    continue
+            return Part
+        for Entry in getattr(Self, "OtherArm", ()):
+            # As a measured scene's boxes (SweptSceneReason), with the link box at its full size and for a held object too.
+            if not OtherArmOverlap(Entry, WorldCenter, Transform[:3, :3], Half, Padding):
+                continue
+            if Np.any(Motion):
+                if Envelope is None:
+                    Envelope = BoxEnvelope(Center, Half, Radii, Transform, Frames, Motion)
+                if not OtherArmOverlap(Entry, *Envelope, Model["ClearanceCm"]):
+                    continue
+            return Entry[0]
+        return Self.SweptSceneReason(Center, Half, Radii, Transform, Frames, Motion) if Scene else None
 
     def SweptSceneReason(Self, Center, Half, Radii, Transform, Frames, Motion):
         if not Self.SceneObstacles:
             return None  # Nothing to meet (the loop below would find nothing): every check without a scene.
+        # The link boxes enclose their parts loosely (the moving jaw's is 4.8 cm thick, the jaw about 2): against what the
+        # camera saw, each is taken SceneBoxInsetCm in (2026-11-01: the box, not the jaw, met the cabinet's corner on the
+        # way to the pill bottle, and the route was refused). The app's planner holds the gripper's own shape clear.
+        Half = Np.maximum(Half - SceneBoxInsetCm, 0.0)
         WorldCenter = Transform[:3, :3] @ Center + Transform[:3, 3]
         Padding = Model["ClearanceCm"] + float(Radii @ Motion)
         Envelope = None
@@ -366,14 +524,19 @@ class CollisionWorld:
             Unknown = Self.SceneCoverageReason(Center, Half, Radii, Transform, Frames, Motion)
             if Unknown:
                 return Unknown
-        # Relief may not shrink an arm/held-object box through a measured shelf.
-        if Self.SceneObstacles:
+        # Relief may not shrink an arm box through a measured shelf. Holding an object, the gripper's own parts and the held
+        # box stand against what stood around it: the jaw on the pill bottle already brushes the book's edge beside it, the
+        # box, square to the gripper, tips corners through the surface the object stood on, and it only rises and draws
+        # back from there (2026-11-01: real plans could not start their retreat with the bottle in the jaws). The app's
+        # planner checks where the object is carried; the rest of the arm is still checked here.
+        Holding = Self.HoldingBox(Name, Link)
+        if Self.SceneObstacles and not Holding:
             Reason = Self.SweptSceneReason(Center, Half, Radii, Transform, Frames, Motion)
             if Reason:
                 return f"{Name.split('__')[0].replace('_', ' ')} could contact the {Reason}"
         if Inset and Index in Inset:
             Half = Np.maximum(Half - Inset[Index], 0.0)
-        Reason = Self.SweptObstacleReason(Center, Half, Radii, Transform, Frames, Motion)
+        Reason = Self.SweptObstacleReason(Center, Half, Radii, Transform, Frames, Motion, not Holding)
         if Reason:
             return f"{Name.split('__')[0].replace('_', ' ')} could contact the {Reason}"
         return None
@@ -467,7 +630,7 @@ class CollisionWorld:
         for Index, (Name, Link, Center, Half, _) in enumerate(Self.Boxes):
             Transform = Links[Link]
             Place = (Transform[:3, :3] @ Center + Transform[:3, 3], Transform[:3, :3])
-            Overlaps = lambda Shrink: Self.ObstacleReason(*Place, Np.maximum(Half - Shrink, 0.0), Model["ClearanceCm"])
+            Overlaps = lambda Shrink: Self.ObstacleReason(*Place, Np.maximum(Half - Shrink, 0.0), Model["ClearanceCm"], not Self.HoldingBox(Name, Link))
             if not Overlaps(0.0):
                 continue
             Reason = Overlaps(ContactReliefMaximumCm)

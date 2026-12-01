@@ -1,16 +1,22 @@
-"""Size-capped logs with a few old ones kept (2026-10-07 audit 2 M4: a 337 MB bridge access log, a 102 MB camera SDK log).
+"""Logs rolled over at a size, every old one kept: nothing is ever deleted or cut (Aaran, 2026-11-17).
 
-RotateLog(Log, CapBytes, Keep): once Log is larger than CapBytes, the old logs move up one (name.1.log becomes
-name.2.log, ...; the one past Keep is deleted) and Log becomes name.1.log. A log larger than the cap is cut to its
-last CapBytes, from the start of a line, so no log kept is ever larger than the cap. The numbers go before the
-extension, as the Orbbec SDK names its own (OrbbecSDK.log.txt -> OrbbecSDK.log.1.txt), so .log files stay .log.
+RotateLog(Log, CapBytes): once Log is larger than CapBytes (or, with Always, once it is not empty), it is renamed to
+name.<YYYYMMDD-HHMMSS>.log (the time it was rotated; "-1", "-2" when that name is taken) and the program that opens
+Log next starts a fresh one. The old ones all stay. Until 2026-11-17 only the last three were kept and a log over the
+cap was cut to its newest lines (audit 2 M4: a 337 MB bridge access log); the access log no longer gets the polls
+that made it grow (bridge_server.RoutinePollFilter), and low disk space is warned about instead (DiskSpace.py).
+Old logs are removed only by hand: `python Prune.py --what logs --older-than <days> --delete`.
+
+The stamp goes before the extension, as the Orbbec SDK names its own (OrbbecSDK.log.txt -> OrbbecSDK.log.<stamp>.txt),
+so .log files stay .log. Logs rotated before 2026-11-17 are named name.1.log, name.2.log, ... and are left as they are.
 
 Run it before a program opens the log for writing: Windows cannot rename a log another process holds open, and
 RotateLog then leaves everything as it was and says so ("busy").
 
-  python LogRotation.py <log> [<log> ...] [--cap-mb 20] [--keep 3] [--always]
-      the launchers, before they start the bridge. --always keeps any log that is not empty, whatever its size: for
-      the PowerShell launchers, whose Start-Process empties the log it writes to.
+  python LogRotation.py <log> [<log> ...] [--cap-mb 20] [--always]
+      the launchers, before they start the bridge. --always rotates any log that is not empty, whatever its size: for
+      the PowerShell launchers, whose Start-Process empties the log it writes to. (--keep is still accepted, and
+      ignored: every old log is kept.)
 """
 
 from __future__ import annotations
@@ -18,20 +24,32 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from pathlib import Path
 
 
 def RotatedName(Log: Path, Number: int) -> Path:
-    """name.log -> name.<Number>.log; OrbbecSDK.log.txt -> OrbbecSDK.log.<Number>.txt."""
+    """name.log -> name.<Number>.log: how logs were numbered before 2026-11-17 (still found beside the new ones)."""
     return Log.with_name(f"{Log.stem}.{Number}{Log.suffix}")
 
 
-def RotateLog(Log: Path | str, CapBytes: int, Keep: int = 3, Always: bool = False) -> str:
+def ArchiveName(Log: Path, When: float | None = None) -> Path:
+    """name.log -> name.<YYYYMMDD-HHMMSS>.log, or name.<stamp>-<n>.log when that is taken (never an existing file)."""
+    Stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() if When is None else When))
+    for Count in range(10000):
+        Candidate = Log.with_name(f"{Log.stem}.{Stamp}{f'-{Count}' if Count else ''}{Log.suffix}")
+        if not Candidate.exists():
+            return Candidate
+    raise OSError(f"no free archive name for {Log.name} at {Stamp}")
+
+
+def RotateLog(Log: Path | str, CapBytes: int, Keep: int | None = None, Always: bool = False,
+              When: float | None = None) -> str:
     """Rotate Log when it is over CapBytes (or, with Always, when it is not empty). Returns what happened: "missing",
-    "kept" (small enough), "rotated", "cut" (rotated, and its oldest part dropped to fit the cap) or "busy: <why>"
-    (another process holds it open; nothing changed). Never raises."""
+    "kept" (small enough), "rotated" (renamed whole to ArchiveName) or "busy: <why>" (another process holds it open;
+    nothing changed). Keep is ignored (every rotated log is kept). Never deletes anything, never raises."""
+    del Keep  # kept for the callers that still pass it: nothing is deleted any more
     Log = Path(Log)
-    Keep = max(1, int(Keep))
     try:
         Size = Log.stat().st_size
     except FileNotFoundError:
@@ -40,52 +58,22 @@ def RotateLog(Log: Path | str, CapBytes: int, Keep: int = 3, Always: bool = Fals
         return f"busy: {Exc}"
     if Size == 0 or (Size <= CapBytes and not Always):
         return "kept"
-    # Moved aside first: a log another process holds open cannot be renamed, and then nothing else changes either.
-    Aside = Log.with_name(Log.name + ".rotating")
     try:
-        os.replace(Log, Aside)
+        os.rename(Log, ArchiveName(Log, When))  # rename, not replace: an archive is never overwritten
     except OSError as Exc:
         return f"busy: {Exc}"
-    try:
-        RotatedName(Log, Keep).unlink(missing_ok=True)
-        for Number in range(Keep - 1, 0, -1):
-            Older = RotatedName(Log, Number)
-            if Older.exists():
-                os.replace(Older, RotatedName(Log, Number + 1))
-        First = RotatedName(Log, 1)
-        if Size <= CapBytes:
-            os.replace(Aside, First)
-            return "rotated"
-        with open(Aside, "rb") as File:
-            File.seek(Size - CapBytes)
-            Tail = File.read()
-        LineStart = Tail.find(b"\n") + 1
-        if 0 < LineStart < len(Tail):
-            Tail = Tail[LineStart:]
-        Temporary = First.with_name(First.name + ".tmp")
-        Temporary.write_bytes(Tail)
-        os.replace(Temporary, First)
-        Aside.unlink()
-        return "cut"
-    except OSError as Exc:
-        # Put the log back where its program looks for it rather than lose it.
-        if Aside.exists() and not Log.exists():
-            try:
-                os.replace(Aside, Log)
-            except OSError:
-                pass
-        return f"busy: {Exc}"
+    return "rotated"
 
 
 def Main(Arguments: list[str] | None = None) -> int:
     Parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     Parser.add_argument("logs", nargs="+", type=Path)
     Parser.add_argument("--cap-mb", type=float, default=20.0)
-    Parser.add_argument("--keep", type=int, default=3)
-    Parser.add_argument("--always", action="store_true", help="keep any log that is not empty, whatever its size")
+    Parser.add_argument("--keep", type=int, default=None, help="ignored: every old log is kept (accepted for old launchers)")
+    Parser.add_argument("--always", action="store_true", help="rotate any log that is not empty, whatever its size")
     Args = Parser.parse_args(Arguments)
     for Log in Args.logs:
-        Result = RotateLog(Log, int(Args.cap_mb * 1e6), Args.keep, Args.always)
+        Result = RotateLog(Log, int(Args.cap_mb * 1e6), Always=Args.always)
         if Result not in ("missing", "kept"):
             print(f"{Log}: {Result}", file=sys.stderr if Result.startswith("busy") else sys.stdout)
     return 0

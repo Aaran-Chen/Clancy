@@ -326,39 +326,50 @@ Test('an absolute descent onto an [UNRELIABLE] task object is refused; a hover a
   Assert.equal(Api.UnreliableTargetReason(Api.modelPointFromDisplayPoint({ x: 5, y: 30, z: 5 }), true, Unreliable), null);
 });
 
-Test('the validator refuses a target_cm descent onto an [UNRELIABLE] task object, but not a hover above it or a relative step', () => {
+Test('the validator warns about a target_cm descent onto an [UNRELIABLE] task object (never refuses it), but not a hover above it or a relative step', () => {
   const Unreliable = { ...Ok.objects[0], x: -5, y: 35 };
   const Validate = Motion => {
     const Parsed = App.ParseResponse(JSON.stringify({ task_status: 'continue', motion_proposal: Motion }), App.HomeTarget, App.Servos);
     Assert.ok(Parsed.motion, JSON.stringify(Motion));
     return App.Validate(Parsed.motion, 'up', App.Servos, [Unreliable]);
   };
+  // 2026-11-08: an [UNRELIABLE] measurement is a camera estimate: the descent is a warning on the approval card, never
+  // a refusal (an issue). The IK's own refusal of the same unsnapped target at -60 deg (a little too far) stands, the only issue.
   for (const Target of [{ x: -5, y: 35, z: 6 }, { x: -4.2, y: 36, z: 8 }]) {
     const Result = Validate({ target_cm: Target });
     Assert.equal(Result.possible, false, JSON.stringify(Target));
-    Assert.ok(Result.issues.some(Issue => /\[UNRELIABLE\] eraser/.test(Issue)), Result.issues.join('; '));
+    Assert.equal(Result.issues.length, 1, Result.issues.join('; '));
+    Assert.match(Result.issues[0], /^At wrist -60 deg the arm is [\d.]+ cm too short to reach that point\.$/);
+    Assert.ok(Result.warnings.some(Warning => /\[UNRELIABLE\] eraser/.test(Warning)), Result.warnings.join('; '));
   }
   // Only Z given keeps the tip's X/Y, a relative step is checked in the next image, and X/Y alone keeps the
   // home height, a hover well above the object's top: none of them descends onto the object.
   const Home = Api.mirrorDisplayPoint(App.HomeTarget);
   Assert.ok(Home.z >= 5.2 + 3, `home Z ${Home.z} is a hover height`);
   for (const Motion of [{ target_cm: { z: 6 } }, { move_delta_cm: { left: -5 - Home.x, farther: 35 - Home.y, up: 0 } }, { target_cm: { x: -5, y: 35 } }]) {
-    Assert.ok(!Validate(Motion).issues.some(Issue => /UNRELIABLE/.test(Issue)), JSON.stringify(Motion));
+    const Result = Validate(Motion);
+    Assert.ok(![...Result.issues, ...Result.warnings].some(Issue => /UNRELIABLE/.test(Issue)), JSON.stringify(Motion));
   }
   // As the app runs it, snapped first: no wrist pitch given, the preferred -60 deg or the nearest the arm holds there (2026-10-03).
   const Reliable = App.ParseResponse(JSON.stringify({ task_status: 'continue', motion_proposal: { target_cm: { x: -5, y: 35, z: 6 } } }), App.HomeTarget, App.Servos).motion;
   const Snapped = App.ApplySnap(Reliable, App.SnapAiTarget(App.SnapInput(Reliable, App.Servos, 'up', undefined, [])));
   Assert.equal(App.Validate(Snapped, 'up', App.Servos, [{ ...Unreliable, extrapolated: false }]).possible, true, 'A reliable measurement is a valid target');
+  // The same snapped descent onto the [UNRELIABLE] one: possible, with the warning for the human.
+  const Warned = App.Validate(Snapped, 'up', App.Servos, [Unreliable]);
+  Assert.equal(Warned.possible, true, Warned.issues.join('; '));
+  Assert.ok(Warned.warnings.some(Warning => /\[UNRELIABLE\] eraser/.test(Warning)), Warned.warnings.join('; '));
 });
 
 Test('the [UNRELIABLE] descent rule guards every unreliable object in the frame, not only the matched task object', () => {
   // 16:10: a typo named no located object, so the rule never ran; the target descended onto the unreliable one.
+  // 2026-11-08: the rule warns the human on the approval card; it no longer refuses.
   const Other = { ...Ok.objects[0], label: 'small black object', x: -5, y: 35 };
   const Motion = App.ParseResponse(Reply({ target_cm: { x: -5, y: 35, z: 1 } }), App.HomeTarget, App.Servos).motion;
   const Result = App.Validate(Motion, 'up', App.Servos, [{ ...Ok.objects[1] }, Other]);
-  Assert.equal(Result.possible, false);
-  Assert.ok(Result.issues.some(Issue => /descends onto the \[UNRELIABLE\] small black object measurement/.test(Issue)), Result.issues.join(' | '));
-  Assert.ok(!App.Validate(Motion, 'up', App.Servos, [{ ...Other, extrapolated: false }]).issues.some(Issue => /UNRELIABLE/.test(Issue)));
+  Assert.equal(Result.possible, true, Result.issues.join(' | '));
+  Assert.ok(Result.warnings.some(Warning => /descends onto the \[UNRELIABLE\] small black object measurement/.test(Warning)), Result.warnings.join(' | '));
+  const Reliable = App.Validate(Motion, 'up', App.Servos, [{ ...Other, extrapolated: false }]);
+  Assert.ok(![...Reliable.issues, ...Reliable.warnings].some(Issue => /UNRELIABLE/.test(Issue)));
 });
 
 Test('one thing changes per motion: a restated servo is ignored, two changing ones or a tip move with a gripper change are refused', () => {
@@ -443,6 +454,86 @@ Test('a wrist-only correction at the same point is a new motion, not a repeat of
   Assert.equal(Api.RepeatsLastTarget(null, First), false);
 });
 
+Test('2026-11-14 07:01: the hover the bridge stopped 3.9 cm short may be asked for again (a retry); a motion that got nowhere, or stops there twice, is still a repeat', () => {
+  // "Grab the tube thing", motion 1: open to 80% and go to the hover point X -8.5, Y 39.5, Z 5.5, wrist -39.8. The bridge
+  // stopped the route (bridge_events.jsonl 15:01:46.396 motion_abort "Route stopped, holding: wrist_flex torque dropped and
+  // was re-asserted") with the tip at X -9.0, Y 37.2, Z 8.6: "the tip moved 16.1 cm ... and is now 3.9 cm from that motion's
+  // target". The NEXT STEP asked for the hover again, the model copied it, and the task ended: "the AI proposed X -8.5,
+  // Y 39.5, Z 5.5, wrist -39.8 again, the same target as its previous motion."
+  const Model = Point => Api.modelPointFromDisplayPoint(Point), Gap = (A, B) => Math.hypot(A.x - B.x, A.y - B.y, A.z - B.z);
+  const Hover = { ...Model({ x: -8.5, y: 39.5, z: 5.5 }), wristPitch: -39.8 };
+  const Start = Model({ x: -15.2, y: 22.4, z: 7.5 }), Stopped = Model({ x: -9.0, y: 37.2, z: 8.6 });
+  const Abort = Api.ReadBridgeEvent({ kind: 'motion_abort', reason: 'Route stopped, holding: wrist_flex torque dropped and was re-asserted; the motion stopped where it is', t: 1794668506.396 });
+  Assert.deepEqual(Abort, { Kind: 'motion_abort', T: 1794668506.396 });
+  Assert.equal(Api.ReadBridgeEvent(null), null);
+  Assert.equal(Api.ReadBridgeEvent({ kind: 'motion_abort' }), null);
+  Assert.equal(Api.BridgeStoppedSince(null, Abort), true);
+  Assert.equal(Api.BridgeStoppedSince(Abort, Abort), false, 'the abort of an earlier motion is not this one\'s');
+  Assert.equal(Api.BridgeStoppedSince(Abort, { ...Abort, T: Abort.T + 30 }), true);
+  Assert.equal(Api.BridgeStoppedSince(null, { Kind: 'grasp_hold', T: 1794668660.09 }), false);
+  Assert.equal(Api.BridgeStoppedSince(null, null), false);
+  const Offered = Api.MarkFinalTarget(Hover);
+  Assert.equal(Api.RepeatsLastTarget(Offered, Hover), true, 'before its check-in (and as the task read it that day) the same target is a repeat');
+  // The check-in's readings of that motion: the tip came 16 cm nearer the target and stopped 3.9 cm short of it.
+  Assert.ok(Math.abs(Gap(Stopped, Hover) - 3.9) < 0.05 && Gap(Start, Hover) > 18);
+  const Short = Api.MarkStoppedShort(Offered, { Target: Hover, FromCm: Gap(Start, Hover), OffCm: Gap(Stopped, Hover), BridgeStopped: true });
+  Assert.equal(Api.RepeatsLastTarget(Short, Hover), false, 'asking for the hover again is a retry');
+  Assert.equal(Api.RepeatsLastTarget(Api.MarkStoppedShort(Offered, { Target: Hover, FromCm: Gap(Start, Hover), OffCm: Gap(Stopped, Hover) }), Hover), false,
+    'by the tip\'s progress alone, whether or not the bridge\'s abort was read');
+  Assert.equal(Api.RepeatShortNote(Short), ' That motion stopped 3.9 cm short of it.');
+  // The retry arrives (0.3 cm off): the hover asked for a third time is the model repeating itself.
+  const Retried = Api.MarkFinalTarget(Hover, Short);
+  Assert.deepEqual(Retried, Offered);
+  Assert.equal(Api.RepeatsLastTarget(Api.MarkStoppedShort(Retried, { Target: Hover, FromCm: 3.9, OffCm: 0.3 }), Hover), true);
+  Assert.equal(Api.RepeatShortNote(Retried), '');
+  // Within the arrival limit (1.5 cm) it arrived, as the check-in takes it (AppPlannedSteps MotionAnomaly).
+  Assert.equal(Api.RepeatsLastTarget(Api.MarkStoppedShort(Offered, { Target: Hover, FromCm: 20, OffCm: 1.4, BridgeStopped: true }), Hover), true);
+  // The retry stopped again, nearer still (2.0 cm): it may be asked again. Stopped where it started and the bridge
+  // stopped it: once more. Stopped there a second time: a loop, and the stop reason says so.
+  const Nearer = Api.MarkStoppedShort(Retried, { Target: Hover, FromCm: 3.9, OffCm: 2.0 });
+  Assert.equal(Api.RepeatsLastTarget(Nearer, Hover), false);
+  const Stalled = Api.MarkStoppedShort(Api.MarkFinalTarget(Hover, Nearer), { Target: Hover, FromCm: 2.0, OffCm: 2.0, BridgeStopped: true });
+  Assert.equal(Api.RepeatsLastTarget(Stalled, Hover), false, 'the bridge stopped it before it moved: one more try');
+  Assert.deepEqual(Api.MarkStoppedShort(Stalled, { Target: Hover, FromCm: 2.0, OffCm: 2.0, BridgeStopped: true }), Stalled, 'read twice, the same mark');
+  const Again = Api.MarkStoppedShort(Api.MarkFinalTarget(Hover, Stalled), { Target: Hover, FromCm: 2.0, OffCm: 1.9, BridgeStopped: true });
+  Assert.equal(Api.RepeatsLastTarget(Again, Hover), true, 'stopped there twice in a row');
+  Assert.equal(Api.RepeatShortNote(Again), ' That motion stopped 1.9 cm short of it and got the tip no nearer it.');
+  // A motion that got the tip no nearer and that the bridge did not stop (TestAiTaskSafetyUi's arm that never moves): a repeat, as before.
+  const Nowhere = Api.MarkStoppedShort(Offered, { Target: Hover, FromCm: 3, OffCm: 3 });
+  Assert.equal(Api.RepeatsLastTarget(Nowhere, Hover), true);
+  Assert.equal(Api.RepeatsLastTarget(Api.MarkStoppedShort(Offered, { Target: Hover, FromCm: 3, OffCm: 2.7 }), Hover), true, 'less than 0.5 cm nearer is no progress');
+  // A contact advance stopped on contact ended where it was meant to; a motion to another target, or without one, is not this mark's.
+  Assert.equal(Api.MarkStoppedShort(Offered, { Target: Hover, FromCm: 5, OffCm: 3, ContactStop: true }), Offered);
+  Assert.equal(Api.MarkStoppedShort(Offered, { Target: Model({ x: -8.5, y: 39.5, z: -0.2 }), FromCm: 9, OffCm: 4, BridgeStopped: true }), Offered);
+  Assert.equal(Api.MarkStoppedShort(Offered, { Target: null, FromCm: 0, OffCm: 0 }), Offered);
+  Assert.equal(Api.MarkStoppedShort(null, { Target: Hover, FromCm: 20, OffCm: 3.9, BridgeStopped: true }), null);
+  // The wrist turned at the hover point after a stop short of it is a new motion as ever, and starts a new mark.
+  Assert.equal(Api.RepeatsLastTarget(Short, { ...Hover, wristPitch: -20 }), false);
+  Assert.deepEqual(Api.MarkFinalTarget({ ...Hover, wristPitch: -20 }, Stalled), { Key: Offered.Key, WristPitch: -20 });
+});
+
+Test('2026-10-03 14:47: the hover of a chain the bridge refused (its second part) may be asked for again; after a refused closing it is still a repeat', () => {
+  // "grab the can", step 2: gripper_before 0.8, then the hover X 1.9, Y 28.9, Z 11.5, wrist -21.3. The opening ran; the
+  // bridge refused the hover ("Arm moved during planning; retry from its new position"), the check-in asked again, the
+  // model sent the same hover unchained, and the task ended: "the AI proposed X 1.9, Y 28.9, Z 11.5, wrist -21.3 again,
+  // the same target as its previous motion."
+  Assert.equal(Api.ChainPartIsTip('before', 2), true, 'gripper then tip: the second part is the tip move');
+  Assert.equal(Api.ChainPartIsTip('before', 1), false);
+  Assert.equal(Api.ChainPartIsTip('after', 1), true, 'tip then gripper: the first part is the tip move');
+  Assert.equal(Api.ChainPartIsTip('after', 2), false);
+  const Hover = { ...Api.modelPointFromDisplayPoint({ x: 1.9, y: 28.9, z: 11.5 }), wristPitch: -21.3 };
+  Assert.equal(Api.RepeatsLastTarget(Api.MarkFinalTarget(Hover), Hover), true, 'as the task read it that day');
+  Assert.equal(Api.RepeatsLastTarget(null, Hover), false, 'the mark cleared: a retry');
+  // App.tsx: the second-part refusal (one per task; the next ends it) clears the mark only when that part was the tip move.
+  const Source = ReadFile(Path.join(Root, 'src/App.tsx'), 'utf8');
+  const Refused = Source.slice(Source.indexOf('const BridgeRefusedTaskMotion = (Text: string) => {'), Source.indexOf('BridgeRefusedTaskMotionRef.current = BridgeRefusedTaskMotion;'));
+  const Second = Refused.slice(Refused.indexOf('if (Chain?.Part === 2 && Task && Motion && BridgeRefusalsRef.current < 1) {'));
+  const Branch = Second.slice(0, Second.indexOf('TaskCheckIn();'));
+  Assert.ok(Branch.length > 0 && Branch.length < 2000, 'the second-part refusal branch is found');
+  Assert.match(Branch, /if \(Run && ChainPartIsTip\(Run\.Order, 2\)\) LastFinalTargetRef\.current = null;/);
+  Assert.equal((Branch.match(/LastFinalTargetRef\.current = null/g) ?? []).length, 1, 'never cleared unconditionally');
+});
+
 Test('a task reads the arm pose only when the arm is still, has been for a moment, and its state is fresh', () => {
   const Still = { Live: true, StateAgeMs: 40, RouteActive: false, Moving: false, StillForMs: 5000 };
   Assert.equal(Api.ArmNotStillReason(Still), null);
@@ -524,7 +615,7 @@ Test('the task object line says whether it was detected this check-in and where 
     LastSeen: { At, Object: { ...Found, extrapolated: false }, Reachability: Graspable } });
   Assert.match(Hidden, /NOT detected this check-in.*RIGHT ARM when last measured: graspable at Z -1\.3 with wrist -60 deg\./);
   Assert.doesNotMatch(Hidden, /UNRELIABLE/);
-  Assert.match(Api.TaskObjectLine({ ...State, DetectedNow: false, LastSeen: null }), /NOT detected in any check-in of this task/);
+  Assert.match(Api.TaskObjectLine({ ...State, DetectedNow: false, LastSeen: null }), /not measured in any check-in of this task/);
 });
 
 Test('stored history carries no numeric old targets and a slice never starts with an orphaned reply or feedback turn', () => {
@@ -537,7 +628,7 @@ Test('stored history carries no numeric old targets and a slice never starts wit
     Assert.doesNotMatch(Message.content, /16\.1|35\.8|\b[XYZ]\s*=?\s*-?\d/, Message.content);
     Assert.doesNotMatch(Message.content, /"target_cm"\s*:\s*\{/);
   }
-  Assert.match(Turn[1].content, /"target_cm":"\[stale\]"/);
+  Assert.match(Turn[1].content, /"target_cm":null/);
   Assert.match(Turn[0].content, /rejected 1 proposal in this turn/);
   const History = [
     { role: 'assistant', content: 'orphan reply', turn: 1 }, { role: 'user', content: 'Feasibility feedback 1', turn: 2 },
@@ -555,8 +646,9 @@ Test('stored history carries no numeric old targets and a slice never starts wit
 Test('feasibility feedback says where the arm is, gives the nearest reachable point and drops a duplicate clamp line', () => {
   const Context = { Servos: Api.INITIAL_SERVOS, ElbowMode: 'up' };
   const Current = Api.HOME_MODEL_TARGET_CM;
-  // The incident's rejected proposal: X 16.1, Y 35.8, Z 5, wrist -24.1694.
-  const Requested = { ...Api.modelPointFromDisplayPoint({ x: 16.1, y: 35.8, z: 5 }), wristPitch: -24.1694 };
+  // The incident's rejected proposal: X 16.1, Y 35.8, Z 5, wrist -24.1694. (Soft gripper, 2026-11-07: 2 cm farther from the pan
+  // axis, X 17.4, Y 37.3, which it misses by 2.5 cm: the incident's point it misses by 0.9, too near for a nearest point.)
+  const Requested = { ...Api.modelPointFromDisplayPoint({ x: 17.4, y: 37.3, z: 5 }), wristPitch: -24.1694 };
   const Motion = { requestedTarget: Requested, target: Requested, requestedWristPitchTarget: -24.1694, servoTargets: [],
     requestedRelativeInches: { left: Current.x - Requested.x, farther: Requested.y - Current.y, up: Requested.z - Current.z } };
   const Text = Api.BuildAiFeasibilityFeedbackPrompt(['IK target misses by 2.9459 cm.'], Motion, Current, Context, 1, 4);
@@ -572,7 +664,7 @@ Test('feasibility feedback says where the arm is, gives the nearest reachable po
     'The suggested point is reachable');
   // A wrist the app changed is still reported, since it differs from the request.
   const Forced = Api.BuildAiFeasibilityFeedbackPrompt(['IK target misses by 2.9 cm.'], { ...Motion, target: { ...Requested, wristPitch: -16.85 } }, Current, Context, 1, 4);
-  Assert.match(Forced, /The app adjusted that to this preview target:\nX 16\.1 cm, Y 35\.8 cm, Z 5 cm, wrist -16\.85 deg\./);
+  Assert.match(Forced, /The app adjusted that to this preview target:\nX 17\.4 cm, Y 37\.3 cm, Z 5 cm, wrist -16\.85 deg\./);
 });
 
 Test('a basket rejection says the lowest clear height at that X/Y', () => {
@@ -669,7 +761,9 @@ Test('the check-in states measured facts, not assumed arrival, and allows ask on
 Test('a forced wrist pitch is one the IK reaches exactly, inset from the edge, and still passes Approve one or two ticks later', () => {
   // 16:10: -90 was forced to -55.9, 0.5 deg past the reach edge; Approve re-checked with newer servo readings and refused it.
   // 07:58: -45 was forced to -43.575, which the bridge refused as unreachable.
-  for (const [Name, Raw, Target, Wrist] of [['16:10', S1610, { x: 4.2, y: 32.5, z: 1.0 }, -90], ['07:58', S0758, { x: 5.2, y: 34.7, z: 4.2 }, -45]]) {
+  // (Soft gripper, 2026-11-07: the 07:58 point 1 cm farther from the pan axis, X 5.7, Y 35.6: the longer fingers reach the
+  // recorded one at -45 exactly; there -45 is forced to -44.1.)
+  for (const [Name, Raw, Target, Wrist] of [['16:10', S1610, { x: 4.2, y: 32.5, z: 1.0 }, -90], ['07:58', S0758, { x: 5.7, y: 35.6, z: 4.2 }, -45]]) {
     const Servos = Snapshot(Raw);
     const Motion = Forced(Servos, { target_cm: Target, wrist_pitch_degrees: Wrist });
     Assert.notEqual(Motion.wristPitchTarget, Wrist, Name);
@@ -722,7 +816,8 @@ Test('an unreachable target names the real cause and never an untouched joint sl
   Assert.ok(Issues.some(Issue => /At wrist -90 deg the arm is 2\.\d+ cm too short to reach that point/.test(Issue)), Issues.join(' | '));
   // The wrist is a preference (2026-10-03): 44 cm out at desk height, a nearly level wrist reaches within the snap's 3 cm of
   // the point, so the snap moves it there with that wrist instead of refusing it.
-  const Turned = Forced(Servos, { target_cm: { x: -13.3, y: 44, z: -1.3 }, wrist_pitch_degrees: -90 });
+  // (Soft gripper, 2026-11-07: Y 46; its longer fingers reach Y 44 with only the wrist turned.)
+  const Turned = Forced(Servos, { target_cm: { x: -13.3, y: 46, z: -1.3 }, wrist_pitch_degrees: -90 });
   Assert.equal(Turned.snap.Kind, 'position');
   Assert.ok(Turned.snap.DistanceCm <= 3 && Turned.wristPitchTarget > -20 && Turned.wristPitchTarget < -10, `${Turned.snap.DistanceCm} cm, wrist ${Turned.wristPitchTarget}`);
   // Past the arm's reach at desk height no wrist pitch works: the snap refuses it (with the nearest
@@ -852,7 +947,8 @@ Test('the system prompt says where the arm can reach, gives no stale anchor and 
   const Prompt = App.AiPrompt('', true, false, 'Behind');
   Assert.doesNotMatch(Prompt, /48\.7|FIXED ANCHOR|28\.9|17\.059/);
   Assert.match(Prompt, /pan axis \(its shoulder\) is at X -13\.3, Y 0, Z 4\.7/);
-  Assert.match(Prompt, /wrist -90 deg \(straight down\) reaches only r <= 27 cm, -75 deg r <= 31\.5 cm, -60 deg r <= 35\.5 cm, -45 deg r <= 39 cm, -30 deg r <= 41\.5 cm, and nothing reaches beyond about 42\.5 cm/);
+  // (Soft gripper, 2026-11-07: its tool point 2.5 cm farther out; stock -90 r <= 27, -60 35.5, -45 39, -30 41.5, 42.5 at most.)
+  Assert.match(Prompt, /wrist -90 deg \(straight down\) reaches only r <= 26 cm, -75 deg r <= 31\.5 cm, -60 deg r <= 36\.5 cm, -45 deg r <= 40\.5 cm, -30 deg r <= 44 cm, and nothing reaches beyond about 45 cm/);
   // 2026-10-01 07:55 the model offered to "try with the left arm".
   Assert.match(Prompt, /Only this right arm is controlled: there is no other arm to use\./);
   Assert.doesNotMatch(Prompt, /"wrist_pitch_degrees":-?\d/, 'No example pitch for the model to copy');
@@ -869,7 +965,9 @@ Test('the desk reach figures the model is given match the CAD arm', () => {
   for (const Z of [-1.3, 0.7]) {
     for (const [Pitch, R] of Api.DeskReachCm) {
       Assert.ok(Api.CadSolveCandidates(At(R, Z), Pitch, 'up', Initial, Limits).some(Candidate => Candidate.Reachable), `wrist ${Pitch} at r ${R}, Z ${Z}`);
-      Assert.ok(!Api.CadSolveCandidates(At(R + 1, Z), Pitch, 'up', Initial, Limits).some(Candidate => Candidate.Reachable), `wrist ${Pitch} at r ${R + 1}, Z ${Z}`);
+      // (Soft gripper, 2026-11-07: within 1.5 cm of the edge at -90, which reaches 27.1 cm at Z -1.3 and 26.2 at Z 0.7; 1 cm elsewhere.)
+      const Edge = R + (Pitch === -90 ? 1.5 : 1);
+      Assert.ok(!Api.CadSolveCandidates(At(Edge, Z), Pitch, 'up', Initial, Limits).some(Candidate => Candidate.Reachable), `wrist ${Pitch} at r ${Edge}, Z ${Z}`);
     }
     Assert.equal(Api.CadSolve(At(Api.DeskReachMaxCm + 1, Z), 0, 'up', Initial, Limits, true).Reachable, false, `r ${Api.DeskReachMaxCm + 1}, Z ${Z}`);
   }
@@ -1011,7 +1109,7 @@ Test('a /locate reply carries the task query\'s matches; an object only the task
   Assert.match(Api.UnreliableTargetReason(Api.modelPointFromDisplayPoint({ x: 4, y: 32, z: 2 }), true, Reply_.objects[1]), /\[UNRELIABLE\] black thing/);
 });
 
-Test('an object the bridge did not zoom-refine is [UNRELIABLE] for descents unless it is the task object; the calibrated-area tag says how far out', () => {
+Test('an object the bridge did not zoom-refine is [UNRELIABLE] (a warning) for descents unless it is the task object; the calibrated-area tag says how far out', () => {
   // Told the task object, the bridge refines only its boxes: the others keep the first pass's box, which can be several cm off.
   const Located = Api.ReadLocateResponse({ ok: true, camera_check: Check(), objects: [
     { ...Cup, label: 'usb drive', x: 4.1, y: 32.3, refined: true, task_match: true }, { ...Cup, refined: false },
@@ -1033,12 +1131,15 @@ Test('an object the bridge did not zoom-refine is [UNRELIABLE] for descents unle
   const Line = (Object_, Label) => Api.TaskObjectLine({ Label, DetectedNow: true, LastSeen: { At: 0, Object: Object_, Reachability: null }, Reachability: null });
   Assert.doesNotMatch(Line(CupNow, 'cup'), /UNRELIABLE/);
   Assert.match(Line(Pen, 'pen'), /\[UNRELIABLE: 11\.2 cm outside the camera-calibrated area\]/);
-  // Like every [UNRELIABLE] measurement: a target_cm hover above it is accepted, a descent onto it is not.
+  // Like every [UNRELIABLE] measurement: a target_cm hover above it is accepted, a descent onto it is warned about
+  // (2026-11-08: a warning on the approval card, never a refusal).
   const Validate = (Target, Bound) => {
     const Motion = App.ParseResponse(Reply({ target_cm: Target }), App.HomeTarget, App.Servos).motion;
     const State = { Label: Bound.label, DetectedNow: true, Binding: { Object: Bound, Source: 'name', DistanceCm: null },
       LastSeen: { At: 0, Object: Bound, Reachability: null }, Reachability: null };
-    return App.Validate(Motion, 'up', App.Servos, Api.UnreliableMeasurements(Located.objects, State)).issues.filter(Issue => /UNRELIABLE/.test(Issue));
+    const Result = App.Validate(Motion, 'up', App.Servos, Api.UnreliableMeasurements(Located.objects, State));
+    Assert.ok(!Result.issues.some(Issue => /UNRELIABLE/.test(Issue)), Result.issues.join(' | '));
+    return Result.warnings.filter(Warning => /UNRELIABLE/.test(Warning));
   };
   Assert.match(Validate({ x: 0.2, y: 40.8, z: 2 }, Usb).join(' | '), /descends onto the \[UNRELIABLE\] cup measurement/);
   Assert.deepEqual(Validate({ x: 0.2, y: 40.8, z: 9.7 }, Usb), [], 'A hover 3 cm above its top');
@@ -1149,7 +1250,7 @@ Test('the TASK OBJECT line says how the object was picked, or lists the candidat
   Assert.doesNotMatch(Line, /box/);
   // A concrete noun with nothing measured keeps the plain instruction.
   Assert.match(Api.TaskObjectLine({ ...State, Label: 'eraser', Query: Parse('Grab the eraser'), Candidates: [] }),
-    /^TASK OBJECT "eraser": NOT detected in any check-in of this task\. Do not guess its coordinates/);
+    /^TASK OBJECT "eraser": not measured in any check-in of this task\. If you can see it in the image/);
   // Named at two places.
   const Two = Api.TaskObjectLine({ ...State, Label: 'eraser', Query: Parse('Grab the eraser'),
     Candidates: [{ ...Ok.objects[0], extrapolated: false }, { ...Ok.objects[0], extrapolated: false, x: -10, y: 25 }] });
@@ -1232,6 +1333,45 @@ Test('the grasp is driven one step at a time: hover, open, descend, close, lift,
   Assert.deepEqual(MotionIn(Step({ x: 4.2, y: 33.0, z: -1.1 }, 0.25, true)), { move_delta_cm: { left: 0, farther: 0, up: 6 } });
   Assert.match(Step({ x: 4.2, y: 33.0, z: 4.9 }, 0.25, true), /it is lifted\. If the image shows it in the jaws, reply task_status "done"/);
   Assert.match(Step({ x: 4.2, y: 33.0, z: -1.1 }, 0.034, true), /closed all the way, so they missed it\. Open the gripper/);
+});
+
+// 2026-11-10 21:12 "grab the can": the logged GRASP PLAN (a sweep plan, 80% open) for the can measured at X 0.4, Y 29.7,
+// top Z 8.3. Home's tip was X -15.0, Y 22.4, Z 7.4: under the can's top, 16 cm from it. A fixed plan, so the planner's
+// calibration does not move it.
+const CanTop = 8.3, CanAt = { x: 0.4, y: 29.7 }, CanHalf = 3.3;
+const CanPlan = { Prism: { Label: 'can', BaseZ: -4.0, TopZ: CanTop, SupportZ: -4.0, Centre: CanAt, SizeCm: [6.6, 6.6],
+    Footprint: [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([X, Y]) => ({ x: CanAt.x + X * CanHalf, y: CanAt.y + Y * CanHalf })) },
+  Pitch: -29.5, HoverPitch: -29.5, Grasp: { x: -2.7, y: 33.5, z: 3.7 }, Hover: { x: -2.7, y: 33.5, z: 11.4 },
+  JawAxis: { x: 0.61, y: -0.79 }, Side: 'right', OffsetCm: 4.9, WidthEffCm: 7.4, WidthAcrossCm: 6.6, HeightBy: 'clear', TopAboveToolCm: 1,
+  OpenFraction: 0.8, Closing: { Mode: 'sweep' }, Ms: 0 };
+const CanHome = { x: -15.0, y: 22.4, z: 7.4 };
+
+Test('2026-11-10: from Home, under the can\'s top but 16 cm from it, the open is chained with the hover and there is no rise first', () => {
+  // That day every grasp from Home opened alone, then rose 4 cm straight up, then went over (0 of 4 chained; on 11-08, from Home
+  // at Z 10, above the can's top, 4 of 4): the steps took "below its top" for "low beside it" however far off the tip was.
+  const Step_ = (Tip, Fraction) => Api.NextPlannedGraspStep(CanPlan, Tip, { GripperFraction: Fraction, Closed: false }, 'can');
+  const OpenHover = Step_(CanHome, 0.08);
+  Assert.match(OpenHover, /gripper 8% open\): open the gripper to 80% and go to the HOVER POINT, straight above the grasp point beside the can \(not above its centre\), as ONE chained motion \(the gripper opens while the tip moves\)/);
+  Assert.deepEqual(MotionIn(OpenHover), { target_cm: CanPlan.Hover, wrist_pitch_degrees: -29.5, gripper_before: 0.8 });
+  Assert.doesNotMatch(OpenHover, /rise straight up|before approaching it/);
+  // Already open: straight to the hover point, no rise.
+  Assert.deepEqual(MotionIn(Step_(CanHome, 0.8)), { target_cm: CanPlan.Hover, wrist_pitch_degrees: -29.5 });
+  // The chain rules let that chain run: the open runs where the tip starts, far from the can.
+  Assert.equal(Api.ChainRefusalReason({ Order: 'before', FromFraction: 0.08, ToFraction: 0.8, Start: CanHome, End: CanPlan.Hover, WristTurnDeg: 0,
+    Task: { Prism: CanPlan.Prism, Label: 'can' } }), null);
+  // Low and within NearCm of it (2 cm off its side), the rise first stays: closed, before opening (the jaw would swing into it);
+  // open, before going over it.
+  const Beside = { x: CanAt.x - CanHalf - 2, y: CanAt.y, z: CanTop - 2 };
+  for (const Fraction of [0.08, 0.8]) {
+    const Line = Step_(Beside, Fraction);
+    Assert.match(Line, /rise straight up/, `${Fraction}: ${Line}`);
+    Assert.deepEqual(MotionIn(Line), { move_delta_cm: { left: 0, farther: 0, up: 5.1 } }, `${Fraction}`);
+  }
+  // Just past NearCm (6 cm) from its side it no longer counts as beside it; just inside, it does.
+  Assert.doesNotMatch(Step_({ x: CanAt.x - CanHalf - 6.2, y: CanAt.y, z: CanTop - 2 }, 0.08), /rise straight up/);
+  Assert.match(Step_({ x: CanAt.x - CanHalf - 5.8, y: CanAt.y, z: CanTop - 2 }, 0.08), /rise straight up/);
+  // Above its top, far off: the chain, as before.
+  Assert.match(Step_({ ...CanHome, z: CanTop + 2 }, 0.08), /as ONE chained motion/);
 });
 
 Test('the grasp steps go on while the object is hidden under the gripper, not once the gripper moved away', () => {
@@ -1355,7 +1495,7 @@ Test('stand-ins stay safe: a known noun only takes a label naming no kind of thi
   Assert.equal(Bind('grab the black stapler', F0524).Object.label, 'small black object');
   // A known noun with nothing that could be it keeps the plain instruction.
   Assert.match(Api.TaskObjectLine(ServoState(Parse('grab the eraser'), Api.ResolveTaskObject(Parse('grab the eraser'), F0526))),
-    /^TASK OBJECT "eraser": NOT detected in any check-in of this task/);
+    /^TASK OBJECT "eraser": not measured in any check-in of this task/);
   // A clashing colour is never bound; the bin only for a bin task; the robot never.
   Assert.equal(Bind('grab the white servo', F0524), null);
   Assert.equal(Bind('grab the black servo in the bin', F0524), null);
@@ -1508,10 +1648,13 @@ Test('a chained motion is read from gripper_before or gripper_after; a gripper a
   Assert.match(App.Validate(Both, 'up', Closed).issues.join(' '), /ONE gripper action/);
   const Direct = ChainOf(Closed, { move_delta_cm: { left: 0, farther: 0, up: 4 }, direct_servo_targets: [{ name: 'gripper', target_fraction: 0.8 }] });
   Assert.match(App.Validate(Direct, 'up', Closed).issues.join(' '), /chain the gripper with the tip move through gripper_before or gripper_after \(not direct_servo_targets\)/);
-  // A close, then lift straight up: allowed; a close after the lift: refused.
+  // A close, then lift straight up: allowed; a close after the lift: warned about (2026-11-08: a chaining rule warns, never refuses).
   const Open80 = GripperAt(0.8);
-  Assert.deepEqual(App.Validate(ChainOf(Open80, { move_delta_cm: { left: 0, farther: 0, up: 4 }, gripper_before: 0 }), 'up', Open80).issues, []);
-  Assert.match(App.Validate(ChainOf(Open80, { move_delta_cm: { left: 0, farther: 0, up: 4 }, gripper_after: 0 }), 'up', Open80).issues.join(' '), /A close is never chained after a tip move/);
+  const CloseLift = App.Validate(ChainOf(Open80, { move_delta_cm: { left: 0, farther: 0, up: 4 }, gripper_before: 0 }), 'up', Open80);
+  Assert.deepEqual([CloseLift.issues, CloseLift.warnings], [[], []]);
+  const LiftClose = App.Validate(ChainOf(Open80, { move_delta_cm: { left: 0, farther: 0, up: 4 }, gripper_after: 0 }), 'up', Open80);
+  Assert.equal(LiftClose.possible, true, LiftClose.issues.join(' '));
+  Assert.match(LiftClose.warnings.join(' '), /A close is never chained after a tip move/);
   // "Open the gripper and move" with the open asked as 1.0 (the prompt's "1.0 means open"): chained at 0.8, which the
   // card and the check-in say, instead of a refusal and another model call. Alone, the gripper step keeps 1.0.
   const Full = ChainOf(Closed, { move_delta_cm: { left: 0, farther: 0, up: 4 }, gripper_before: 1 });
@@ -1616,9 +1759,11 @@ Test('the system prompt gives the chained motion: its JSON, its order, that it c
   Assert.match(Prompt, /the second only once the first has finished \(an opening gripper_before: both at once\)/);
   Assert.match(Prompt, /So "gripper_before":0\.8 added to a target_cm move opens the gripper to 80% while the tip moves there;/);
   Assert.match(Prompt, /\{"move_delta_cm":\{"left":0,"farther":0,"up":6\},"gripper_before":0\.0\} closes the gripper and then lifts straight up/);
-  Assert.match(Prompt, /Never chained \(the app refuses them\): the descent to an object's grasp point \(always its own motion, so the next image shows the open jaws beside it before the close, unless the gripper hides it there\), a close after a tip move, a close followed by anything but a straight lift/);
+  Assert.match(Prompt, /Never chained \(the app warns the human about them\): the descent to an object's grasp point \(always its own motion, so the next image shows the open jaws beside it before the close, unless the gripper hides it there\), a close after a tip move, a close followed by anything but a straight lift/);
   Assert.match(Prompt, /and opening or narrowing the gripper beside an object below its top \(not one the jaws hold: putting a held object down and letting go may be chained\)\. A chained open goes to at most 0\.8: a chained fraction above 0\.8 runs to 0\.8\./);
   Assert.match(Prompt, /A chained motion counts as ONE of your motions\./);
+  Assert.match(Prompt, /LEAVE AN OBJECT UPWARD: .*straight up to its hover height, on its own.*Only then does a separate motion go sideways/);
+  Assert.match(Prompt, /GRASP CLOSE: grab objects close\. Use the GRASP PLAN's grasp point exactly as given: never add standoff/);
   Assert.match(Prompt, /GRASP SEQUENCE: open the gripper and go to the GRASP PLAN's hover point \(one chained motion\), descend straight down to its grasp point with the jaws open \(always its own motion\), then close the gripper .* and lift \(one chained motion/);
   Assert.match(Prompt, /move above that place and open the gripper there in one chained motion \("gripper_after":0\.8 with that move\)/);
   Assert.match(Prompt, /You have at most 8 motions per task \(a chained motion counts as one\)/);
@@ -1631,9 +1776,11 @@ Test('the system prompt gives the chained motion: its JSON, its order, that it c
 Test('2026-10-01 18:54: the prompt puts the NEXT STEP first: copied exactly, no skipping, no descent it does not give, ask to disagree', () => {
   const Prompt = App.AiPrompt('', true, true, 'Behind');
   // The rule, right after the GRASP RULE that introduces the GRASP PLAN.
-  // The refusal is claimed only for a step the app holds the arm to: the one the NEXT STEP TO COPY line repeats.
-  Assert.match(Prompt, /\nNEXT STEP RULE \(the most important rule\): when the TASK OBJECT line gives a NEXT STEP with a "motion_proposal", your motion_proposal is that JSON copied exactly, every key and number\. Do not skip it, reorder it, merge it with another step or improve it, and never descend unless the NEXT STEP says descend\. When the message ends with a NEXT STEP TO COPY line \(a grasp the app planned\), the app refuses any other move that ends low beside the task object\. If you think the NEXT STEP is wrong, reply task_status "ask" with motion_proposal null and say why\.\n/);
-  Assert.doesNotMatch(Prompt, /the app refuses any other move near the task object/);
+  // The warning is claimed only for a step the app holds the arm to: the one the NEXT STEP TO COPY line repeats.
+  // (2026-11-08: the app warns the human about another move there; it no longer refuses it.)
+  Assert.match(Prompt, /\nNEXT STEP RULE \(the most important rule\): when the TASK OBJECT line gives a NEXT STEP with a "motion_proposal", your motion_proposal is that JSON copied exactly, every key and number\. Do not skip it, reorder it, merge it with another step or improve it, and never descend unless the NEXT STEP says descend\. When the message ends with a NEXT STEP TO COPY line \(a grasp the app planned\), the app warns the human about any other move that ends low beside the task object\. If you think the NEXT STEP is wrong, reply task_status "ask" with motion_proposal null and say why\.\n/);
+  Assert.doesNotMatch(Prompt, /the app (refuses|warns the human about) any other move near the task object/);
+  Assert.doesNotMatch(Prompt, /the app refuses any other move/);
   Assert.ok(Prompt.indexOf('NEXT STEP RULE') > Prompt.indexOf('GRASP RULE:') && Prompt.indexOf('NEXT STEP RULE') < Prompt.indexOf('HARD FLOOR:'));
   // The approach no longer tells it to descend at the next check-in on its own (the 18:54 model descended from a hover the step was correcting).
   Assert.doesNotMatch(Prompt, /At the next check-in, check in the image that the open gripper is above the side|only THEN descend/);
@@ -1646,7 +1793,7 @@ Test('2026-10-01 18:54: the prompt puts the NEXT STEP first: copied exactly, no 
   const Step = Api.PlannedStepOf(Line, { x: 7.62, y: 31.07, z: 11.9 }, -19.95);
   Assert.deepEqual([Step.Json, Step.Target, Step.Pitch], ['{"target_cm":{"x":8.7,"y":30.5,"z":12.7},"wrist_pitch_degrees":-18.1}', { x: 8.7, y: 30.5, z: 12.7 }, -18.1]);
   Assert.ok(Step.Text.startsWith('NEXT STEP of the grasp (tip now X 7.6') && Step.Text.endsWith('the next check-in gives the step after it.'));
-  Assert.equal(Api.NextStepReminder(Step, 'can'), 'NEXT STEP TO COPY (from the TASK OBJECT line; the app refuses any other move near the can): "motion_proposal":{"target_cm":{"x":8.7,"y":30.5,"z":12.7},"wrist_pitch_degrees":-18.1}. Copy it exactly as your motion_proposal, or reply task_status "ask" with motion_proposal null if you think it is wrong.');
+  Assert.equal(Api.NextStepReminder(Step, 'can'), 'NEXT STEP TO COPY (from the TASK OBJECT line; the app warns the human about any other move near the can): "motion_proposal":{"target_cm":{"x":8.7,"y":30.5,"z":12.7},"wrist_pitch_degrees":-18.1}. Copy it exactly as your motion_proposal, or reply task_status "ask" with motion_proposal null if you think it is wrong.');
   // A relative step ends where the same reply would (the anchor plus its deltas); a step without its wrist keeps the tip's.
   const Rise = Api.PlannedStepOf('NEXT STEP of the grasp (x): rise straight up first: "motion_proposal":{"move_delta_cm":{"left":0,"farther":0,"up":6.5}}. Copy it exactly.', { x: 7.6, y: 31, z: 6.2 }, -19.5);
   Assert.deepEqual([Rise.Target, Rise.Pitch], [{ x: 7.6, y: 31, z: 12.7 }, -19.5]);
@@ -1688,7 +1835,7 @@ Test('an opening gripper_before is ONE send_ik carrying the gripper target; a cl
   // The card: one step; with an older bridge, the two.
   const Card = App.ChainCardSteps(Open, Closed, true);
   Assert.equal(Card.length, 1);
-  Assert.match(Card[0], /^Open the gripper to 80% \(raw \d+\) while moving the tip to X -?[\d.]+ Y [\d.]+ Z [\d.]+ cm, wrist -?[\d.]+ deg$/);
+  Assert.match(Card[0], /^Open the gripper to 80% while moving the tip to X -?[\d.]+ Y [\d.]+ Z [\d.]+ cm, wrist -?[\d.]+ deg$/);
   Assert.deepEqual(App.ChainCardSteps(Open, Closed, false).map(Step => Step.split(' ')[0]), ['Open', 'Move']);
   Assert.deepEqual(App.ChainCardSteps(CloseLift, Open80, true).map(Step => Step.split(' ')[0]), ['Close', 'Move']);
 });
@@ -1706,17 +1853,18 @@ Test('a chain run as one motion is told to the model as one: what ran together, 
   Assert.match(Fact, /gripper now at raw 1914 \(commanded 1922\)\. It was a chained motion, run as ONE motion: open the gripper to 80% while moving the tip .*; the gripper opened on the way\.$/);
 });
 
-Test('2026-10-03 14:46: "gripper_before":0.8 with the hover point above the can replays as ONE motion: one send_ik that opens the gripper to raw 1922 on the way', () => {
+Test('2026-10-03 14:46: "gripper_before":0.8 with the hover point above the can replays as ONE motion: one send_ik that opens the gripper to raw 1715 on the way (80% of the soft gripper range 595 to 1995 since d2bbaa3; 1694 with 642 to 1957, 1922 with the stock 2242 max)', () => {
   // Every servo when it was approved (the model request; the gripper closed at 704).
   const S1446 = Snapshot({ shoulder_pan: 3474, shoulder_lift: 3171, elbow_flex: 2688, wrist_flex: 855, wrist_roll: 1570, gripper: 704 });
   const Motion = ChainOf(S1446, { target_cm: { x: 1.9, y: 28.9, z: 11.5 }, wrist_pitch_degrees: -21.3, gripper_before: 0.8 });
-  Assert.deepEqual(Motion.chain, { Order: 'before', TargetRaw: 1922, Fraction: 0.8, Together: true });
+  // 1715 since d2bbaa3 (Aaran 2026-11-10: calibration snapshot, gripper 595 to 1995 as on the arm; was 1694 with 642 to 1957).
+  Assert.deepEqual(Motion.chain, { Order: 'before', TargetRaw: 1715, Fraction: 0.8, Together: true });
   Assert.deepEqual(App.Validate(Motion, 'up', S1446).issues, []);
   const Legs = App.ChainLegs(Motion, true);
   Assert.deepEqual(Legs.map(Leg => Leg.Kind), ['together']);
   const Command = App.IkCommand(Legs[0].Target, Legs[0].TargetRaw);
   Assert.equal(Command.type, 'send_ik');
-  Assert.equal(Command.gripper_raw, 1922);
+  Assert.equal(Command.gripper_raw, 1715);
   const Display = Api.mirrorDisplayPoint({ x: Command.target.x, y: Command.target.y, z: Command.target.z });
   Assert.ok(Math.hypot(Display.x - 1.9, Display.y - 28.9, Display.z - 11.5) < 1e-6, JSON.stringify(Display));
   Assert.equal(Command.target.wrist_pitch, -21.3);
@@ -1724,7 +1872,7 @@ Test('2026-10-03 14:46: "gripper_before":0.8 with the hover point above the can 
   Assert.deepEqual(App.ChainLegs(Motion, false).map(Leg => Leg.Kind), ['gripper', 'tip']);
 });
 
-Test('opening on the way, the moving jaw is checked at every opening along the move: an object only the half-open jaw would reach refuses it as one motion', () => {
+Test('opening on the way, the moving jaw is checked at every opening along the move: an object only the half-open jaw would reach is warned about as one motion', () => {
   const Closed = GripperAt(0.03);
   const Open = ChainOf(Closed, { move_delta_cm: { left: 0, farther: 0, up: 4 }, gripper_before: 0.8 });
   const Plain = { ...Open, chain: { ...Open.chain, Together: undefined } };
@@ -1739,14 +1887,18 @@ Test('opening on the way, the moving jaw is checked at every opening along the m
   const Guard = P => ({ Prisms: [{ Label: 'pen', Footprint: [{ x: P.x - 0.1, y: P.y - 0.1 }, { x: P.x + 0.1, y: P.y - 0.1 }, { x: P.x + 0.1, y: P.y + 0.1 }, { x: P.x - 0.1, y: P.y + 0.1 }],
     BaseZ: P.z - 0.1, TopZ: P.z + 0.1, SupportZ: P.z - 0.1, Centre: { x: P.x, y: P.y }, SizeCm: [0.2, 0.2] }],
     TaskPrism: null, Plan: null, Refusal: null, Held: false, Intent: 'grasp', TaskLabel: 'can', Step: null });
-  const Found = Candidates.find(P => App.Validate(Plain, 'up', Closed, [], undefined, null, Guard(P)).issues.length === 0);
+  const Checks = Result => [...Result.issues, ...Result.warnings];
+  const Found = Candidates.find(P => Checks(App.Validate(Plain, 'up', Closed, [], undefined, null, Guard(P))).length === 0);
   Assert.ok(Found, 'an object the open jaw clears on the way');
-  // Sent as two legs (the jaws open first) it passes; opening on the way, the half-open jaw would reach it.
-  const Issues = App.Validate(Open, 'up', Closed, [], undefined, null, Guard(Found)).issues;
-  Assert.equal(Issues.length, 1, Issues.join(' '));
-  Assert.match(Issues[0], /^Opening the gripper on the way there would swing its moving jaw (within [\d.]+ cm of|[\d.]+ cm into) the pen measured at X -?[\d.]+, Y -?[\d.]+ \(from \d+% of the way there\): open the gripper alone first, then move\.$/);
-  // No object in its way: nothing to refuse.
-  Assert.deepEqual(App.Validate(Open, 'up', Closed, [], undefined, null, { ...Guard(Found), Prisms: [] }).issues, []);
+  // Sent as two legs (the jaws open first) it passes; opening on the way, the half-open jaw would reach it: a measured
+  // object, so a warning on the approval card, never a refusal (2026-11-08).
+  const Result = App.Validate(Open, 'up', Closed, [], undefined, null, Guard(Found));
+  Assert.deepEqual(Result.issues, []);
+  Assert.equal(Result.possible, true);
+  Assert.equal(Result.warnings.length, 1, Result.warnings.join(' '));
+  Assert.match(Result.warnings[0], /^Opening the gripper on the way there would swing its moving jaw (within [\d.]+ cm of|[\d.]+ cm into) the pen measured at X -?[\d.]+, Y -?[\d.]+ \(from \d+% of the way there\): open the gripper alone first, then move\.$/);
+  // No object in its way: nothing to warn about.
+  Assert.deepEqual(Checks(App.Validate(Open, 'up', Closed, [], undefined, null, { ...Guard(Found), Prisms: [] })), []);
 });
 
 Test('a closing chain stays two legs, and its tip move waits until the jaws hold still (2026-10-03 14:46: 3 steps of creep refused it)', () => {
@@ -1764,4 +1916,116 @@ Test('a closing chain stays two legs, and its tip move waits until the jaws hold
   Assert.equal(Api.ChainGripperStill(Frames(1919, 0, 700, 1000), 1000, 900), false);
   Assert.equal(Api.ChainGripperStill(Frames(1919, 0, 0, 500), 1000, 900), false);
   Assert.deepEqual([Api.ChainGripperStillMs, Api.ChainGripperStillRaw], [400, 1]);
+});
+
+// --- HELD (lib/AiChain.ts): an opening gripper_before never carries a held object anywhere ------------
+
+// The jaws stopped on an object at 22% (the bridge's grasp hold), the app's commanded close still 0.
+const HeldAt = (Fraction = 0.2219) => {
+  const Servos = GripperAt(Fraction);
+  Servos.gripper.targetRaw = Api.fractionToRaw(Servos.gripper, 0);
+  return Servos;
+};
+const PillBottle = Fraction => ({ Label: 'pill bottle', Fraction });
+const DropLead = /^gripper_before 0\.8 would open the jaws holding the pill bottle \(22% open\) before the move, or as it starts, dropping it here \(the tip is at X -?[\d.]+, Y -?[\d.]+, Z -?[\d.]+\) instead of [\d.]+ cm away where the move ends\. To release it where the move ends, send the same move with "gripper_after":0\.8 instead of gripper_before; to drop it here, open the gripper alone with no move: \{"direct_servo_targets":\[\{"name":"gripper","target_fraction":0\.8\}\]\}\.$/;
+
+Test('held, an opening gripper_before with a tip move is warned about with how to release it; nothing held, gripper_after, a gripper-only open and a close pass', () => {
+  const Servos = HeldAt(), Fraction = Api.rawToFraction(Servos.gripper, Servos.gripper.presentRaw);
+  const Move = { move_delta_cm: { left: 0, farther: 4, up: 2 } };
+  const Before = ChainOf(Servos, { ...Move, gripper_before: 0.8 });
+  Assert.equal(Before.chain.Together, true);
+  // Held: one warning with the two ways out (2026-11-08: a chaining rule warns the human, never refuses).
+  const HeldResult = App.Validate({ ...Before, held: PillBottle(Fraction) }, 'up', Servos);
+  Assert.deepEqual(HeldResult.issues, []);
+  Assert.equal(HeldResult.possible, true);
+  Assert.equal(HeldResult.warnings.length, 1, HeldResult.warnings.join(' '));
+  Assert.match(HeldResult.warnings[0], DropLead);
+  // Not held (nothing in the jaws, the same chain): the usual pre-opening, allowed.
+  Assert.deepEqual(App.Validate({ ...Before, held: null }, 'up', Servos).issues, []);
+  Assert.deepEqual(App.Validate(Before, 'up', Servos).issues, []);
+  // Held, released where the move ends: allowed.
+  const After = ChainOf(Servos, { ...Move, gripper_after: 0.8 });
+  Assert.equal(After.chain.Order, 'after');
+  Assert.deepEqual(App.Validate({ ...After, held: PillBottle(Fraction) }, 'up', Servos).issues, []);
+  // Held, opened alone (drop it here): a gripper step, allowed.
+  const Alone = ChainOf(Servos, { gripper_before: 0.8 });
+  Assert.equal(Alone.chain, null);
+  Assert.equal(Alone.hasTargetMotion, false);
+  Assert.deepEqual(App.Validate({ ...Alone, held: PillBottle(Fraction) }, 'up', Servos).issues, []);
+  // Held, a close chained before a straight lift (a squeeze, then up): allowed.
+  const Lift = ChainOf(GripperAt(0.2219), JSON.parse(Api.CloseAndLiftJson(4)));
+  Assert.ok(Lift.chain, 'a chained close');
+  Assert.deepEqual(App.Validate({ ...Lift, held: PillBottle(Fraction) }, 'up', GripperAt(0.2219)).issues, []);
+  // The rule on its own: a move under HeldMoveCm (dropping it about here), a gripper_before that stays within the
+  // jaws' width, a gripper_after, nothing held.
+  const Shape = { Order: 'before', FromFraction: 0, ToFraction: 0.8, Start: { x: 0, y: 20, z: 10 }, End: { x: 0, y: 20, z: 10.5 }, WristTurnDeg: 0, Task: null };
+  Assert.equal(Api.ChainDropsHeldReason({ ...Shape, Held: PillBottle(0.22) }), null);
+  Assert.equal(Api.ChainDropsHeldReason({ ...Shape, End: { x: 0, y: 20, z: 14 }, ToFraction: 0.2, Held: PillBottle(0.22) }), null);
+  Assert.equal(Api.ChainDropsHeldReason({ ...Shape, End: { x: 0, y: 20, z: 14 }, Order: 'after', Held: PillBottle(0.22) }), null);
+  Assert.equal(Api.ChainDropsHeldReason({ ...Shape, End: { x: 0, y: 20, z: 14 } }), null);
+  // The snap's end counts too: asked 6 cm away, snapped to 0.5 cm, it would still have carried it.
+  Assert.match(Api.ChainRefusalReason({ ...Shape, Requested: { x: 0, y: 26, z: 10 }, Held: PillBottle(0.22) }), /dropping it here .* instead of 6\.0 cm away/);
+  // No task named it: "the object".
+  Assert.match(Api.ChainRefusalReason({ ...Shape, End: { x: 0, y: 20, z: 14 }, Held: { Label: null, Fraction: 0.22 } }), /^gripper_before 0\.8 would open the jaws holding the object \(22% open\)/);
+});
+
+Test('2026-10-30 22:04 "drop it into the basket": held from the finished grab task (grasp hold), its gripper_before 0.8 with the move is warned about, not run together unseen', () => {
+  // The grab task ended "done" (the app finished the GRASP PLAN's lift), and the new task cleared its close
+  // (TaskGripperClosedRef false); the bridge still held the gripper on the pill bottle (grasp_hold since 05:00:19).
+  const Held = Api.ReadHeldObject(true, false, 0.2219, 'pill bottle');
+  Assert.deepEqual(Held, { Label: 'pill bottle', Fraction: 0.2219 });
+  // Within a task, a close with the jaws stopped short holds too; closed past HeldFraction they missed; no close, no hold.
+  Assert.deepEqual(Api.ReadHeldObject(false, true, 0.2219, 'pill bottle'), Held);
+  Assert.equal(Api.ReadHeldObject(false, true, 0.03, 'pill bottle'), null);
+  Assert.equal(Api.ReadHeldObject(false, false, 0.2219, 'pill bottle'), null);
+  // Every servo when the model was asked (05:03:59), the app's commanded close at raw 642.
+  const S2204 = Snapshot({ shoulder_pan: 2886, shoulder_lift: 501, elbow_flex: 1625, wrist_flex: 527, wrist_roll: 1586, gripper: 997 });
+  S2204.gripper.targetRaw = 642;
+  const Motion = ChainOf(S2204, { move_delta_cm: { left: -10, farther: -5, up: -5 }, gripper_before: 0.8 });
+  // 1715 since d2bbaa3 (Aaran 2026-11-10: calibration snapshot, gripper 595 to 1995 as on the arm; was 1694 with 642 to 1957).
+  Assert.deepEqual(Motion.chain, { Order: 'before', TargetRaw: 1715, Fraction: 0.8, Together: true });
+  // What ran at 22:04: nothing refused it, and it ran as one motion that opened the jaws as the move started.
+  Assert.deepEqual(App.Validate(Motion, 'up', S2204).issues, []);
+  Assert.deepEqual(App.ChainLegs(Motion, true).map(Leg => Leg.Kind), ['together']);
+  // Now: warned about (2026-11-08: a chaining rule, not a refusal), and the model is told how to release it over the basket.
+  const HeldResult = App.Validate({ ...Motion, held: Held }, 'up', S2204);
+  Assert.deepEqual(HeldResult.issues, []);
+  Assert.equal(HeldResult.possible, true);
+  Assert.equal(HeldResult.warnings.length, 1, HeldResult.warnings.join(' '));
+  Assert.match(HeldResult.warnings[0], DropLead);
+  // Its fix, the same move with gripper_after: allowed (the jaws open once the tip is there).
+  const Fixed = ChainOf(S2204, { move_delta_cm: { left: -10, farther: -5, up: -5 }, gripper_after: 0.8 });
+  Assert.deepEqual(App.Validate({ ...Fixed, held: Held }, 'up', S2204).issues, []);
+  Assert.deepEqual(App.ChainLegs(Fixed, true).map(Leg => Leg.Kind), ['tip', 'gripper']);
+});
+
+// 2026-11-01: the arm stood at the grasp point with the bottle between its open jaws, the model answered the close with
+// "target_estimate_cm": [stale] (copied from its own earlier reply as the history marked it), the reply read as no JSON, and the task ended.
+Test('a reply with a marker or a bare word for a value still reads, its motion kept', () => {
+  const Reply = '{"response_to_user": "The tip is at the grasp point with the jaws open around the bottle; closing the gripper now.", "task_status": "continue", "motion_proposal": {"direct_servo_targets": [{"name": "gripper", "target_fraction": 0.0}]}, "target_estimate_cm": [stale], "notepad_update": ""}';
+  Assert.throws(() => JSON.parse(Reply));
+  const Read = JSON.parse(Api.RepairReplyJson(Reply));
+  Assert.equal(Read.target_estimate_cm, null);
+  Assert.deepEqual(Read.motion_proposal, { direct_servo_targets: [{ name: 'gripper', target_fraction: 0 }] });
+  Assert.equal(Read.response_to_user, 'The tip is at the grasp point with the jaws open around the bottle; closing the gripper now.');
+  // Words inside strings stay; a bare word, True, a bare key and a trailing comma do not stop it.
+  Assert.deepEqual(JSON.parse(Api.RepairReplyJson('{"a": "keep [stale] and stale", b: stale, "c": True, "d": [1, 2,], "e": none,}')),
+    { a: 'keep [stale] and stale', b: null, c: true, d: [1, 2], e: null });
+});
+
+Test('the history marks a stale target as null, which the model can copy as JSON', () => {
+  const Marked = Api.MarkStaleCoordinates('{"response_to_user": "At X 12.5", "target_estimate_cm": {"x": 1, "y": 2, "z": 3}, "motion_proposal": {"target_cm": {"x": 1, "y": 2, "z": 3}}}');
+  const Read = JSON.parse(Marked);
+  Assert.equal(Read.target_estimate_cm, null);
+  Assert.equal(Read.motion_proposal.target_cm, null);
+  Assert.equal(Read.response_to_user, 'At X [stale]');
+});
+
+// 2026-11-01: "Re try" with the arm beside the bottle stopped on "no desk surface around the object"; the model can see it.
+Test('a withheld task object stops the task only out of the workspace', () => {
+  const Stops = Reason => Api.WithheldStopsTask({ Label: 'pill bottle', Reason, TaskQueryOnly: false, UndeclaredSupportZ: null });
+  Assert.equal(Stops('not measurable: no desk surface around the object at the calibrated height'), false);
+  Assert.equal(Stops("the robot's own arm fills the box"), false);
+  Assert.equal(Stops('not measurable: X 18 Y 112 is outside the workspace'), true);
+  Assert.equal(Stops('not measurable: 112 cm from the camera (limit 110)'), true);
 });

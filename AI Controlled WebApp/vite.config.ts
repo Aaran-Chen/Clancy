@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import fs from "node:fs";
 import http from "node:http";
@@ -98,7 +98,7 @@ function backendPython() {
   return "python";
 }
 
-// Size-capped logs with a few old ones kept, before a program opens them (back end/LogRotation.py; audit 2 M4:
+// Logs rolled over at a size before a program opens them, every old one kept (back end/LogRotation.py; audit 2 M4:
 // api-output.log reached 337 MB in 26 h). Best effort: a log that cannot be rotated is left as it is.
 function rotateLogs(files: string[], capMb: number): Promise<void> {
   return new Promise((resolve) => {
@@ -313,6 +313,38 @@ function bridgeLauncherPlugin() {
       // First, ahead of every route below and Vite's own proxies (/ollama, /depth-server): this PC as before, another
       // device only with the remote password, another site's page never (scripts/RemoteAccess.ts).
       server.middlewares.use(RemoteAccessMiddleware(backendRoot));
+      // Ollama answers 403 to a browser Origin it does not know (the page opened from another device on the Wi-Fi or
+      // tailnet, 2026-11-22: "hi" failed, a camera task did not). The gate above has checked the Origin already, so the
+      // /ollama proxy passes none on. Removing it in the proxy's proxyReq was too late for POSTs.
+      server.middlewares.use("/ollama", (Request, _Response, Next) => {
+        delete Request.headers.origin;
+        delete Request.headers.referer;
+        Next();
+      });
+      // The 3D view joint offsets, kept on this PC for every device (src/lib/ViewSettings.ts). Not imported by the
+      // app, so writing it never reloads the page. Behind the access gate above like every non-boot route.
+      server.middlewares.use("/view-offsets", (Request, Response) => {
+        const File = path.join(backendRoot, "CadJointOffsets.json");
+        Response.setHeader("Content-Type", "application/json");
+        if (Request.method === "GET") {
+          try { Response.end(fs.readFileSync(File, "utf8")); } catch { Response.statusCode = 404; Response.end("null"); }
+          return;
+        }
+        if (Request.method !== "POST") { Response.statusCode = 405; Response.end("null"); return; }
+        let Body = "";
+        Request.on("data", (Chunk: Buffer) => { Body += Chunk; if (Body.length > 4096) Request.destroy(); });
+        Request.on("end", () => {
+          try {
+            const Saved = JSON.parse(Body) as Record<string, unknown>;
+            const Clean: Record<string, number> = {};
+            for (const [Name, Value] of Object.entries(Saved ?? {})) {
+              if (/^[a-z_]{1,32}$/.test(Name) && Number.isFinite(Number(Value))) Clean[Name] = Math.max(-30, Math.min(30, Number(Value)));
+            }
+            fs.writeFileSync(File, JSON.stringify(Clean, null, 2) + "\n");
+            Response.end(JSON.stringify({ ok: true }));
+          } catch { Response.statusCode = 400; Response.end(JSON.stringify({ ok: false })); }
+        });
+      });
       server.middlewares.use("/session-log/event", SessionEventHandler(capturesRoot));
       // The page's AI task starts, is alive, ends: the recorder records only then (scripts/SessionVideo.ts).
       server.middlewares.use("/session-log/recording", TaskVideoHandler(() => void ensureRecorder()));
@@ -366,8 +398,26 @@ function bridgeLauncherPlugin() {
   };
 }
 
+// The bridge rewrites these files whenever Set Home, a joint-limit change or a zero-pose recording is saved (and so did
+// test runs that swapped them). The app imports them only as startup defaults and takes the live values from the bridge
+// (home_raw, range_min/range_max, cad_alignment), but Vite full-reloaded every open page on each write, which ended a
+// running AI task ("the page was closed or reloaded": 2026-11-08 16:07:20, home_preset.json). A write now reloads
+// nothing; Vite still invalidates the module, so the next page load reads the new file. hotUpdate, not handleHotUpdate:
+// Vite 6 calls handleHotUpdate only for an edit in place, and a file replaced by delete and create (a restore, a git
+// checkout) still full-reloaded the page.
+export const BridgeSavedFiles = ["home_preset.json", "gui_limits.json", "CadAlignment.json"];
+export function bridgeSavedFilesPlugin(): Plugin {
+  const Saved = new Set(BridgeSavedFiles.map(Name => path.normalize(path.join(backendRoot, Name)).toLowerCase()));
+  return {
+    name: "bridge-saved-files-no-reload",
+    hotUpdate(Options) {
+      if (Saved.has(path.normalize(Options.file).toLowerCase())) return [];
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), bridgeLauncherPlugin()],
+  plugins: [react(), bridgeLauncherPlugin(), bridgeSavedFilesPlugin()],
   server: {
     // Clancy's port, also for a bare `npm run dev:web` (Vite's default 5173 is no dashboard port: the bridge refuses
     // its pages, audit 2 L3). Taken, it fails instead of drifting to 5182 beside a running app.
@@ -383,7 +433,16 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/ollama/, ""),
         // Every model request and reply goes into the session record.
-        configure: (proxy) => AttachOllamaLogging(proxy, capturesRoot),
+        // Ollama answers 403 to a browser Origin it does not know (the page opened from another device on the Wi-Fi
+        // or tailnet, 2026-11-22). The access gate above has already checked the Origin, so Ollama gets none.
+        configure: (proxy) => {
+          proxy.on("proxyReq", (ProxyRequest) => {
+            // Headers already sent (a body piped first) cannot be removed: throwing there killed the dev server.
+            if (ProxyRequest.headersSent) return;
+            ProxyRequest.removeHeader("origin"); ProxyRequest.removeHeader("referer");
+          });
+          AttachOllamaLogging(proxy, capturesRoot);
+        },
       },
       "/depth-server": {
         target: depthBaseUrl,

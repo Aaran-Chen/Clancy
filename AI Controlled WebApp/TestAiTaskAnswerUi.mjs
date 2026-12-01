@@ -17,6 +17,9 @@ const Root = Path.dirname(FilePath(import.meta.url)), Backend = Path.resolve(Roo
 const Python = BackendPython();
 const State = JSON.parse(Execute(Python, ["-c", "import json, bridge_server; print(json.dumps(bridge_server.BridgeController().state_snapshot()))"], { cwd: Backend, encoding: "utf8" }));
 Object.assign(State, { arm_connected: true, torque: true, port: "FAKE", motion_epoch: 5, motion_route: null, motion_fault: null });
+// This suite runs the hover and descent, as a bridge without the contact advance gets them: the push-in approach (GraspPlan.ts
+// GraspRules.PushIn), which the page plans for a bridge that reports contact_stop_version, has its own suite (TestPushInUi.mjs).
+delete State.contact_stop_version;
 for (const Servo of Object.values(State.servos)) Servo.moving = false;
 const Output = Path.join(Backend, "TestArtifacts"); MakeDirectory(Output, { recursive: true });
 const Server = await StartUiServer();
@@ -42,6 +45,8 @@ await Page.route("**/ollama/**", async Route => {
   if (Url.pathname.endsWith("/ps")) return Route.fulfill({ json: { models: [{ name: "AnswerTest", context_length: 32768 }] } });
   if (!Url.pathname.endsWith("/api/chat")) return Route.fulfill({ json: { data: [{ id: "AnswerTest" }] } });
   const Body = Route.request().postDataJSON();
+  // The check-in prefix warm-up (App.tsx warmAiPromptPrefix): one token, its reply thrown away; not a model ask.
+  if (Body.options?.num_predict === 1 && Body.messages.at(-1)?.role === "assistant") return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "length" } });
   if (Body.messages.length === 0) {
     Preloads.push(Body);
     return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "load" } });
@@ -134,12 +139,15 @@ try {
   // 2026-10-01 07:56: a go-ahead after the app's own stop ("ok i did that") goes on with the stopped task, its
   // object and why it stopped; it used to start an object-less task and the model went for the tape roll. The app
   // stops it here before any model call because the servo is out of the right arm's reach; the user moves it closer.
-  const Far = { ...F0524, objects: F0524.objects.map(Object_ => Object_.label === "small black object" ? { ...Object_, x: 16.1, y: 35.8 } : Object_) };
+  // (X 17.8, Y 37.9, 49.0 cm out on the bearing of the X 16.1, Y 35.8 it was: since b6329b9, Aaran 2026-11-07, the soft gripper's
+  // tool point 2.5 cm farther out reaches above that spot, which the planner then calls BLOCKED, not OUT OF REACH, and the app
+  // stops only for OUT OF REACH. At 49.0 the closest pose misses by 3.3-3.5 cm, as the stock jaws missed X 16.1, Y 35.8 by 3.4.)
+  const Far = { ...F0524, objects: F0524.objects.map(Object_ => Object_.label === "small black object" ? { ...Object_, x: 17.8, y: 37.9 } : Object_) };
   Locate = Far;
   Since = Date.now();
   await Submit("grab the black servo motor thing");
   await WaitFor(async () => TaskEnds(Since).some(Event => Event.source === "app"), "the app stops the task: out of reach");
-  Assert.match(await ReplyText(), /out of the right arm's reach \(46\.3 cm from its shoulder\)/);
+  Assert.match(await ReplyText(), /out of the right arm's reach \(49\.0 cm from its shoulder\)/);
   Assert.equal(Completions.length, 1, "Stopped by the app's own check, before any model call");
   Locate = Graspable;
   Replies.push({ response_to_user: "Going to it.", task_status: "done", motion_proposal: null });
@@ -169,7 +177,7 @@ try {
   await Submit("try again");
   await WaitFor(async () => TaskEnds(Since).some(Event => Event.source === "model_done"), "the go-ahead reaches the model");
   Assert.match(Completions.at(-1).Text, /^grab the black servo motor thing \(the app stopped it: [^\n]*; the user answered: "try again"\)/);
-  Assert.match(Completions.at(-1).Text, /TASK OBJECT "black servo motor thing": NOT detected this check-in \(possibly under the gripper or out of view\); last measured at [\d:]+ at X 16\.1, Y 35\.8/);
+  Assert.match(Completions.at(-1).Text, /TASK OBJECT "black servo motor thing": NOT detected this check-in \(possibly under the gripper or out of view\); last measured at [\d:]+ at X 17\.8, Y 37\.9/);
 
   // No colour in the phrase: the labels that could be it are offered; the model asks which one.
   Locate = Graspable;

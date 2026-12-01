@@ -60,6 +60,8 @@ import CameraDrift as CD  # noqa: E402
 import RecordedCaptures as RC  # noqa: E402
 import RobotReference as RR  # noqa: E402
 import SelfCalibration as SC  # noqa: E402
+import RecordedAlignment  # noqa: E402
+import StockGripperGeometry  # noqa: E402
 from unittest.mock import patch  # noqa: E402
 
 Fixture = json.loads(RC.Fixture("OccludedDesk-2026-10-22", "Capture.json").read_text(encoding="utf-8"))
@@ -87,6 +89,13 @@ def ArmFromRaw(Raw, ReferenceRaw=None):
     return Pose
 
 
+def DeskPath(DepthMm, Intrinsics, Model, Seq=None, ImageBgr=None, Arm=None):
+    """The desk path as it ran in CheckCapture until 2026-10-31 (CD._DeskCapture: the desk, the occluded and clear-view
+    gates, the roll-gated tape and the cart move). Since then the gate never asks the desk (Aaran: grab from anywhere);
+    these tests keep the desk path's own rules, and TestTheGateNeverAsksTheDesk the gate's."""
+    return CD._DeskCapture(DepthMm, Intrinsics, Model, Seq, ImageBgr, Arm)[0]
+
+
 class Fresh(unittest.TestCase):
     """Every test starts with no clear view of the desk remembered (CameraDrift.SessionChange): none leaks between them."""
 
@@ -107,6 +116,9 @@ class RealOccludedDeskTests(Fresh):
 
     @classmethod
     def setUpClass(Class):
+        # Recorded 2026-10-22, with the stock gripper and CAD alignment v4: replayed on them (RecordedAlignment.py).
+        Class.enterClassContext(StockGripperGeometry.Active())
+        Class.enterClassContext(RecordedAlignment.Active(4))
         Class.Model = Fixture["model"]
         Class.Camera = {Key: Class.Model[Key] for Key in ("fx", "fy", "cx", "cy", "dist")} | {"width": 1280, "height": 720}
         Folder = RC.Fixture("OccludedDesk-2026-10-22")
@@ -120,7 +132,7 @@ class RealOccludedDeskTests(Fresh):
 
     def SeeTheClearView(Self):
         """The 14:57:01 capture through CheckCapture, as live: it passes on the desk's own terms and is remembered."""
-        Result, New = Without(CD.CheckCapture(Self.ClearDepth, Self.Camera, Self.Model, Fixture["clear_view"]["seq"], Self.ClearImage, Self.ClearArm))
+        Result, New = Without(DeskPath(Self.ClearDepth, Self.Camera, Self.Model, Fixture["clear_view"]["seq"], Self.ClearImage, Self.ClearArm))
         Recorded = Fixture["clear_view"]["recorded_camera_check"]
         Self.assertEqual((Result["ok"], Result.get("error_code")), (True, None), Result)
         Self.assertIsNone(New)
@@ -129,8 +141,18 @@ class RealOccludedDeskTests(Fresh):
         return Result
 
     def Check(Self, Depth=None, Image=None, Arm=None):
-        return Without(CD.CheckCapture(Self.Depth if Depth is None else Depth, Self.Camera, Self.Model, Fixture["seq"],
+        return Without(DeskPath(Self.Depth if Depth is None else Depth, Self.Camera, Self.Model, Fixture["seq"],
                                        Self.Image if Image is None else Image, Self.Arm if Arm is None else Arm))
+
+    def TestTheGateNeverAsksTheDesk(Self):
+        # Since 2026-10-31 the stopped capture's gate is the robot alone: no desk path result decides it or rides along.
+        Result = CD.CheckCapture(Self.Depth, Self.Camera, Self.Model, Fixture["seq"], Self.Image, Self.Arm)
+        Self.assertEqual((Result["alignment_source"], Result["robot_mode"]), ("robot", RR.DeskAbsent), Result)
+        Self.assertNotEqual(Result.get("error_code"), "desk_changed_unverified", Result)
+        for Key in ("desk_check", RR.ShadowKey, "desk_occluded", "desk_agreeing_share"):
+            Self.assertNotIn(Key, Result)
+        print(f"  14:59:01 through the gate: {Result['robot_check']} (tape {Result.get('tape_check')} {Result.get('tape_error_cm')}, "
+              f"rim {Result.get('rim_check')})")
 
     def TestTheStoppedCaptureNowPasses(Self):
         # As live: desk_changed_unverified, the visible desk agreeing 63.6% and the wrist roll 59 steps off.
@@ -345,7 +367,7 @@ class SyntheticOccludedDeskTests(Fresh):
         Image, Depth, Arm = Self.View(TDC.HeadCamera, (10.0, 9.0, 2.0))
         Plain = CD.CheckDesk(Depth, TDC.Intrinsics, Self.Model)
         Self.assertEqual((Plain["ok"], Plain["error_code"]), (False, "camera_check_failed"), Plain)
-        Result, New = Without(CD.CheckCapture(Depth, TDC.Intrinsics, Self.Model, 3, Image, Arm))
+        Result, New = Without(DeskPath(Depth, TDC.Intrinsics, Self.Model, 3, Image, Arm))
         Self.assertEqual((Result["ok"], Result.get("desk_occluded")), (True, True), Result)
         Self.assertIsNone(New)
         Self.assertLess(Result["angle_deg"], 0.1)
@@ -356,7 +378,7 @@ class SyntheticOccludedDeskTests(Fresh):
         for Degrees in (1.5, -1.5):
             with Self.subTest(deg=Degrees):
                 Image, Depth, Arm = Self.View(TDC.Turned(TDC.HeadCamera, Degrees), (10.0, 9.0, 2.0))
-                Result, New = Without(CD.CheckCapture(Depth, TDC.Intrinsics, Self.Model, 3, Image, Arm))
+                Result, New = Without(DeskPath(Depth, TDC.Intrinsics, Self.Model, 3, Image, Arm))
                 Self.assertFalse(Result["ok"], Result)
                 Self.assertIsNone(New)
                 Self.assertNotIn("desk_occluded", Result)
@@ -563,7 +585,7 @@ class MatMajorityShiftTests(Fresh):
             with Self.subTest(scene=Scene):
                 Depth, Arm = Self.Scene(*Scene)
                 Image = np.full((TDC.Height, TDC.Width, 3), 90, np.uint8)
-                Result, New = Without(CD.CheckCapture(Depth, TDC.Intrinsics, Self.Model, 3, Image, Arm))
+                Result, New = Without(DeskPath(Depth, TDC.Intrinsics, Self.Model, 3, Image, Arm))
                 Self.assertFalse(Result["ok"], Result)
                 Self.assertIsNone(New)
                 Self.assertNotIn("desk_occluded", Result)
@@ -656,7 +678,7 @@ class ClutterOnMatTests(Fresh):
                       (0.7, 36, (35, 8, 33), ((-40, 10), (56, 80)), 0.7), (0.6, 36, (35, 8, 33), ((-45, 15), (60, 84)), 0.3)):
             with Self.subTest(scene=Scene):
                 Depth, Arm = Self.Scene(*Scene)
-                Result, New = Without(CD.CheckCapture(Depth, TDC.Intrinsics, Self.Model, 3, Image, Arm))
+                Result, New = Without(DeskPath(Depth, TDC.Intrinsics, Self.Model, 3, Image, Arm))
                 Self.assertFalse(Result["ok"], Result)
                 Self.assertIsNone(New)
                 Self.assertNotIn("desk_occluded", Result)
@@ -704,7 +726,7 @@ class MidTaskRollTests(Fresh):
         Gated = CD.TapeCheck(*CartView(TDC.HeadCamera, Self.Moved, Self.Rolled), TDC.Intrinsics, Self.Model, Self.Arm)
         Self.assertEqual(Gated["tape_check"], "pose_differs", Gated)
         Image, Depth = CartView(TDC.HeadCamera, Self.Moved, Self.Rolled)
-        Result, New = Without(CD.CheckCapture(Depth, TDC.Intrinsics, Self.Model, 9, Image, Self.Arm))
+        Result, New = Without(DeskPath(Depth, TDC.Intrinsics, Self.Model, 9, Image, Self.Arm))
         Self.assertTrue(Result["ok"], Result)
         Self.assertTrue(Result["desk_remeasured"])
         Self.assertIsNotNone(New)
@@ -716,7 +738,7 @@ class MidTaskRollTests(Fresh):
     def TestATapeOffTheRolledGripperStillBlocks(Self):
         # The tape where the unrolled gripper would have it: 1.34 cm from the rolled gripper's, past the cart limit.
         Image, Depth = CartView(TDC.HeadCamera, Self.Moved, Self.Point)
-        Result, New = Without(CD.CheckCapture(Depth, TDC.Intrinsics, Self.Model, 9, Image, Self.Arm))
+        Result, New = Without(DeskPath(Depth, TDC.Intrinsics, Self.Model, 9, Image, Self.Arm))
         Self.assertFalse(Result["ok"], Result)
         Self.assertIsNone(New)
         Self.assertEqual((Result["error_code"], Result["tape_check"], Result["tape_model"]), ("camera_moved", "moved", "roll_aware"), Result)
@@ -726,7 +748,7 @@ class MidTaskRollTests(Fresh):
         # An arm pose without the gripper link (as before the bridge reported it): the roll rule's words stand.
         Arm = {Key: Value for Key, Value in Self.Arm.items() if Key not in ("gripper_link", "reference")}
         Image, Depth = CartView(TDC.HeadCamera, Self.Moved, Self.Rolled)
-        Result, New = Without(CD.CheckCapture(Depth, TDC.Intrinsics, Self.Model, 9, Image, Arm))
+        Result, New = Without(DeskPath(Depth, TDC.Intrinsics, Self.Model, 9, Image, Arm))
         Self.assertEqual((Result["ok"], Result["error_code"]), (False, "desk_changed_unverified"), Result)
         Self.assertIsNone(New)
         Self.assertIn("wrist roll or jaw", Result["error"])

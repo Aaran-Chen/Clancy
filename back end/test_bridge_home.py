@@ -400,6 +400,49 @@ def test_home_preview_without_arm():
         assert controller.servos[name].target_raw == goal
 
 
+def test_home_planned_ahead_starts_at_once():
+    """Home's route planned while the arm holds still (PrePlanHome) is the route the press starts, without planning
+    again; planning it ahead moves nothing and writes nothing. (Every key and check: TestRoutePrePlan.py.)"""
+    controller, bus = make_controller()
+    displace(controller, bus)
+    controller.refresh()
+    writes = len(bus.writes)
+    planned = controller.PrePlanHome()
+    assert planned["ok"] and planned["ready"] and not planned["cached"], planned
+    assert len(bus.writes) == writes, "planning ahead wrote to the bus"
+    assert controller.MotionRoute is None
+    assert controller.PrePlanHome()["cached"], "asked again, the route is already there"
+    route = controller.PrePlans[-1]["Path"]
+
+    plans = []
+    plan = controller.PlanMotionRoute
+    controller.PlanMotionRoute = lambda *args, **options: plans.append(1) or plan(*args, **options)
+    ok, text = controller.go_home()
+    assert ok, text
+    assert not plans, "the press planned Home again"
+    assert controller.MotionRoute["Path"] == list(route)
+    assert controller.MotionRoute["PrePlanSeconds"] is not None
+    run_frames(controller, bus)
+    assert_at_home(controller, bus)
+
+
+def test_home_planned_ahead_is_planned_again_once_the_arm_moved():
+    """A pre-plan left from where the arm was: moved since (3 steps), Home plans from where it is, as it always did."""
+    controller, bus = make_controller()
+    displace(controller, bus)
+    controller.refresh()
+    assert controller.PrePlanHome()["ok"]
+    hold_at(controller, bus, "elbow_flex", controller.servos["elbow_flex"].present_raw + 3)
+    controller.refresh()
+
+    ok, text = controller.go_home()
+    assert ok, text
+    assert controller.MotionRoute.get("PrePlanSeconds") is None
+    assert controller.MotionRoute["Start"]["elbow_flex"] == bus.position["elbow_flex"]
+    run_frames(controller, bus)
+    assert_at_home(controller, bus)
+
+
 def test_hold_redrives_gravity_sag():
     """Hold must actively drive back a joint that droops after torque is on.
 

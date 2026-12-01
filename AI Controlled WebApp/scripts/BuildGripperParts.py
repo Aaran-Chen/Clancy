@@ -55,7 +55,8 @@ PalmZ, SpacingCm = -3.72, 0.3
 # GraspRules.ContactMarginCm in GraspPlan.ts: cover radius plus decimation loss must stay within it.
 ContactMarginCm = 0.4
 # The fixed pad (report C 2a): its inner face is at x -0.79 between these depths, where the tool point sits.
-PadDepth, PadX = (-10.36, -9.44), -0.79
+# The soft gripper (2026-11-07): the fixed finger's flat tip pad, x -1 mm, z 120 to 128 mm in the body frame.
+PadDepth, PadX = (-12.705, -11.905), -0.1
 # The silhouettes' outline tolerance (Douglas-Peucker), and how far outside them every mesh vertex may fall.
 SilhouetteToleranceCm = 0.02
 
@@ -151,7 +152,8 @@ def Build():
     FingerFaces = Faces["gripper_link__1"][(Body[Faces["gripper_link__1"]][:, :, 2] < PalmZ).all(axis=1)]
     FingerOutline = Silhouette(Body, FingerFaces, [0, 2])
     # The pad face the tool point sits on is the finger outline's inner side there.
-    PadSide = [X for X, Z in FingerOutline if PadDepth[0] <= Z <= PadDepth[1]]
+    # (within 0.1 cm of it: the soft pad is one straight outline edge, its ends just outside the depth range)
+    PadSide = [X for X, Z in FingerOutline if PadDepth[0] - 0.1 <= Z <= PadDepth[1] + 0.1]
     if not PadSide or abs(max(PadSide) - PadX) > 0.03:
         raise ValueError(f"the fixed finger outline's inner face is at x {max(PadSide or [Np.nan]):.3f}, not {PadX}")
     ServoHull = Np.round(Trimesh.convex.convex_hull(Servo).vertices, 3).tolist()

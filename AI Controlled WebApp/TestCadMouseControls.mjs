@@ -10,6 +10,8 @@ const Root = Path.dirname(FilePath(import.meta.url));
 const Backend = Path.resolve(Root, "../back end");
 const Python = BackendPython();
 const State = JSON.parse(Execute(Python, ["-c", "import json, bridge_server; print(json.dumps(bridge_server.BridgeController().state_snapshot()))"], { cwd: Backend, encoding: "utf8" }));
+// A connected, holding arm (faked): Send is disabled while no arm is connected, and this test reads Send as the target's verdict.
+Object.assign(State, { arm_connected: true, torque: true, port: "FAKE" });
 State.status = "CAD preview";
 const Output = Path.join(Backend, "TestArtifacts"); MakeDirectory(Output, { recursive: true });
 const Server = await StartUiServer();

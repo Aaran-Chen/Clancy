@@ -104,6 +104,18 @@ arm is moving or outside its slider arcs, or the gripper is squeezing an object 
   firmware's overload protection allows. Decoded with bit 15 it reads +1224, more than full duty, which is impossible.
   The fix (G1): decode Present_Load with bit 10 (and only Present_Load; position, goal and speed keep bit 15), with a
   test that 1224 decodes to -200 and 200 to +200.
+- **[Measured 2026-11-03] Present_Load's sign is the opposite of the effort toward rising raw positions**: the first
+  complete calibration read every joint's velocity slope at -0.88 to -0.94 of the motor's prior. `GuideBus.ReadPresent`
+  negates it, so the law and the fit see the effort.
+- **[Measured 2026-11-03] The arm needs about 0.52 of the URDF's gravity effort**: the same calibration's band centres,
+  with the sign corrected (`HandGuidePlant.SignCorrectedModel`: the fit is linear in them), put the lift and elbow links
+  at 0.52 and the wrist at 0.49 of the URDF (elbow 96-115 duty units at Home, where the URDF says 202). Saved with the
+  URDF as its model, the elbow was held about 80 units above its weight, nearly all its static friction: it crept up at
+  every start, the probe took its friction assist away in all three guide sessions, and the starts away from Home were
+  aborted. `hand_guide_calibration.json` now holds 0.52 x the URDF (inside the 0.5-1.8 check while guiding); on the
+  plant of that arm (`TestHandGuideCalibration.SavedCalibrationTests`) the elbow keeps its assist, a push either way
+  stops within 0.3 s of letting go, and friction at 0.4 x calibrated still loses its assist at the probe. A new
+  calibration replaces it with a full fit.
 - **Loads** (URDF, bare arm, worst over the soft box): lift 0.864 N m, elbow 0.453, wrist 0.117 (with 100 g in the
   jaws 1.268 / 0.743 / 0.274): 400 / 210 / 54 duty units at 8.9 V. Pan, roll and gripper carry no gravity torque worth
   the name (pan 0, roll at most 0.006 N m, the gripper's jaw at most 0.0035 N m: `pan_roll_gripper.py`).
@@ -488,11 +500,13 @@ F(q) = F0 + f |G(q)|; growth with speed gives kv; hover test sets alpha 0.90-1.0
    speed = the kinetic friction f_kin; growth from the slow to the fast speed = kv. Plant: f_kin comes out as the gear's friction plus the
    output bearing's (roll mid: 31.1 units against 29.6 for the gear alone), kv 240-245 against 274 (an underestimate,
    which errs safe: the lead then cancels less).
-7. **Spin-down** of roll and gripper: driven at 45 and then 90 deg/s, then Torque_Enable 0, positions read at 100 Hz for
+7. **Spin-down** of roll and gripper (since 2026-11-03 not run by default: the roll and the gripper are neither swept nor spun, and keep the last calibration's values, or the back-EMF prior with `f_kin` 0 and `coast_brakes` false): driven at 45 and then 90 deg/s, then Torque_Enable 0, positions read at 100 Hz for
    0.4 s. Coulomb friction alone (a floating driver) makes the run-on grow with v^2, the back-EMF brake with v: the
    driver floats if the ratio of the two run-ons is at least 2.2 and the 90 deg/s run-on at least 3 deg. Plant: 12/12
    classified correctly over three friction levels (floating 2.7-3.6 ratio and 4.8-10.7 deg; braking 1.4-1.5 and
    1.7-1.9 deg). It sets `coast_brakes` for all six (one driver design), and must agree with bring-up S2.
+
+**Defaults since 2026-11-03:** comp lead c 0.8 and friction assist k_f 0.7 (the validated maxima), because the real arm pushed back too hard at 0.6 and 0.5; the fit's URDF band is 0.5-1.8, the same as the runtime check.
 
 **Accepted only if** (added to the old list): every free joint's f_kin positive and two runs within 20 %; every kv
 within 0.75-1.10 of the motor prior and two runs within 10 %; the spin-down verdict the same on roll and gripper.

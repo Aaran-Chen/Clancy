@@ -1,0 +1,23 @@
+/* The button tooltip (ButtonTooltips.tsx): a small panel in the mode's colours with a lamp edge and a caret toward
+   its button. A manual popover, so the UA's centred, bordered popover box is undone here. Nothing animates (the
+   Synthwave rule): it appears whole, after its delay. */
+.button-tip {
+  position: fixed; inset: auto; margin: 0; z-index: 2147483000;
+  max-width: min(300px, calc(100vw - 16px)); width: max-content; padding: 7px 10px; overflow: visible;
+  border: 1px solid var(--lamp-line, #a2c7fa4d); border-left: 2px solid var(--lamp-deep, #668abe); border-radius: var(--radius, 2px);
+  background: var(--panel-high, #20242c); color: var(--text, #e9ecf1);
+  box-shadow: 0 0 0 1px #0007, 0 0 14px -6px var(--lamp-deep, #668abe), 0 8px 24px #0009;
+  font: 12px/1.45 var(--font, "Play", "Segoe UI", sans-serif); letter-spacing: .01em; text-align: left;
+  white-space: normal; overflow-wrap: break-word; pointer-events: none; user-select: none;
+}
+.button-tip:not(:popover-open) { display: none; }
+.button-tip::after {
+  content: ""; position: absolute; left: var(--tip-arrow-x, 50%); width: 7px; height: 7px;
+  translate: -50% 0; rotate: 45deg; background: inherit; border: inherit; border-left-width: 1px;
+}
+.button-tip[data-side="top"]::after { bottom: -5px; border-top: 0; border-left: 0; }
+.button-tip[data-side="bottom"]::after { top: -5px; border-bottom: 0; border-right: 0; }
+@media (forced-colors: active) {
+  .button-tip { border: 1px solid CanvasText; background: Canvas; color: CanvasText; box-shadow: none; }
+  .button-tip::after { display: none; }
+}

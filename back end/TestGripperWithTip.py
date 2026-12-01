@@ -267,7 +267,9 @@ class GripperWithTipTests(Unittest.TestCase):
                     Self.assertEqual(Controller.MotionRoute["Start"]["gripper"], 1916)
                     Execute(Self, Controller, Bus)
                 else:
-                    Self.assertEqual(Message, "Arm moved during planning; retry from its new position")
+                    # The refusal names the joint, how far it moved and what it may (2026-11-18).
+                    Allowed = Bridge.GRIPPER_GOAL_TOLERANCE_RAW if Joint == "gripper" else 2
+                    Self.assertEqual(Message, f"Arm moved during planning ({Joint} {Creep} steps, allowed {Allowed}); retry from its new position")
 
     def TestGripperCreepNeedsTheFullAllowanceAtTheStart(Self):
         """Beside the mast the start pose lacks the tracking allowance: any creep refuses, as before.
@@ -289,7 +291,7 @@ class GripperWithTipTests(Unittest.TestCase):
         with Patch.object(Bridge.BridgeController, "PlanCartesianMotion", Creeping):
             Ok, Message = Controller.send_ik(Target={**TableTarget, "wrist_pitch": TablePitch})
         Self.assertFalse(Ok)
-        Self.assertEqual(Message, "Arm moved during planning; retry from its new position")
+        Self.assertEqual(Message, "Arm moved during planning (gripper 3 steps, allowed 2); retry from its new position")
 
     def TestTheBridgeSaysItTakesAGripperWithATipMove(Self):
         Controller, _ = MakeController()

@@ -7,7 +7,12 @@ import { test as Test, after as After } from 'node:test';
 import Assert from 'node:assert/strict';
 import Path from 'node:path';
 import { fileURLToPath as FilePath } from 'node:url';
-import { Fixture } from './UiTestLib.mjs';
+// (2026-11-07: the arm wears the soft gripper since b6329b9. This suite replays what the planner did with the stock jaws,
+// so the current lib is bundled on their geometry: UiTestLib.mjs StockGripper, 11496b1's CAD, collision and gripper files
+// and GripperProfiles.stock.)
+// (And on the CAD alignment of the 2026-10-22 recording and of Base's own back end, v4: UiTestLib.mjs RecordedAlignment, since
+// d2bbaa3, Aaran 2026-11-10, alignment v6.)
+import { Fixture, RecordedAlignment, StockGripper } from './UiTestLib.mjs';
 
 // "grab the white pill bottle", 2026-10-22 14:53:45 UTC: the /locate reply of 14:54:03 (back end/TestFixtures/
 // PillBottle-2026-10-22/Locate.json, from that day's grounding.jsonl) with the Home the app held (HomePreset.json there:
@@ -27,7 +32,7 @@ const Home = { name: 'recorded-home', setup(Builder) {
 async function Load(LibDir) {
   const Output = await Build({ stdin: { contents: `export * from './AiMeasurements'; export * from './GraspPlan'; export { INITIAL_SERVOS, modelPointFromDisplayPoint, mirrorDisplayPoint, solveIkPreview, rawFromAngle } from './robotModel';`,
     resolveDir: LibDir, loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.json': 'json' },
-    nodePaths: [Path.join(Root, 'node_modules')], plugins: [Home] });
+    nodePaths: [Path.join(Root, 'node_modules')], plugins: [Home, ...(LibDir.startsWith(Path.join(Root, 'src')) ? [RecordedAlignment, StockGripper] : [])] });
   const Module = { exports: {} };
   new Function('require', 'module', 'exports', Output.outputFiles[0].text)(CreateRequire(import.meta.url), Module, Module.exports);
   return Module.exports;
@@ -254,7 +259,14 @@ Test('held on the desk route: a carry toward the keyboard against it is refused 
   // swings the held bottle toward the keyboard's part its measurement took in, TaskContactPrisms; the plan lifts in steps).
   const Step = New.PlanLiftStepCm(Reach.Plan);
   for (const Up of [0.5, 1, Step]) Assert.equal(HeldMove(Guard, 0, Up, Reach.Plan.Pitch), 'ALLOWED', `${Up} cm up`);
-  Assert.match(HeldMove(Guard, 0, 5, Reach.Plan.Pitch), /^That route is blocked: the held white pill bottle would be pushed further into observed environment against it \(inside its measured box\)/);
+  // Since 2026-11-01 a scene's cell may overlap the held box by CarriedSceneOverlapCm, which this longer swing stays within: it runs.
+  // With none allowed it is refused, as before.
+  Assert.equal(HeldMove(Guard, 0, 5, Reach.Plan.Pitch), 'ALLOWED');
+  const Overlap = New.GraspRules.CarriedSceneOverlapCm;
+  New.GraspRules.CarriedSceneOverlapCm = 0;
+  try {
+    Assert.match(HeldMove(Guard, 0, 5, Reach.Plan.Pitch), /^That route is blocked: the held white pill bottle would (?:touch|be pushed further into) observed environment against it \(inside its measured box\)/);
+  } finally { New.GraspRules.CarriedSceneOverlapCm = Overlap; }
 });
 
 Test('a kept plan keeps the desk solids it was made clear of on a check-in whose frame registered no scene', () => {

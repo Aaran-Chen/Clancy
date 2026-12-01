@@ -1,7 +1,12 @@
-"""Rolling the cart against the desk: the desk is re-measured, a camera that moved on the arm still blocks.
+"""Rolling the cart against the desk: the desk is no longer compared, a camera that moved on the arm still blocks.
 
 The arm, the depth camera and the basket ride one cart; the desk does not (CameraDrift's module
-notes). Synthetic scenes use TestDepthCamera's ray-caster: a cart move is a rigid motion of the
+notes). Since 2026-10-31 (Aaran: grab from the old desk, shelves and anywhere) CheckCapture never compares the
+desk in view with the calibration's: the robot's own witnesses (RobotReference.Check: the roll-aware gripper tape
+and the basket rim) decide every capture, so a moved cart passes on the tape and nothing is re-measured. The arms
+here carry the gripper link frames the live bridge reports (TestRobotReference.SyntheticArm / ArmFromRaw), which
+the roll-aware tape needs. The desk path's re-measured baseline (CD._DeskCapture) is still saved by
+calibration.save_remeasured_desk, tested on its own (SaveTests). Synthetic scenes use TestDepthCamera's ray-caster: a cart move is a rigid motion of the
 world under the arm and camera together, so the desk is rendered from the moved pose while the
 gripper tape stays where the calibrated camera sees the arm; a droop turns the camera on the arm.
 The cart-move replays run on the 2026-10-03 captures and the 2026-10-02 21:09 calibration as fitted, kept in git
@@ -41,6 +46,8 @@ import object_locator  # noqa: E402
 import RecordedCaptures as RC  # noqa: E402
 import RobotReference as RR  # noqa: E402
 import SelfCalibration as SC  # noqa: E402
+import RecordedAlignment  # noqa: E402
+import StockGripperGeometry  # noqa: E402
 
 Root = Path(__file__).resolve().parent
 Intrinsics, Width, Height, TableZ = TDC.Intrinsics, TDC.Width, TDC.Height, TDC.TableZ
@@ -48,6 +55,8 @@ Desk = TDC.Workspace()[0]  # the desk, standing on the room floor
 Tape = np.array([1.2, -0.6, 0.8])
 TapePose = {"wrist_roll_raw": 2048, "gripper_raw": 2100}
 Recalibrating = ("recalibrat", "Automatic calibration", "Lock the camera head")
+# The rim not judging, where a test is of the tape alone: since 2026-11-01 a rim within its limits overrules the tape.
+RimNotJudging = {"rim_check": "not_judgeable", "rim_reason": "only 12 of 28 cm of the rim are clear, 8 agreeing"}
 
 
 def CartMoved(Model, TiltDeg=0.0, TiltAxis=(1.0, 0.0, 0.0), YawDeg=0.0, Shift=(0.0, 0.0, 0.0), Pivot=(0.0, 30.0, TableZ)):
@@ -87,6 +96,19 @@ def CartView(OnArm, Truth, Point, Items=(), Plate=60, Red=True):
     return Image, Depth
 
 
+def LinkedArm(Joints, Point):
+    """The arm pose with the gripper link frames the live bridge reports (TestRobotReference.SyntheticArm).
+    Imported here: TestRobotReference imports this module."""
+    from TestRobotReference import SyntheticArm
+    return SyntheticArm(np.asarray(Joints, dtype=np.float64), Point)
+
+
+def LiveArm(Raw, Model):
+    """ArmFromRaw with the gripper link and the calibration's reference pose, as the live bridge reports it."""
+    from TestRobotReference import ArmFromRaw as Linked
+    return Linked(Raw, RR.ReferenceRaw(Model))
+
+
 def Without(Result):
     """A CheckCapture result with its re-measured baseline taken off: (result, baseline or None)."""
     Remeasured = CD.TakeRemeasuredReference(Result)
@@ -98,14 +120,14 @@ CartMove = {"TiltDeg": 2.0, "TiltAxis": (1.0, 0.4, 0.0), "YawDeg": 8.0, "Shift":
 
 
 class CartMoveTests(unittest.TestCase):
-    """CheckCapture when the desk disagrees with its baseline: the gripper tape decides."""
+    """CheckCapture when the desk disagrees with its baseline: the robot's witnesses decide, the desk is not asked."""
 
     @classmethod
     def setUpClass(Class):
         Class.Model = dict(TDC.Verified(TDC.HeadCamera, [Desk], FloorZ=TDC.RoomFloorZ, TapePose=TapePose),
                            marker_corners_gripper_cm=[Tape.tolist()])
         Joints, Class.Point = TDC.ArmInView(TDC.HeadCamera, Tape)
-        Class.Arm = {"ok": True, "joints": Joints.tolist(), "servos_raw": {"wrist_roll": 2048, "gripper": 2100}}
+        Class.Arm = LinkedArm(Joints, Class.Point)
         Class.Moved = CartMoved(TDC.HeadCamera, **CartMove)
 
     def Check(Self, OnArm, Truth, Arm=None, Model=None, **View):
@@ -114,57 +136,29 @@ class CartMoveTests(unittest.TestCase):
 
     def TestStillCartPassesAsBefore(Self):
         Result = Self.Check(TDC.HeadCamera, TDC.HeadCamera)
-        Self.assertTrue(Result["ok"], Result)
-        Self.assertEqual(Result["tape_check"], "ok")
+        Self.assertEqual((Result["ok"], Result["robot_check"], Result["tape_check"]), (True, "verified", "ok"), Result)
         Self.assertNotIn("desk_remeasured", Result)
         Self.assertNotIn(CD.RemeasuredKey, Result)
 
-    def TestMovedCartIsReMeasuredWhenTheTapeAgrees(Self):
+    def TestAMovedCartPassesOnTheTapeAndNothingIsRemeasured(Self):
         Plain = CD.CheckDesk(CartView(TDC.HeadCamera, Self.Moved, Self.Point)[1], Intrinsics, Self.Model)
-        Self.assertFalse(Plain["ok"], "the desk alone blocks a moved cart")
+        Self.assertFalse(Plain["ok"], "the desk alone would block a moved cart")
         Result, New = Without(Self.Check(TDC.HeadCamera, Self.Moved))
-        Self.assertTrue(Result["ok"], Result)
-        Self.assertTrue(Result["desk_remeasured"])
-        Self.assertEqual(Result["tape_check"], "ok")
+        Self.assertEqual((Result["ok"], Result["alignment_source"], Result["robot_check"], Result["tape_check"]), (True, "robot", "verified", "ok"), Result)
         Self.assertLess(Result["tape_error_cm"], 0.2)
-        Self.assertLess(Result["angle_deg"], 0.05, "judged against the desk measured on this frame")
-        Change = Result["desk_change"]
-        Self.assertEqual(Change["error_code"], Plain["error_code"])
-        Self.assertAlmostEqual(Change["plane_angle_deg"], 2.0, delta=0.1)
-        Self.assertIn("desk re-measured on this capture", Result["reason"])
-        Self.assertNotIn(CD.RemeasuredKey, Result)
-        # The new baseline: this frame's desk, checksummed to the same camera, the old desk kept.
-        Old = Self.Model["drift_reference"]
-        Self.assertEqual(CD.VerifiedReference(dict(Self.Model, drift_reference=New))[1], "")
-        for Key in ("version", "method", "fitted_at", "tape_pose", "tape_area_cm2", "keyframe"):
-            Self.assertEqual(New[Key], Old.get(Key), Key)
-        Self.assertEqual((New["frames"], New["desk_remeasured_from"]["seq"]), (1, 9))
-        Self.assertEqual(New["desk_remeasured_from"]["tape_error_cm"], Result["tape_error_cm"])
-        [Replaced] = New["desk_history"]
-        Self.assertEqual((Replaced["desk_n"], Replaced["desk_d"], Replaced["source"]), (Old["desk_n"], Old["desk_d"], "calibration"))
-        Self.assertEqual(Replaced["desk_map"], Old["desk_map"])
-        # The desk the supports are judged on is the moved desk, in the arm's frame.
-        Normal, Offset = CD.DisplayDeskPlane(dict(Self.Model, drift_reference=New))
-        Moved = CartMoved(TDC.HeadCamera, **CartMove)
-        for X, Y in ((-20.0, 35.0), (10.0, 50.0), (-40.0, 70.0)):
-            World = np.array([X, Y, TableZ])
-            Arm = DG.CameraToDisplay(DG.DisplayToCamera(World, Moved), TDC.HeadCamera)[0]
-            Self.assertAlmostEqual(float(Normal @ Arm), Offset, delta=0.15, msg=(X, Y))
-        # Captures after it pass the plain check; another re-measure starts the history.
-        Saved = dict(Self.Model, drift_reference=New)
-        Cup = (np.array([-18.0, 40.0, TableZ]), np.array([-12.0, 46.0, TableZ + 9.0]))
-        Later = Self.Check(TDC.HeadCamera, Self.Moved, Model=Saved, Items=[Cup])
-        Self.assertTrue(Later["ok"], Later)
-        Self.assertNotIn("desk_remeasured", Later)
-        Self.assertLess(Later["angle_deg"], 0.05)
-        Again, Newer = Without(Self.Check(TDC.HeadCamera, CartMoved(Self.Moved, TiltDeg=-1.5), Model=Saved))
-        Self.assertTrue(Again["desk_remeasured"], Again)
-        Self.assertEqual([Entry["source"] for Entry in Newer["desk_history"]], ["remeasure", "calibration"])
-        Self.assertEqual(Newer["desk_history"][0]["measured_at"], New["desk_remeasured_at"])
+        Self.assertIsNone(New)
+        for Key in ("desk_remeasured", "desk_change", "desk_check"):
+            Self.assertNotIn(Key, Result)
+        # Further than a cart moves (a 6 deg tilt, the desk 4 cm off: a shelf, another table) passes too.
+        for Name, Truth in (("tilt 6", CartMoved(TDC.HeadCamera, TiltDeg=6.0)), ("4 cm", CartMoved(TDC.HeadCamera, Shift=(0.0, 0.0, 4.0)))):
+            with Self.subTest(Name):
+                Far, New = Without(Self.Check(TDC.HeadCamera, Truth))
+                Self.assertEqual((Far["ok"], Far["robot_check"]), (True, "verified"), Far)
+                Self.assertIsNone(New)
 
     def TestDroopOrTurnOnTheArmStillBlocks(Self):
-        # A camera that drooped or turned 2-5 deg on the arm moves the tape 1.5-3.8 cm here, with or without
-        # the cart moved too: the tape, not only the desk, calls it a moved camera.
+        # A camera that drooped or turned 2-5 deg on the arm moves the tape 1.4-3.8 cm here, with or without
+        # the cart moved too: the tape calls it a moved camera.
         for Axis, Name in (("x", "droop"), ("y", "turn")):
             for Degrees in (2.0, -2.0, 5.0, -5.0):
                 OnArm = TurnedOnArm(TDC.HeadCamera, Degrees, Axis)
@@ -174,82 +168,65 @@ class CartMoveTests(unittest.TestCase):
                         Self.assertFalse(Result["ok"], Result)
                         Self.assertEqual((Result["error_code"], Result["tape_check"]), ("camera_moved", "moved"), Result)
                         Self.assertGreater(Result["tape_error_cm"], 1.4)
-                        Self.assertIn("Lock the camera head, then run Automatic calibration.", Result["error"])
+                        Self.assertIn("recalibrate (Automatic calibration).", Result["error"])
                         Self.assertIsNone(New)
                         Self.assertNotIn("desk_remeasured", Result)
-        # Once the desk moved, a tape within the general limit but past the cart's still blocks.
-        Image, Depth = CartView(TDC.HeadCamera, Self.Moved, Self.Point)
+        # A tape 0.88 cm from where the arm puts it blocks at the robot's limit, the desk moved or not.
         Distance = float(DG.DisplayToCamera(Self.Point, TDC.HeadCamera)[0][2])
-        Off = np.roll(Image, round(0.88 * Intrinsics["fx"] / Distance), axis=1)  # the tape 0.88 cm from where the arm puts it
-        Result, New = Without(CD.CheckCapture(Depth, Intrinsics, Self.Model, 9, Off, Self.Arm))
-        Self.assertTrue(CD.CartTapeMaxErrorCm < Result["tape_error_cm"] <= CD.TapeMaxErrorCm, Result)
-        Self.assertEqual((Result["ok"], Result["error_code"], Result["tape_check"]), (False, "camera_moved", "moved"))
-        Self.assertIn(f"(limit {CD.CartTapeMaxErrorCm} cm)", Result["reason"])
-        Self.assertIsNone(New)
-        Still = CD.CheckCapture(CartView(TDC.HeadCamera, TDC.HeadCamera, Self.Point)[1], Intrinsics, Self.Model, 9, Off, Self.Arm)
-        Self.assertEqual((Still["ok"], Still["tape_check"]), (True, "ok"), "a still desk keeps the general limit")
+        for Name, Truth in (("cart moved", Self.Moved), ("cart still", TDC.HeadCamera)):
+            with Self.subTest(Name):
+                Image, Depth = CartView(TDC.HeadCamera, Truth, Self.Point)
+                Off = np.roll(Image, round(0.88 * Intrinsics["fx"] / Distance), axis=1)
+                Result, New = Without(CD.CheckCapture(Depth, Intrinsics, Self.Model, 9, Off, Self.Arm))
+                Self.assertTrue(RR.TapeVerifiedCm < Result["tape_error_cm"] <= CD.TapeMaxErrorCm, Result)
+                Self.assertEqual((Result["ok"], Result["error_code"], Result["tape_check"]), (False, "camera_moved", "moved"))
+                Self.assertIsNone(New)
 
-    def TestUnjudgeableTapeSaysWhatLetsItJudge(Self):
-        Cases = [("torque off", {"ok": False, "reason": "torque off"}, {}, "torque is off", "Turn the torque on"),
-                 ("moving", {"ok": False, "reason": "arm moved since the capture"}, {}, "was moving", "Hold the arm still"),
-                 ("disconnected", {"ok": False, "reason": "arm not connected"}, {}, "not connected", "Connect the arm"),
-                 ("roll turned", dict(Self.Arm, servos_raw={"wrist_roll": 2148, "gripper": 2100}), {}, "wrist roll or jaw", "Park the arm"),
-                 ("tape hidden", None, {"Red": False}, "not seen where the arm puts it", "Park the arm")]
-        for Name, Arm, View, Why, Fix in Cases:
+    def TestUnjudgeableTapeIsAssumedAndSaysWhy(Self):
+        # The desk is not asked, so a tape that cannot judge passes as "assumed", with a one-line warning saying why,
+        # and never asks to recalibrate.
+        Cases = [("torque off", {"ok": False, "reason": "torque off"}, {}, "the arm's torque is off"),
+                 ("moving", {"ok": False, "reason": "arm moved since the capture"}, {}, "the arm was moving"),
+                 ("disconnected", {"ok": False, "reason": "arm not connected"}, {}, "the arm is not connected"),
+                 ("tape hidden", None, {"Red": False}, "not seen where the arm puts it")]
+        for Name, Arm, View, Why in Cases:
             with Self.subTest(Name):
                 Result, New = Without(Self.Check(TDC.HeadCamera, Self.Moved, Arm=Arm, **View))
-                Self.assertFalse(Result["ok"])
+                Self.assertEqual((Result["ok"], Result["robot_check"]), (True, "assumed"), Result)
                 Self.assertIsNone(New)
-                Self.assertEqual(Result["error_code"], "desk_changed_unverified", Result)
-                Self.assertIn("The desk moved against the arm since calibration at 15:04 (was the cart moved?)", Result["error"])
-                Self.assertIn(Why, Result["error"])
-                Self.assertIn(Fix, Result["error"])
-                Self.assertTrue(Result["error"].endswith("then send again."), Result["error"])
+                Self.assertNotIn("error_code", Result)
+                Self.assertTrue(Result["warning"].startswith("Camera assumed where it was calibrated at 15:04"), Result["warning"])
+                Self.assertIn(Why, Result["warning"])
                 for Words in Recalibrating:
-                    Self.assertNotIn(Words, Result["error"])
-                Self.assertAlmostEqual(Result["desk_change"]["plane_angle_deg"], 2.0, delta=0.1)
-
-    def TestMoreThanACartMovesIsTheDesksBlock(Self):
-        # A 6 deg tilt, or the desk 4 cm off, is not a cart on the floor: the desk check's own block stands.
-        for Name, Truth in (("tilt 6", CartMoved(TDC.HeadCamera, TiltDeg=6.0)), ("4 cm", CartMoved(TDC.HeadCamera, Shift=(0.0, 0.0, 4.0)))):
-            with Self.subTest(Name):
-                Plain = CD.CheckDesk(CartView(TDC.HeadCamera, Truth, Self.Point)[1], Intrinsics, Self.Model)
-                Result, New = Without(Self.Check(TDC.HeadCamera, Truth))
-                Self.assertFalse(Result["ok"])
-                Self.assertIsNone(New)
-                Self.assertEqual((Result["error_code"], Result["error"]), (Plain["error_code"], Plain["error"]))
-                Self.assertIn("more than moving the cart does", Result["reason"])
-                Self.assertEqual(Result["tape_check"], "ok")
+                    Self.assertNotIn(Words, Result["warning"])
 
     def TestNoTapeOrNoDepthKeepsTheOldBlocks(Self):
-        # A calibration without a tape offset has nothing to tell a moved cart from a moved camera.
+        # A calibration without a tape offset: nothing can check the camera, so it is assumed (with a warning).
         Bare = {Key: Value for Key, Value in Self.Model.items() if Key != "marker_corners_gripper_cm"}
         Image, Depth = CartView(TDC.HeadCamera, Self.Moved, Self.Point)
-        Plain = CD.CheckDesk(Depth, Intrinsics, Bare, 9, Self.Arm)  # the cells the arm covers left out, as CheckCapture does
         Result = CD.CheckCapture(Depth, Intrinsics, Bare, 9, Image, Self.Arm)
-        # The robot's reading rides beside a desk result (RobotReference.ShadowKey) and decides nothing.
-        Self.assertEqual({Key: Value for Key, Value in Result.items() if Key not in ("check_ms", RR.ShadowKey)},
-                         {Key: Value for Key, Value in Plain.items() if Key != "check_ms"})
+        Self.assertEqual((Result["ok"], Result["robot_check"]), (True, "assumed"), Result)
+        Self.assertIn("the calibration has no tape offset on the gripper", Result["warning"])
         Self.assertEqual(CD.CheckCapture(None, Intrinsics, Self.Model, 9, Image, Self.Arm)["error_code"], "camera_check_failed")
         Self.assertEqual(CD.CheckCapture(Depth, Intrinsics, TDC.HeadCamera, 9, Image, Self.Arm)["error_code"], "camera_not_verified")
-        # No desk in view at all is not a moved desk either: the robot checks the camera instead (this
-        # arm pose carries no gripper frame, so the tape cannot judge and the camera is assumed; RobotReference).
+        # No desk in view at all: the robot checks the camera the same way (here the tape's plate has no depth: assumed).
         Floor = TDC.RenderDepth(TDC.HeadCamera, [], FloorZ=TDC.RoomFloorZ)
         Robot = CD.CheckCapture(Floor, Intrinsics, Self.Model, 9, Image, Self.Arm)
-        Self.assertNotEqual(Robot.get("error_code"), "desk_changed_unverified")
         Self.assertEqual((Robot["ok"], Robot["alignment_source"], Robot["robot_check"]), (True, "robot", "assumed"), Robot)
-        Self.assertEqual(Robot["desk_check"]["error_code"], "camera_check_failed")
+        Self.assertNotIn("desk_check", Robot)
 
 
 class SaveTests(unittest.TestCase):
-    """calibration.save_remeasured_desk and /locate: the re-measured desk is saved, and only it."""
+    """calibration.save_remeasured_desk on the desk path's re-measured baseline (CD._DeskCapture, no longer part of the
+    gate), and /locate: a moved cart is measured on the surface around each object and nothing is saved."""
 
     @classmethod
     def setUpClass(Class):
         Class.Model = dict(TDC.Verified(TDC.HeadCamera, [Desk], FloorZ=TDC.RoomFloorZ, TapePose=TapePose),
                            marker_corners_gripper_cm=[Tape.tolist()], fit_rms_px=0.8, observations_used=22)
         Joints, Class.Point = TDC.ArmInView(TDC.HeadCamera, Tape)
-        Class.Arm = {"ok": True, "joints": Joints.tolist(), "servos_raw": {"wrist_roll": 2048, "gripper": 2100}}
+        # The desk path's own tape (CameraDrift.TapeCheck) reads the joints; /locate's gate the link frames.
+        Class.Arm = LinkedArm(Joints, Class.Point)
         Class.Moved = CartMoved(TDC.HeadCamera, **CartMove)
 
     def setUp(Self):
@@ -268,7 +245,7 @@ class SaveTests(unittest.TestCase):
 
     def Remeasure(Self, Model=None):
         Image, Depth = CartView(TDC.HeadCamera, Self.Moved, Self.Point)
-        return Without(CD.CheckCapture(Depth, Intrinsics, Model or Self.Model, 9, Image, Self.Arm))
+        return Without(CD._DeskCapture(Depth, Intrinsics, Model or Self.Model, 9, Image, Self.Arm)[0])
 
     def TestSaveReplacesOnlyTheDeskBaseline(Self):
         Before = Self.Saved()
@@ -316,37 +293,32 @@ class SaveTests(unittest.TestCase):
             return object_locator.locate_objects(TDC.Encode(Capture), depth={"depth_mm": Depth, "intrinsics": dict(Intrinsics), "mirrored": True,
                                                                             "seq": 77}, mirrored=True, arm=Self.Arm), Detect
 
-    def TestLocateSavesTheDeskAndMeasuresOnIt(Self):
-        # A cup on the moved desk: /locate re-measures and saves the desk, and the cup stands on it.
+    def TestLocateMeasuresOnTheMovedDeskAndSavesNothing(Self):
+        # A cup on the moved desk: /locate does not re-measure or save the desk, and the cup stands where the moved desk
+        # is. Since 2026-11-01 it measures on the desk first (Desk=True), with Desk=False only for what that withholds.
         Cup = (np.array([-18.0, 40.0, TableZ]), np.array([-12.0, 46.0, TableZ + 9.0]))
         Image, Depth = CartView(TDC.HeadCamera, Self.Moved, Self.Point, Items=[Cup])
         Box = TDC.CaptureBox(Self.Moved, *Cup)
+        Before = Self.Saved()
         Result, Detect = Self.Locate(Image, Depth, [TDC.Detected("cup", Box)])
         Self.assertTrue(Result["ok"], Result)
         Detect.assert_called()
         Check = Result["camera_check"]
-        Self.assertEqual((Check["desk_remeasured"], Check["desk_saved"]), (True, True), Check)
+        Self.assertEqual((Check["robot_check"], Check.get("desk_remeasured"), Check.get("desk_saved")), ("verified", None, None), Check)
         Self.assertNotIn(CD.RemeasuredKey, Check)
-        Saved = Self.Saved()["camera_model"]["drift_reference"]
-        Self.assertEqual(Saved["desk_remeasured_from"]["seq"], 77)
+        Self.assertEqual(Self.Saved(), Before)
         [Measured] = Result["objects"]
-        # The cup's base, in the arm's frame: the moved desk under it.
         Base = DG.CameraToDisplay(DG.DisplayToCamera(np.array([-15.0, 43.0, TableZ]), Self.Moved), TDC.HeadCamera)[0]
         Self.assertAlmostEqual(Measured["z"], Base[2], delta=0.4, msg=Measured)
         Self.assertAlmostEqual(Measured["height_cm"], 9.0, delta=0.5)
         Self.assertEqual(Measured["support_branch"], "desk")
-        # The next capture passes the plain check against the saved desk.
-        Again, _ = Self.Locate(Image, Depth, [TDC.Detected("cup", Box)])
-        Self.assertTrue(Again["ok"], Again)
-        Self.assertNotIn("desk_remeasured", Again["camera_check"])
-        Self.assertEqual(Self.Saved()["camera_model"]["drift_reference"], Saved)
 
-    def TestLocateBlocksAnUnjudgedTapeBeforeAnyModelCall(Self):
+    def TestLocateRunsAnUnjudgedTapeAsAssumedAndSavesNothing(Self):
         Image, Depth = CartView(TDC.HeadCamera, Self.Moved, Self.Point, Red=False)
         Before = Self.Saved()
         Result, Detect = Self.Locate(Image, Depth, [])
-        Detect.assert_not_called()
-        Self.assertEqual((Result["ok"], Result["error_code"]), (False, "desk_changed_unverified"), Result)
+        Self.assertEqual(Result["camera_check"]["robot_check"], "assumed", Result)
+        Self.assertNotEqual(Result.get("error_code"), "desk_changed_unverified")
         Self.assertEqual(Self.Saved(), Before)
 
     def TestDepthCheckEndpointNeverSaves(Self):
@@ -358,7 +330,7 @@ class SaveTests(unittest.TestCase):
         Before = Self.Saved()
         with patch.object(Bridge, "depth_camera", Camera), patch.object(Bridge.controller, "CaptureArmPose", return_value=Self.Arm):
             Check = Bridge.depthcam_check()["camera_check"]
-        Self.assertEqual((Check["ok"], Check.get("desk_remeasured"), Check.get("desk_saved")), (True, True, False), Check)
+        Self.assertEqual((Check["ok"], Check.get("desk_remeasured"), Check.get("desk_saved")), (True, None, None), Check)
         Self.assertNotIn(CD.RemeasuredKey, Check)
         Self.assertEqual(Self.Saved(), Before)
 
@@ -404,43 +376,31 @@ class RealCartMoveTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(Class):
+        Class.enterClassContext(StockGripperGeometry.Active())  # recorded with the stock gripper: replayed on its geometry
+        Class.enterClassContext(RecordedAlignment.Active(4))  # and with CAD alignment v4 (RecordedAlignment.py)
         Class.Model = Fixture["model"]
         Class.Camera = {Key: Class.Model[Key] for Key in ("fx", "fy", "cx", "cy", "dist")} | {"width": Width, "height": Height}
-        Class.Arm = ArmFromRaw(Parked)
+        Class.Arm = LiveArm(Parked, Class.Model)
         Folder = RC.Fixture("CartMoved-2026-10-03")
         Class.Frames = {Capture["clock"]: (cv2.imread(str(Folder / Capture["depth"]), cv2.IMREAD_UNCHANGED), cv2.imread(str(Folder / Capture["image"])),
                                            Capture["seq"]) for Capture in Fixture["captures"]}
 
     def TestCartMovedTasksPassOnTheGripperTape(Self):
-        Remeasured = {}
         for Clock, (Depth, Image, Seq) in Self.Frames.items():
             with Self.subTest(capture=Clock):
                 # On the desk alone, as the 2026-10-02 tasks were blocked: 51-52% of the calibrated desk agreeing, 2.2-2.4 deg.
                 Plain = CD.CheckDesk(Depth, Self.Camera, Self.Model, Seq)
                 Self.assertEqual((Plain["ok"], Plain["error_code"]), (False, "camera_check_failed"))
                 Self.assertLess(Plain["desk_agreeing_share"], CD.MinAgreeingShare)
+                # The desk is not asked: the roll-aware tape (0.31 and 0.34 cm) and the rim verify the camera.
                 Result, New = Without(CD.CheckCapture(Depth, Self.Camera, Self.Model, Seq, Image, Self.Arm))
-                Self.assertTrue(Result["ok"], Result)
-                Self.assertTrue(Result["desk_remeasured"])
-                Self.assertEqual(Result["tape_check"], "ok")
-                Self.assertLess(Result["tape_error_cm"], 0.6)  # 0.31 and 0.34 cm: the camera sits on the arm as calibrated
-                Self.assertLess(Result["angle_deg"], 0.05)
-                Self.assertTrue(1.5 < Result["desk_change"]["plane_angle_deg"] < 2.0, Result["desk_change"])
-                Self.assertLess(abs(Result["desk_change"]["plane_offset_cm"]), 0.2)
-                Self.assertEqual(CD.VerifiedReference(dict(Self.Model, drift_reference=New))[1], "")
-                Self.assertEqual(New["fitted_at"], "2026-10-02T21:09:22")
-                Remeasured[Clock] = New
+                Self.assertEqual((Result["ok"], Result["robot_check"], Result["tape_check"]), (True, "verified", "ok"), Result)
+                Self.assertLess(Result["tape_error_cm"], 0.6)
+                Self.assertIsNone(New)
+                Self.assertNotIn("desk_remeasured", Result)
         # As live at 07:46:34 (its recorded camera_check): re-measured, the tape 0.31 cm off, the desk 1.73 deg / +0.10 cm.
         Recorded = Fixture["captures"][0]["recorded_camera_check"]
         Self.assertEqual((Recorded["desk_remeasured"], Recorded["tape_check"], Recorded["tape_error_cm"]), (True, "ok", 0.31))
-        # The cart did not move between the two tasks: each frame passes the plain check on the other's desk.
-        for Clock, (Depth, Image, Seq) in Self.Frames.items():
-            for Other, New in Remeasured.items():
-                if Other != Clock:
-                    Result = CD.CheckCapture(Depth, Self.Camera, dict(Self.Model, drift_reference=New), Seq, Image, Self.Arm)
-                    Self.assertTrue(Result["ok"], Result)
-                    Self.assertNotIn("desk_remeasured", Result)
-                    Self.assertLess(Result["angle_deg"], 0.1)
 
     def TestCartMovedTasksWithoutAJudgeableTapeSayWhy(Self):
         Depth, Image, Seq = Self.Frames["07:46:34"]
@@ -448,16 +408,22 @@ class RealCartMoveTests(unittest.TestCase):
         Covered = Image.copy()
         Covered[V - 35:V + 35, U - 40:U + 40] = (200, 200, 200)  # a hand over the gripper's tape
         for Name, Arm, Frame, Why in (("torque off", {"ok": False, "reason": "torque off"}, Image, "torque is off"),
-                                      ("roll turned", dict(Self.Arm, servos_raw=dict(Parked, wrist_roll=1700)), Image, "wrist roll or jaw"),
                                       ("tape covered", Self.Arm, Covered, "not seen where the arm puts it")):
             with Self.subTest(Name):
+                # The rim within its limits verifies it alone (2026-11-01); only with the rim not judging is it assumed, and says why.
                 Result, New = Without(CD.CheckCapture(Depth, Self.Camera, Self.Model, Seq, Frame, Arm))
+                Self.assertEqual((Result["ok"], Result["robot_check"], Result["robot_witnesses"]), (True, "verified", ["rim"]), Result)
+                with patch.object(RR, "RimCheck", return_value=dict(RimNotJudging)):
+                    Result, New = Without(CD.CheckCapture(Depth, Self.Camera, Self.Model, Seq, Frame, Arm))
                 Self.assertIsNone(New)
-                Self.assertEqual((Result["ok"], Result["error_code"]), (False, "desk_changed_unverified"), Result)
-                Self.assertIn("since calibration at 21:09 (was the cart moved?)", Result["error"])
-                Self.assertIn(Why, Result["error"])
+                Self.assertEqual((Result["ok"], Result["robot_check"]), (True, "assumed"), Result)
+                Self.assertIn(Why, Result["warning"])
                 for Words in Recalibrating:
-                    Self.assertNotIn(Words, Result["error"])
+                    Self.assertNotIn(Words, Result["warning"])
+        # The wrist roll turned: the roll-aware tape follows it and still verifies.
+        Rolled = LiveArm(dict(Parked, wrist_roll=1700), Self.Model)
+        Result = CD.CheckCapture(Depth, Self.Camera, Self.Model, Seq, Image, Rolled)
+        Self.assertEqual((Result["ok"], Result["robot_check"], Result["tape_check"]), (True, "verified", "ok"), Result)
 
     def TestCalibrationFramesPassThePlainDeskCheck(Self):
         RC.Need(Run / "observations", What="the 2026-10-02 21:09 calibration run's frames")
@@ -472,34 +438,45 @@ class RealCartMoveTests(unittest.TestCase):
         # The 07:46:34 frame as the camera would have seen it turned on the arm (its tape 0.31 cm off at rest). Droops and
         # turns of 2-5 deg read 1.21-3.89 cm off and rolls about the optical axis of 5 deg 1.07-1.27 cm: all block. Smaller
         # turns stay near the 0.75 cm limit on this frame (a 1 deg droop 0.70-0.79 cm, rolls of 1-3 deg 0.31-0.82 cm), as
-        # CameraDrift's module notes say of small rolls; they are not asserted here.
+        # CameraDrift's module notes say of small rolls; they are not asserted here. The tape's verdict, the rim not judging:
+        # since 2026-11-01 a rim within its limits overrules it (TestRobotReference.CabinetTests).
         Depth, Image, Seq = Self.Frames["07:46:34"]
         for Axis, Name, Turns in ((0, "droop", (2.0, -2.0, 3.0, -3.0, 5.0, -5.0)), (1, "turn", (2.0, -2.0, 3.0, -3.0, 5.0, -5.0)),
                                   (2, "roll", (5.0, -5.0))):
             for Degrees in Turns:
                 with Self.subTest(motion=Name, deg=Degrees):
                     Turned, Colour = TurnedFrame(Depth, Image, Self.Camera, cv2.Rodrigues(np.eye(3)[Axis] * math.radians(Degrees))[0])
-                    Result, New = Without(CD.CheckCapture(Turned, Self.Camera, Self.Model, Seq, Colour, Self.Arm))
+                    with patch.object(RR, "RimCheck", return_value=dict(RimNotJudging)):
+                        Result, New = Without(CD.CheckCapture(Turned, Self.Camera, Self.Model, Seq, Colour, Self.Arm))
                     Self.assertIsNone(New)
                     Self.assertEqual((Result["ok"], Result["error_code"], Result["tape_check"]), (False, "camera_moved", "moved"), Result)
                     Self.assertGreater(Result["tape_error_cm"], CD.CartTapeMaxErrorCm)
 
-    def TestATurnedCameraWithNoArmPoseNeverPasses(Self):
-        # The 2026-09-28 droops (RealDroopTests) had no arm pose or colour frame kept, so only the desk could judge them:
-        # none passed. The same on this frame turned 1-5 deg every way, with the arm's torque off: every one blocks, as
-        # camera_moved past the cart's limits and as desk_changed_unverified within them, and none re-measures the desk.
+    def TestATurnedCameraWithNoArmPoseIsDecidedByTheRim(Self):
+        # With no arm pose (torque off) the tape cannot judge, and the desk is no longer asked (2026-10-31): only the
+        # basket rim can. The rim blocks it as camera_moved, verifies it within its limits (3 deg / 2 cm, by the rim alone:
+        # 2026-11-01), or where it cannot judge it passes as "assumed" with a warning (the app keeps its [UNRELIABLE] tags).
+        # Before 2026-10-31 the desk blocked every one.
         Depth, Image, Seq = Self.Frames["07:46:34"]
-        Codes = set()
+        Blocked, Verified, Assumed = [], [], []
         for Axis, Name in ((0, "droop"), (1, "turn"), (2, "roll")):
             for Degrees in (1.0, -1.0, 2.0, -2.0, 3.0, -3.0, 5.0, -5.0):
                 with Self.subTest(motion=Name, deg=Degrees):
-                    Turned, _ = TurnedFrame(Depth, Image, Self.Camera, cv2.Rodrigues(np.eye(3)[Axis] * math.radians(Degrees))[0])
-                    Result, New = Without(CD.CheckCapture(Turned, Self.Camera, Self.Model, Seq, None, {"ok": False, "reason": "torque off"}))
-                    Self.assertFalse(Result["ok"], Result)
+                    Turned, Colour = TurnedFrame(Depth, Image, Self.Camera, cv2.Rodrigues(np.eye(3)[Axis] * math.radians(Degrees))[0])
+                    Result, New = Without(CD.CheckCapture(Turned, Self.Camera, Self.Model, Seq, Colour, {"ok": False, "reason": "torque off"}))
                     Self.assertIsNone(New)
-                    Self.assertIn(Result["error_code"], ("camera_moved", "desk_changed_unverified"), Result)
-                    Codes.add(Result["error_code"])
-        Self.assertEqual(Codes, {"camera_moved", "desk_changed_unverified"})
+                    if Result["ok"] and Result["robot_check"] == "verified":
+                        Self.assertEqual((Result["robot_witnesses"], Result["rim_check"]), (["rim"], "ok"), Result)
+                        Verified.append(f"{Name} {Degrees:+g}")
+                    elif Result["ok"]:
+                        Self.assertEqual(Result["robot_check"], "assumed", Result)
+                        Self.assertIn("warning", Result)
+                        Assumed.append(f"{Name} {Degrees:+g}")
+                    else:
+                        Self.assertEqual((Result["error_code"], Result["rim_check"]), ("camera_moved", "moved"), Result)
+                        Blocked.append(f"{Name} {Degrees:+g}")
+        Self.assertTrue(Blocked, "the rim catches some turns")
+        print(f"  torque off, turned 1-5 deg: {len(Blocked)} blocked by the rim, {len(Verified)} verified by it, {len(Assumed)} assumed: {', '.join(Assumed)}")
 
 
 Droop0928 = RC.Day("2026-09-28")
@@ -508,10 +485,9 @@ Droop0928 = RC.Day("2026-09-28")
 class RealDroopTests(unittest.TestCase):
     def TestTheDroopsOfSeptember28StayBlocked(Self):
         # The head drooped 1.3-13 deg after the 15:04 fit. No arm pose or colour frame was kept with those
-        # captures, so the tape cannot judge them: past the cart limits the desk's camera_moved stands,
-        # within them (15:19, 19:02: 1.6 and 2.4 deg) they block as desk_changed_unverified. None passes.
+        # captures, so the tape cannot judge them. Before 2026-10-31 the desk blocked every one.
         # The captures (recording/images) were deleted on 2026-10-03: this fails, RECORDING MISSING, until they are
-        # restored. RealCartMoveTests.TestATurnedCameraWithNoArmPoseNeverPasses checks the rule on a re-rendered frame.
+        # restored. RealCartMoveTests.TestATurnedCameraWithNoArmPoseIsDecidedByTheRim checks the rule on a re-rendered frame.
         RC.Need(Droop0928 / "selfcal" / "runs" / TDC.RealRun.name, TDC.RealModel,
                 *(Droop0928 / "recording" / "images" / f"{Sha}.png" for _, Sha, _, _ in TDC.RealCaptures),
                 What="the 2026-09-28 droop captures (recording/images) and the 15:04 fit's run")
@@ -527,15 +503,13 @@ class RealDroopTests(unittest.TestCase):
         Reference, Problem = CD.BuildReference(Planes, Model, Intrinsics=Camera)
         Self.assertIsNone(Problem)
         Model = dict(Model, drift_reference=Reference)
-        Codes = {}
+        # Since 2026-10-31 the desk is not asked and these captures have no colour frame for the tape or the rim: each
+        # passes as "assumed" (with its warning), never "verified". Not re-run since: the recordings are missing.
         for Clock, Sha, Near, Far in TDC.RealCaptures:
             Depth = TDC.DecodeTurbo(Droop0928 / "recording" / "images" / f"{Sha}.png", Near, Far)
             Result, New = Without(CD.CheckCapture(Depth, Camera, Model, 1, None, {"ok": False, "reason": "torque off"}))
-            Self.assertFalse(Result["ok"], (Clock, Result))
+            Self.assertNotEqual(Result.get("robot_check"), "verified", (Clock, Result))
             Self.assertIsNone(New)
-            Codes[Clock] = Result["error_code"]
-        Self.assertEqual({Clock for Clock, Code in Codes.items() if Code == "desk_changed_unverified"}, {"15:19:15", "19:02:02"}, Codes)
-        Self.assertEqual(set(Codes.values()), {"camera_moved", "desk_changed_unverified"})
 
 
 Cases = (CartMoveTests, SaveTests, RealCartMoveTests, RealDroopTests)

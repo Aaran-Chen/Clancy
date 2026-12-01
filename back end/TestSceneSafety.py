@@ -180,10 +180,10 @@ class SceneTests(unittest.TestCase):
         self.assertIsNotNone(controller.MotionRoute)
         Scene.Invalidate()
         controller.CheckMotionRoute()
-        self.assertIsNone(controller.MotionRoute)
-        # Stopped and holding where it is, no latched fault and no coast (2026-10-07 audit H1).
+        # Aaran, 2026-11-08: a changed scene is no collision, so the route carries on without it (it used to stop holding,
+        # and before the 2026-10-07 audit's H1 fix, coast): no latched fault, torque on.
+        self.assertIsNotNone(controller.MotionRoute, controller.status)
         self.assertIsNone(controller.MotionFault)
-        self.assertIn("scene changed", controller.status)
         self.assertTrue(controller.torque_enabled and bus.torque_enabled)
         self.assertIsNone(controller.ActiveScene)
 

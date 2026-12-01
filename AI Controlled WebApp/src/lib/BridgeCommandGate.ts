@@ -43,3 +43,41 @@ export function CommandBlockReason(Message: Record<string, unknown>, Context: Co
   if (Command === "set_motion_speed" && !Context.SpeedCompatible) return "Bridge update required: speed control is not loaded.";
   return null;
 }
+
+/**
+ * Why a move was not sent although this page asked for it, for the reply and the task's end (NotSentText). Every
+ * early return of the page's senders (sendTargetPose, updateServo, queueServoMove) names one of these in
+ * CommandFailureRef. Before 2026-11-18 they named none, so 11 of the 139 recorded AI tasks (2026-10-03..11-14, all at
+ * their first approval) ended as "the bridge or arm is not ready", and the recordings could not tell which it was.
+ */
+export const NotSentReasons = {
+  Offline: "the Python bridge connection is offline",
+  ArmNotConnected: "the arm is not connected (click Connect)",
+  TorqueOff: "the arm's torque is off, so it is coasting (press Hold to turn it on)",
+  Calibrating: "Automatic calibration is running",
+  BasketMissing: "the bridge must be updated first: basket avoidance is not loaded",
+  TargetBeingPlaced: "a target is being placed in the 3D view",
+  Unreachable: "the target is outside the reachable workspace",
+  Unknown: "the bridge or arm is not ready",
+} as const;
+
+/** One clause, no closing period, of any reason (a CommandBlockReason sentence too); Unknown when there is none. */
+export function NotSentClause(Reason: string | null | undefined): string {
+  const Text = (Reason ?? "").trim().replace(/\.+$/, "").trim();
+  return Text || NotSentReasons.Unknown;
+}
+
+/** The task's end when its approved motion was not sent: "the approved motion could not be sent: <why>." */
+export function NotSentText(Reason: string | null | undefined): string {
+  return `the approved motion could not be sent: ${NotSentClause(Reason)}.`;
+}
+
+/** Advice for that end: the step that clears the reason it names. */
+export function NotSentAdvice(Reason: string | null | undefined): string {
+  const Clause = NotSentClause(Reason);
+  if (Clause === NotSentReasons.TorqueOff) return "Press Hold to turn the torque on, then send the task again.";
+  if (Clause === NotSentReasons.ArmNotConnected) return "Connect the arm, then send the task again.";
+  if (Clause === NotSentReasons.Calibrating) return "Wait for Automatic calibration to finish (or stop it), then send the task again.";
+  if (Clause === NotSentReasons.TargetBeingPlaced) return "Finish placing the target in the 3D view, then send the task again.";
+  return "Connect the arm with torque on, then send the task again.";
+}

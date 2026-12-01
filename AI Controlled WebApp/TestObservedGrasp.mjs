@@ -67,7 +67,8 @@ Test('a reachable shelf uses side entry, release and retreat under a board inste
 Test('carried-object sweep refuses an overhead obstacle even with the tip and gripper below it', () => {
   Assert.ok(Plan);
   const Lift = Api.solveIkPreview({ ...Api.modelPointFromDisplayPoint(Plan.Approach.Release), wristPitch: Plan.Pitch }, 'up', Home).angles;
-  const Overhead = Api.ScenePrisms({ ...Floor, Scene: { ...Scene, obstacles: [{ label: 'low overhang', ...Box([-30, 28, 25.5], [0, 42, 26]) }] } });
+  // (0.1 cm over the can: the lift's 1.2 cm goes past the 1 cm a scene's cell may overlap the held box, 2026-11-01.)
+  const Overhead = Api.ScenePrisms({ ...Floor, Scene: { ...Scene, obstacles: [{ label: 'low overhang', ...Box([-30, 28, 24.8], [0, 42, 25.3]) }] } });
   Assert.equal(Api.CarriedObjectPathReason(Plan.Prism, Plan.Poses.Grasp, Plan.Poses.Grasp, Plan.Poses.Grasp, Overhead), null);
   Assert.match(Api.CarriedObjectPathReason(Plan.Prism, Plan.Poses.Grasp, Plan.Poses.Grasp, Lift, Overhead), /held can.*low overhang/);
 });
@@ -107,16 +108,12 @@ Test('the object meets an observed solid only when one lies inside its measured 
   const Board = { label: 'shelf board', ...Box([-25 - Pad, 30 - Pad, 18 - Pad], [-3 + Pad, 44 + Pad, 19 + Pad]) };
   const Merged = { label: 'observed environment', ...Box([-12 - Pad, 35 - Pad, 20 - Pad], [-10 + Pad, 37 + Pad, 21 + Pad]) };
   for (const Solid of [Board, Merged]) Assert.equal(Api.SceneConflict(With([Solid])).Box, Solid);
-  // The planner searches with it as an obstacle (GRASP ANYTHING, 2026-10-22: no refusal before the search), and refuses
-  // for what blocks the grasp, with where the solid against it is and what to do. Here that is the held can itself: the
-  // solid lies inside its measured box (an older bridge's scene, no task_contact, so not one it was measured against:
-  // CarriedObjectPathReason keeps the margin from it), and every lift would carry it through the can (review round 3:
-  // 7af0ced planned a side grasp under it, the can lifted with the solid inside it).
-  const Refused = Api.PlanGrasp(Object_, -30, { ...Context, Floor: { ...Floor, Scene: With([Scene.obstacles[0], Merged]) } });
-  Assert.equal(Refused.Plan, null);
-  Assert.match(Refused.Refusal.Text, /^no grasp is physically possible from here: .*; and the camera did not measure it apart from the observed environment against it \(at X -11\.0, Y 36\.0, Z 20\.0 to 21\.0\)$/);
-  Assert.match(Refused.Refusal.Text, /the held can would touch observed environment at 0% of the way there/);
-  Assert.match(Refused.Refusal.Advice, / Or move the can 2 to 3 cm away from what stands against it\.$/);
+  // The planner searches with it as an obstacle (GRASP ANYTHING, 2026-10-22: no refusal before the search). Since 2026-11-01
+  // a solid the held box starts against is one it stands against, whatever the camera took it for: the can may lift out of
+  // it, not come nearer (CarriedObjectPathReason), so this plans, its caveat saying where the solid is.
+  const Planned = Api.PlanGrasp(Object_, -30, { ...Context, Floor: { ...Floor, Scene: With([Scene.obstacles[0], Merged]) } });
+  Assert.ok(Planned.Plan, JSON.stringify(Planned.Refusal));
+  Assert.ok(Planned.Plan.Caveats.some(Caveat => /^the camera did not measure it apart from the observed environment against it \(at X -11\.0, Y 36\.0, Z 20\.0 to 21\.0\)/.test(Caveat)), JSON.stringify(Planned.Plan.Caveats));
   Assert.equal(Api.SceneConflict(null), null);
   Assert.equal(Api.SceneConflict({ ...Scene, task_object: undefined }), null);
 });
@@ -175,15 +172,17 @@ Test("lifted off its support, the object meets a cell of the support's level onl
   const Held = Cells => Api.CarriedObjectPathReason(Plan.Prism, Plan.Poses.Grasp, Plan.Poses.Grasp, Lift, Api.ScenePrisms({ ...Floor, Scene: { ...Scene, obstacles: Cells } }));
   Assert.equal(Held(Cell(Base - 1.2, Base - 0.2)), null, 'the support edge beside it, its padding over the base');
   Assert.equal(Held(Cell(Base - 0.5, Base + 0.8)), null, "a tilted support's rise beside it, observed clear of it");
-  Assert.match(Held(Cell(Base + 3, Base + 5)) ?? '', /held can would touch observed environment at 0% of the way there/);
-  // Observed inside the object's own box it touches whatever its level.
-  const Inside = [{ label: 'observed environment', ...Box([Right - 1 - Pad, Y0 + 1 - Pad, Base - 0.6 - Pad], [Right - Pad + 0.1, Y0 + 2 + Pad, Base + 0.6 + Pad]) }];
-  Assert.match(Api.CarriedObjectPathReason(Plan.Prism, Plan.Poses.Grasp, Plan.Poses.Grasp, Lift, Api.ScenePrisms({ ...Floor, Scene: { ...Scene, obstacles: Inside } })) ?? '', /would touch/);
+  // A neighbour's cell beside it: a lift straight up does not bring it nearer (since 2026-11-01 any solid it starts within the
+  // margin of is one it stands against, and a scene's cell may overlap the held box by CarriedSceneOverlapCm); a carry into it does not run.
+  const Into = Api.solveIkPreview({ ...Api.modelPointFromDisplayPoint({ ...Plan.Grasp, x: Plan.Grasp.x + 3, z: Plan.Grasp.z + 0.5 }), wristPitch: Plan.Pitch }, 'up', Home).angles;
+  const Carried = To => Api.CarriedObjectPathReason(Plan.Prism, Plan.Poses.Grasp, Plan.Poses.Grasp, To, Api.ScenePrisms({ ...Floor, Scene: { ...Scene, obstacles: Cell(Base + 3, Base + 5) } }));
+  Assert.equal(Held(Cell(Base + 3, Base + 5)), null);
+  Assert.match(Carried(Into) ?? '', /held can would (touch|be pushed further into) observed environment/);
 });
 
-Test('round 3, 7: held, only a solid the object was measured against keeps the carry margin off at the start; any other keeps it', () => {
-  // 7af0ced let the held box start within the 0.4 cm margin of any solid and only not come nearer: a cell beside the can,
-  // observed apart from it, lost its margin on the scene route, the desk route and in the planner alike.
+Test('held, any solid the object starts within the carry margin of may be lifted out of, never carried into', () => {
+  // Round 3, 7 kept the margin from a cell not tagged as against the object; since 2026-10-31 / 2026-11-01 any solid within it
+  // at the start is one it stands against (the pill bottle against the books, where no tagged cell was the book beside it).
   Assert.ok(Plan);
   const Pad = Api.SceneRules.DepthUncertaintyCm, Base = Plan.Prism.BaseZ;
   const Right = Math.max(...Plan.Prism.Footprint.map(P => P.x)), Y0 = Math.min(...Plan.Prism.Footprint.map(P => P.y));
@@ -193,8 +192,9 @@ Test('round 3, 7: held, only a solid the object was measured against keeps the c
   const Beside = { label: 'observed environment', ...Box([Right + 0.2 - Pad, Y0 - Pad, Base + 3 - Pad], [Right + 1.2 + Pad, Y0 + 1 + Pad, Base + 5 + Pad]) };
   const Desk = Solid => ({ ...Floor, Scene: null, Solids: [Solid] });
   const Held = (Solid, To) => Api.CarriedObjectPathReason(Plan.Prism, Plan.Poses.Grasp, Plan.Poses.Grasp, To, Api.ScenePrisms(Desk(Solid)), Desk(Solid));
-  Assert.match(Held(Beside, Lift) ?? '', /^the held can would touch observed environment at 0% of the way there$/);
-  // The same solid as one it was measured against (SceneGeometry DeskSolids: against): the lift out of it runs, a carry into it does not.
+  Assert.equal(Held(Beside, Lift), null);
+  Assert.match(Held(Beside, Carry) ?? '', /^the held can would (be pushed further into|touch) observed environment/);
+  // The same solid as one it was measured against (SceneGeometry DeskSolids: against): the same.
   const Against = { ...Beside, against: true };
   Assert.equal(Api.ScenePrisms(Desk(Against))[0].Against, true);
   Assert.equal(Held(Against, Lift), null);

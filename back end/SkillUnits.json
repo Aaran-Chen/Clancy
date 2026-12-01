@@ -1,0 +1,60 @@
+{
+ "note": "Clancy's joints in the policy's units (SkillPolicy.ToPolicy/FromPolicy): LeRobot SO-101 range_m100_100 for the five arm joints (units = sign * (IK degrees - zero_deg) * units_per_deg + zero_units), the gripper range_0_100 (units = scale * share of the jaws' travel, 0 shut). Fitted by training/FitUnits.py from the servos' raw direction and Clancy's own limits; see its notes for what the open data confirms and what it cannot.",
+ "verified": "signs and rest pose against open SO-101 data; pan and roll zero and all scales are estimates",
+ "joints": {
+  "shoulder_pan": {
+   "sign": -1,
+   "zero_deg": -9.053,
+   "units_per_deg": 0.83354,
+   "zero_units": 0.0,
+   "limits_deg": [
+    -129.02,
+    110.92
+   ]
+  },
+  "shoulder_lift": {
+   "sign": -1,
+   "zero_deg": -0.308,
+   "units_per_deg": 0.94539,
+   "zero_units": 0.0,
+   "limits_deg": [
+    -106.08,
+    105.47
+   ]
+  },
+  "elbow_flex": {
+   "sign": -1,
+   "zero_deg": 1.011,
+   "units_per_deg": 1.0292,
+   "zero_units": 0.0,
+   "limits_deg": [
+    -96.15,
+    98.17
+   ]
+  },
+  "wrist_flex": {
+   "sign": -1,
+   "zero_deg": 2.021,
+   "units_per_deg": 0.97329,
+   "zero_units": 0.0,
+   "limits_deg": [
+    -100.72,
+    104.77
+   ]
+  },
+  "wrist_roll": {
+   "sign": -1,
+   "zero_deg": -175.298,
+   "units_per_deg": 0.58363,
+   "zero_units": 0.0,
+   "limits_deg": [
+    -346.64,
+    -3.96
+   ]
+  },
+  "gripper": {
+   "scale": 100.0,
+   "zero": 0.0
+  }
+ }
+}

@@ -187,23 +187,6 @@ MAX_ABS_X_CM = 60.0
 Y_RANGE_CM = (-5.0, 110.0)
 HEIGHT_RANGE_CM = (0.3, 25.0)
 MAX_FOOTPRINT_CM = 35.0
-# Scene tripwire: desk-area objects whose measured surroundings disagree with the
-# calibrated desk (at 19:00:57 seven desk objects sat a shared 4.6 cm low). One object
-# alone is usually on something thin (a notebook, a cutting board), which recalibrating
-# cannot clear; it trips only while the desk check itself reads half its limits or more.
-TRIPWIRE_SINGLE_CM = 1.0
-TRIPWIRE_SINGLE_DESK_FRACTION = 0.5
-TRIPWIRE_SHARED_CM = 1.5
-TRIPWIRE_SHARED_COUNT = 3
-# With no calibrated desk in view and a camera the gripper tip could not check ("assumed": still measured and planned,
-# Aaran's decision 4, audit IH1) the desk readings above cannot trip: there is no desk under the objects (on the
-# recorded 2026-10-06 cabinet frame with the model turned 4.16 deg the bottle measured 4.2 cm off and nothing tripped,
-# 2026-10-08 review). Such a capture's tripwire is the basket rim instead (RobotReference.RimCheck, which every
-# no-desk capture computes): it trips when the rim positively reads moved against the calibration's own frames. On
-# the recorded frames: 15:01 (the camera where it was calibrated) ok; the 15:01 frame as a camera turned, drooped or
-# rolled on the robot 1-6 deg: moved in 14 of 24 cases, ok in 7, not judgeable in 3; 23:01 (the real 4.16 deg turn,
-# a hand on the lens) not judgeable (.claude/Stage5/logs/RimTripwire.txt). False: the desk readings only, as before.
-TRIPWIRE_ASSUMED_RIM = True
 
 
 def _http_json(url: str, payload: dict[str, Any] | None = None, timeout: float = 10) -> Any:
@@ -412,6 +395,17 @@ def _OutlinedRow(rows: list[Any], outline: list[Any], index: int) -> int:
     return Best[1] if Best[0] >= OUTLINE_ROW_IOU else index
 
 
+def _SalvagedRows(content: str) -> list[list[Any]] | None:
+    """The whole ["label", x1, y1, x2, y2] rows of a reply that is no JSON, each once, in order, or None. On 2026-11-01 the
+    model named the pill bottle, then repeated a "white controller" with a stray quote until its reply was cut off, and
+    that one reply ended the task with the bottle in the open jaws."""
+    Rows: dict[tuple, list[Any]] = {}
+    for Match in re.finditer(r'\[\s*"([^"\[\]]+)"\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*"?\s*\]', content):
+        Row = [Match.group(1), *(float(Match.group(Index)) for Index in range(2, 6))]
+        Rows.setdefault(tuple(Row), Row)
+    return list(Rows.values()) or None
+
+
 def _ParseRows(content: str, width: int, height: int, has_task: bool) -> tuple[list[dict[str, Any]], bool] | dict[str, Any]:
     """The single call's reply as detections ({"label", "box", "raw_box", "u", "v", "outline", "task_row"}) and whether
     the task's row was null (the object not in view); {"error": ...} when no array is in the reply.
@@ -443,6 +437,8 @@ def _ParseRows(content: str, width: int, height: int, has_task: bool) -> tuple[l
             Rows = [None, *Rows]
     else:
         Rows = _extract_json_array(content or "")
+    if Rows is None:
+        Rows = _SalvagedRows(content or "")
     if Rows is None:
         return {"error": "Model reply contained no JSON array.", "raw": (content or "")[:400]}
     TaskAbsent = bool(has_task and Rows and Rows[0] is None)
@@ -847,20 +843,6 @@ def _OutsideCalibrationZ(model: dict[str, Any] | None, measured: dict[str, Any])
     return round(max(0.0, low - measured["z"], measured["top_z"] - float(bounds[1])), 1)
 
 
-def _Distinct(diagnostics: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The measured boxes with each object once: a box measured from the task query alone (task_query_only)
-    that lands on a box the samples measured is that object again (the samples' group was withheld, so the
-    query's box landed on no measured entry and was measured a second time under the task's label)."""
-    kept: list[dict[str, Any]] = []
-    for item in diagnostics:
-        box = item.get("box")
-        if item.get("task_query_only") and box and any(other.get("box") and _LandsOn(box, other["box"])
-                                                      for other in kept if not other.get("task_query_only")):
-            continue
-        kept.append(item)
-    return kept
-
-
 def _OneTaskObject(matches: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The task's matches with same-spot twins folded into one: the grounding named one object differently between
     samples, so each label became its own entry, all under the task query's box, and no scene was registered ("a unique
@@ -876,57 +858,6 @@ def _OneTaskObject(matches: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if item is not kept:
             item.update(task_match=False, task_twin_of=kept["label"])
     return [kept]
-
-
-def _SceneTripwire(diagnostics: list[dict[str, Any]], camera_check: dict[str, Any]) -> tuple[str, str] | None:
-    """(reason, one sentence for the user) when desk-area supports, or for an "assumed" camera with no desk in view
-    the basket rim (TRIPWIRE_ASSUMED_RIM), say the camera moved, else None.
-
-    Only measured surroundings count: a base that fell back to the table height says
-    nothing about where the desk really is. A single object off the desk keeps its
-    measurement (taken on the surface it stands on) unless the desk check is near its limits.
-    """
-    if (TRIPWIRE_ASSUMED_RIM and camera_check.get("alignment_source") == "robot" and camera_check.get("robot_check") == "assumed"
-            and camera_check.get("rim_check") == "moved"):
-        yaw, shift = camera_check.get("rim_yaw_deg"), camera_check.get("rim_shift_cm") or []
-        return (f"no calibrated desk in view and the gripper tip could not check the camera; the basket rim reads {yaw} deg, "
-                f"{' / '.join(f'{value:+.2f}' for value in shift)} cm against the calibration's frames",
-                "The camera may have moved on the robot: the basket rim is not where the calibration saw it, and the "
-                "gripper tip could not check it. Lock the camera head, then run Automatic calibration.")
-    angle, desk_offset = camera_check.get("angle_deg") or 0.0, camera_check.get("offset_cm") or 0.0
-    desk_near_limit = (angle >= TRIPWIRE_SINGLE_DESK_FRACTION * CameraDrift.MaxNormalChangeDeg
-                       or abs(desk_offset) >= TRIPWIRE_SINGLE_DESK_FRACTION * CameraDrift.MaxOffsetChangeCm)
-    for item in diagnostics:
-        offset = item.get("desk_offset_cm")
-        if (desk_near_limit and item.get("desk_area") and item.get("support_branch") == "desk" and item.get("support_measured")
-                and offset is not None and abs(offset) > TRIPWIRE_SINGLE_CM):
-            return (f"'{item['label']}' stands on a desk surface {offset:+.1f} cm from the calibrated desk "
-                    f"(limit {TRIPWIRE_SINGLE_CM:g} cm) while the desk reads {angle:.2f} deg / {desk_offset:+.2f} cm, "
-                    f"over half its limits",
-                    f"The camera may have moved since calibration: the desk is near its limit and the "
-                    f"{item['label']} sits {abs(offset):.1f} cm off it. If it is not standing on something, "
-                    "lock the camera head, then run Automatic calibration.")
-    # Objects over a declared surface (DeclaredSurfaces.json) are not on the desk: three cans on a shelf
-    # 5 cm under the desk line read a shared -5 cm. MeasureBox leaves them out of the desk's area already.
-    # Confident automatic supports are likewise separate from the desk, but are
-    # enabled only after this capture has passed the independent camera gate.
-    # Each object counts once: a withheld task object is measured again from the task query's box
-    # (task_query_only, its box on the samples' one), and was counted twice.
-    offsets = [item["desk_ring_offset_cm"] for item in _Distinct(diagnostics)
-               if item.get("desk_area") and not item.get("declared_surface") and not item.get("automatic_surface")
-               and item.get("desk_ring_offset_cm") is not None]
-    for sign in (1.0, -1.0):
-        beyond = [value for value in offsets if sign * value > TRIPWIRE_SHARED_CM]
-        if len(beyond) >= TRIPWIRE_SHARED_COUNT:
-            middle = float(np.median(beyond))
-            shared = [value for value in beyond if abs(value - middle) <= 1.0]
-            if len(shared) >= TRIPWIRE_SHARED_COUNT:
-                return (f"{len(shared)} desk-area objects sit on a surface {middle:+.1f} cm from the calibrated desk "
-                        f"(limit {TRIPWIRE_SHARED_CM:g} cm for {TRIPWIRE_SHARED_COUNT})",
-                        "The camera or the cart moved since calibration: objects on the desk do not sit on the "
-                        "calibrated desk. Lock the camera head, then run Automatic calibration. If they stand on a "
-                        "platform or a shelf, declare it in back end/DeclaredSurfaces.json.")
-    return None
 
 
 def _Record(result: dict[str, Any], labels, depth: dict[str, Any] | None, diagnostics: list[dict[str, Any]],
@@ -950,6 +881,14 @@ DEPTH_PAD_MIN_PX = 6
 DEPTH_GROW_MIN_PX = 16
 DEPTH_REFINE_ROUNDS = 3
 DEPTH_GROW_MAX_AREA = 4.0
+# A grown box whose object came out this much wider took in what stands around it (books, a neighbour, the desk itself: a real
+# pill bottle measured 3.3 x 3.1 cm in its box and 12.6 x 18.2 cm grown, 2026-10-03, and was refused as too wide): the tight
+# box's measurement stays, and it is whole.
+DEPTH_GROW_MAX_SIZE = 2.0
+DEPTH_BASE_CUT_CM = 1.5
+# How near the gripper's tip (X, Y, cm) an object counts as the one it is working on.
+GRIPPER_AT_OBJECT_CM = 8.0
+GRIPPER_OUT_Y_CM = 24.0
 # Errors that mean no object stands in the box at all (the single call's guard against a box on nothing).
 NO_DEPTH_OBJECT = ("nothing stands above", "object region too small", "no depth inside the box", "of the box has depth within")
 
@@ -1021,9 +960,13 @@ def _DepthRefine(measure, label: str, box, entry: dict[str, Any], note: dict[str
         if not any(Touched):
             Centre = ((Component[0] + Component[2]) / 2, (Component[1] + Component[3]) / 2)
             if Round == 0:
-                Kept = (box, entry, True)
+                # A tight box that left out the object's base reads a row across its round side as a level surface (a real
+                # bottle on the desk, 2026-10-04 "surface at Z 2.6"): the padded box, with the same top, sees it reach further down.
+                Kept = ((Box, Again, True) if (Again["z"] < entry["z"] - DEPTH_BASE_CUT_CM and abs(Again["top_z"] - entry["top_z"]) <= 1.0
+                                               and max(abs(Again["x"] - entry["x"]), abs(Again["y"] - entry["y"])) <= 1.5
+                                               and max(Again["size_cm"]) <= 1.5 * max(entry["size_cm"])) else (box, entry, True))
             elif Allowed[0] <= Centre[0] <= Allowed[2] and Allowed[1] <= Centre[1] <= Allowed[3]:
-                Kept = (Box, Again, True)
+                Kept = (box, entry, True) if max(Again["size_cm"]) > DEPTH_GROW_MAX_SIZE * max(entry["size_cm"]) else (Box, Again, True)
             break
         Native = _Grown(Native, (max(DEPTH_GROW_MIN_PX, 0.5 * Size[0]), max(DEPTH_GROW_MIN_PX, 0.5 * Size[1])), width, height, Touched)
         if (Native[2] - Native[0]) * (Native[3] - Native[1]) > Limit:
@@ -1216,19 +1159,25 @@ def locate_objects(
 
     # The surfaces besides the desk declared by hand (DeclaredSurfaces.json, read again when it changes):
     # an object on one is measured on it; on a surface nobody declared it is withheld as before.
-    # With no calibrated desk in view the camera check passed against the gripper tip instead (alignment_source
-    # "robot"): the old desk is no support there, so each object stands on the level surface measured around it,
-    # the bin floor or a declared surface, and the reply says which check it was (no_desk). A camera the tip
-    # verified skips the desk's tripwire; one it could not check ("assumed") still measures and plans, but is
-    # NOT treated as verified: the tripwire runs on its desk readings and its scene is not "checked", so the
-    # app keeps its [UNRELIABLE] tags (Aaran's decision, 2026-10-07 audit IH1).
-    desk_verified = camera_check.get("alignment_source") != "robot"
-    assumed = not desk_verified and camera_check.get("robot_check") == "assumed"
-    surfaces = DepthGeometry.WorkspaceSurfaces(CameraDrift.DisplayDeskPlane(camera_model), camera_model.get("table_z"),
+    # The camera is checked against the robot only, never the desk (CameraDrift.CheckCapture, Aaran 2026-10-31), and an
+    # object is measured where it stands: on the desk where the desk holds it (the same supports as before, measured in
+    # this frame, so a cart moved against the desk still measures), and where it does not, on the level surface measured
+    # around it (a shelf, a cabinet top; MeasureBox's Desk=False, which takes a surface beside two of its sides, as books
+    # against the object leave it), the bin floor or a declared surface. A camera the tip could not check ("assumed")
+    # still measures and plans, but is NOT treated as verified: its scene is not "checked", so the app keeps its
+    # [UNRELIABLE] tags (Aaran's decision, 2026-10-07 audit IH1).
+    assumed = camera_check.get("robot_check") == "assumed"
+
+    def surfaces_for(desk: bool) -> dict[str, Any]:
+        return DepthGeometry.WorkspaceSurfaces(CameraDrift.DisplayDeskPlane(camera_model), camera_model.get("table_z"),
                                                Declared=[DeclaredSurfaces.SurfaceToDisplay(Surface) for Surface in DeclaredSurfaces.Load()],
-                                               Automatic=use_depth and camera_check["ok"], Desk=desk_verified,
-                                               DeskDiagnostics=desk_verified or assumed)
-    exclude = DepthGeometry.ArmExclusion(arm["joints"]) if arm and arm.get("ok") and arm.get("joints") else None
+                                               Automatic=use_depth and camera_check["ok"], Desk=desk)
+
+    surfaces, off_the_desk = surfaces_for(True), surfaces_for(False)
+    exclude = SceneGeometry.RobotMask(arm["joints"], arm.get("link_boxes")) if arm and arm.get("ok") and arm.get("joints") else None
+    # The gripper out over the workspace, not back at Home over the cart (where the object at it would be the arm itself).
+    joints = arm["joints"] if exclude is not None else None
+    arm_tip = joints[-1] if isinstance(joints, (list, tuple)) and joints[-1][1] >= GRIPPER_OUT_Y_CM else None
     # The arm's own link boxes where it stood for the capture: the measured scene leaves them out (SceneGeometry.Build).
     arm_boxes = arm.get("link_boxes") if arm and arm.get("ok") else None
     objects: list[dict[str, Any]] = []
@@ -1245,18 +1194,46 @@ def locate_objects(
         mapped = calibration.pixel_to_plane(u, v, mirrored)
         if use_depth:
             extra = {**({"Only": only} if only is not None else {}), **({"Trace": trace} if trace is not None else {})}
-            measured = DepthGeometry.MeasureBox(depth["depth_mm"], box, depth["intrinsics"], camera_model,
-                                                float(camera_model["table_z"]), bool(depth["mirrored"]),
-                                                Surfaces=surfaces, Exclude=exclude, **extra)
+            def measure_on(on_surfaces: dict[str, Any], mask) -> tuple[dict[str, Any], str | None]:
+                result = DepthGeometry.MeasureBox(depth["depth_mm"], box, depth["intrinsics"], camera_model,
+                                                  float(camera_model["table_z"]), bool(depth["mirrored"]),
+                                                  Surfaces=on_surfaces, Exclude=mask, **extra)
+                # Depth exists, so a failed measurement is withheld: the table-plane guess put
+                # binders standing beside the cart onto the desk.
+                if result.get("robot_arm"):
+                    return result, "the robot's own arm fills the box"
+                if not result.get("ok"):
+                    return result, f"not measurable: {result.get('error', 'no depth')}"
+                return result, _ImplausibleReason(result)
+
+            def measure_with(mask) -> tuple[dict[str, Any], str | None]:
+                measured, reason = measure_on(surfaces, mask)
+                # Nothing measured counts every arm point against none of the object's: that is no reading of the arm.
+                # A surface found with the desk still a support is measured the way a surface with no desk is (along the slope,
+                # its near face read, what stands behind it left out), and so is an object "on the desk" whose surroundings
+                # never showed the desk (no offset: a shelf a little above the desk's plane took the whole shelf for the object).
+                if (reason and (not measured.get("robot_arm") or not measured.get("points"))) or (not reason and (
+                        measured.get("support_branch") == "surface" or (measured.get("support_branch") == "desk" and measured.get("desk_offset_cm") is None))):
+                    # Not where the desk holds it: on the level surface measured around it, if one does.
+                    away, why_not = measure_on(off_the_desk, mask)
+                    if not why_not:
+                        measured, reason = away, None
+                    elif reason and "desk" in reason:
+                        # There is no telling a desk is there: what the measuring without one says.
+                        measured, reason = away, why_not
+                return measured, reason
+
+            def at_gripper(result: dict[str, Any]) -> bool:
+                return result.get("x") is not None and math.hypot(result["x"] - arm_tip[0], result["y"] - arm_tip[1]) <= GRIPPER_AT_OBJECT_CM
+
+            measured, reason = measure_with(exclude)
+            if arm_tip is not None and (at_gripper(measured) or measured.get("robot_arm")):
+                # The gripper is at this object: its link boxes would swallow what stands between the jaws, so the arm's
+                # centre lines alone are left out, as before the boxes (the arm is in the box for this frame, not past it).
+                near, why_near = measure_with(DepthGeometry.ArmExclusion(arm["joints"]))
+                if at_gripper(near):
+                    measured, reason = near, why_near
             diagnostics.append({"label": label, "box": [round(value, 4) for value in box], **note, **measured})
-            # Depth exists, so a failed measurement is withheld: the table-plane guess put
-            # binders standing beside the cart onto the desk.
-            if measured.get("robot_arm"):
-                reason = "the robot's own arm fills the box"
-            elif not measured.get("ok"):
-                reason = f"not measurable: {measured.get('error', 'no depth')}"
-            else:
-                reason = _ImplausibleReason(measured)
             if reason:
                 diagnostics[-1]["withheld"] = reason
                 # A level surface nobody declared that seems to hold it (DepthGeometry: a hint, never a
@@ -1279,6 +1256,15 @@ def locate_objects(
                 "valid_fraction": measured["valid_fraction"],
                 "support_branch": measured["support_branch"],
             }
+            if measured.get("no_desk"):
+                entry["no_desk"] = True
+            # Its footprint's long side, where it has one (DepthGeometry _OrientedFootprint): the planner turns the jaws by it.
+            if measured.get("yaw_deg") is not None and measured.get("oriented_size_cm"):
+                entry.update(yaw_deg=measured["yaw_deg"], oriented_size_cm=measured["oriented_size_cm"])
+            # An open top centred on its rim's circle, not its top's median (DepthGeometry._RimCircle): said, with the
+            # rim's radius, so the app and the records show which objects were measured that way.
+            if measured.get("centre_method"):
+                entry.update(centre_method=measured["centre_method"], rim_radius_cm=measured.get("rim_radius_cm"))
             # On a declared surface (DeclaredSurfaces.json): which, and how far its heights are from the
             # band the calibration tips covered (the tape was held 9-17 cm above the desk; desk objects
             # 10 cm under it measure well): never checked there, so the reading says so.
@@ -1521,16 +1507,6 @@ def locate_objects(
 
     if _Late():
         return timed_out()
-    # Supports that disagree with the calibrated desk: the camera moved after all. On a desk-verified capture, and on
-    # an "assumed" one, whose camera nothing checked (audit IH1); a camera the gripper tip verified skips it.
-    tripped = _SceneTripwire(diagnostics, camera_check) if desk_verified or assumed else None
-    if tripped:
-        camera_check = {**camera_check, "ok": False, "error_code": "camera_moved", "reason": f"scene tripwire: {tripped[0]}",
-                        "error": tripped[1]}
-        blocked = {"ok": False, "error_code": "camera_moved", "error": camera_check["error"], "camera_check": camera_check,
-                   "model": picked_model}
-        _Record({**blocked, "objects": objects, "withheld": withheld, **review}, labels, depth, diagnostics, task)
-        return blocked
 
     result = {
         "ok": True,
@@ -1548,9 +1524,8 @@ def locate_objects(
         "timing_ms": {"before_model": checked_ms, "model": model_ms,
                       "total": round((time.perf_counter() - Started) * 1000, 1)},
     }
-    if not desk_verified:
-        # Measured without the desk: how the camera was checked ("verified" by the gripper tip, or "assumed").
-        result["no_desk"] = {"robot_check": camera_check.get("robot_check"), "supports": "measured"}
+    # How the camera was checked ("verified" by the gripper tip, or "assumed"); the desk never checks it.
+    result["no_desk"] = {"robot_check": camera_check.get("robot_check"), "supports": "measured"}
     if use_depth and task and Carrying:
         try:
             if Previous is None:

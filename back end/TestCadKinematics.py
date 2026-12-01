@@ -188,8 +188,20 @@ class CadKinematicsTests(Unittest.TestCase):
         OriginalLinks, OriginalFrames = ForwardKinematics(Original, Radians)
         Links, Frames = Cad.ForwardUrdf(Radians)
         for Name, Value in OriginalLinks.items():
+            if Name == "gripper_frame_link":
+                continue
             Converted = Value.copy(); Converted[:3, 3] *= 100
             Np.testing.assert_allclose(Links[Name], Cad.BaseTransform @ Converted, atol=1e-10)
+        # The soft gripper (2026-11-07) moves the tool point on purpose: gripper_frame_link is the URDF
+        # link with CadModel.json's gripper_frame_joint origin in place of the upstream one.
+        Tool = next(Joint for Joint in Original["Joints"] if Joint["Name"] == "gripper_frame_joint")
+        Self.assertEqual((Tool["Parent"], Tool["Child"]), ("gripper_link", "gripper_frame_link"))
+        SoftOrigin = Cad.Origins["gripper_frame_joint"].copy(); SoftOrigin[:3, 3] /= 100
+        Np.testing.assert_allclose(SoftOrigin[:3, :3], Tool["Origin"][:3, :3], atol=1e-10)
+        Tool["Origin"] = SoftOrigin
+        SoftLinks, _ = ForwardKinematics(Original, Radians)
+        Converted = SoftLinks["gripper_frame_link"].copy(); Converted[:3, 3] *= 100
+        Np.testing.assert_allclose(Links["gripper_frame_link"], Cad.BaseTransform @ Converted, atol=1e-10)
 
 
 def load_tests(Loader, Tests, Pattern):

@@ -15,7 +15,8 @@ M10 the hold correction in the control frame never checks a measured scene; bind
 M7  the GUI's current-angle override changes no planning or safety input.
 L4  the emergency stop reads its torque-off back.
 S4  the control loop survives a coast that fails too.
-L3  a late or long control frame is recorded with what it waited for; a stalled one dumps every stack, with its time.
+L3  a late or long control frame is recorded with what it waited for; a stalled one dumps every stack, with its time
+    (only with SO101_STALL_DUMPS=1 since 2026-11-22); a native crash writes every stack to bridge_crash.log.
 A2  the bridge reports the code version the page and RestartBridge.ps1 require.
 (2026-10-25 stalls) no file is read under the motor lock; a depth-camera open and a motion never overlap; no motion
     during the startup warm-up (the check workers' start and the camera's first open).
@@ -103,6 +104,77 @@ def GripperRoute(Controller, Scene=None, Steps=300):
     return Controller.move_servo("gripper", Target, Scene["id"], True, False)
 
 
+class MotionHandoffTests(unittest.TestCase):
+    """2026-11-01: a new move while the arm is nearly where it was going stops, holds and goes on."""
+
+    Busy = "Wait for this motion to finish"
+
+    def Rearm(Self, Controller, Name, Off):
+        """A hold correction under way on Name, Off steps from its hold point (the control frame's re-arm)."""
+        Servo = Controller.servos[Name]
+        Servo.target_raw = Controller._clamp_raw(Servo, Servo.present_raw + Off)
+        Servo.command_raw = Servo.target_raw
+        return Servo
+
+    def TestAHoldCorrectionNearItsPointYieldsToANewMove(Self):
+        Controller, Bus = MakeController()
+        Self.Rearm(Controller, "shoulder_pan", Bridge.MOTION_HANDOFF_NEAR_RAW)
+        for Name, Move in {"Cartesian": lambda: Controller.send_ik(Target=dict(Controller.target_cm)),
+                           "joint": lambda: GripperRoute(Controller)}.items():
+            with Self.subTest(Name):
+                Ok, Text = Move()
+                Self.assertNotIn(Self.Busy, Text)
+                Self.assertIsNone(Controller.MotionFault, Controller.status)
+                Self.assertTrue(Controller.torque_enabled)
+                Controller.StopMotion()
+                Self.Rearm(Controller, "shoulder_pan", Bridge.MOTION_HANDOFF_NEAR_RAW)
+
+    def TestAJointStillFarFromItsTargetStillRefuses(Self):
+        Controller, Bus = MakeController()
+        Servo = Self.Rearm(Controller, "shoulder_pan", Bridge.MOTION_HANDOFF_NEAR_RAW + 40)
+        Ok, Text = Controller.send_ik(Target=dict(Controller.target_cm))
+        Self.assertFalse(Ok)
+        Self.assertIn(Self.Busy, Text)
+        Self.assertIsNotNone(Servo.command_raw, "the motion under way is left alone")
+
+    def TestARouteBeforeItsLastStageStillRefuses(Self):
+        Controller, Bus = MakeController()
+        Ok, Text = GripperRoute(Controller)
+        Self.assertTrue(Ok, Text)
+        Route = Controller.MotionRoute
+        Route["Path"] = [*Route["Path"], Route["Path"][-1]]
+        Route["Index"] = 0
+        Ok, Text = Controller.send_ik(Target=dict(Controller.target_cm))
+        Self.assertFalse(Ok)
+        Self.assertIn(Self.Busy, Text)
+        Self.assertIs(Controller.MotionRoute, Route)
+
+    def TestAClosingGripperIsNotCutShort(Self):
+        Controller, Bus = MakeController()
+        Off = int(Bridge.GRIPPER_GOAL_TOLERANCE_RAW) + 6
+        Self.assertLess(Off, Bridge.MOTION_HANDOFF_NEAR_RAW)
+        Self.Rearm(Controller, "gripper", Off)
+        Ok, Text = Controller.send_ik(Target=dict(Controller.target_cm))
+        Self.assertFalse(Ok)
+        Self.assertIn(Self.Busy, Text)
+
+    def TestAHeldObjectKeepsItsSqueeze(Self):
+        Controller, Bus = MakeController()
+        Controller.servos["gripper"].GraspHold = True
+        Self.Rearm(Controller, "shoulder_pan", 6)
+        Controller.HoldIfNearlyThere()
+        Self.assertTrue(Controller.servos["gripper"].GraspHold)
+        Holding(Self, Controller, Bus)
+
+    def TestACalibrationIsLeftAlone(Self):
+        Controller, Bus = MakeController()
+        Servo = Self.Rearm(Controller, "shoulder_pan", 6)
+        Controller.CalibrationActive = True
+        Controller.HoldIfNearlyThere()
+        Self.assertIsNotNone(Servo.command_raw)
+        Self.assertTrue(Controller.CalibrationActive)
+
+
 class SceneRouteTests(unittest.TestCase):
     """H1, M1: the measured scene of a scene-bound route."""
 
@@ -110,7 +182,9 @@ class SceneRouteTests(unittest.TestCase):
         SceneSafety.Invalidate()
         Self.addCleanup(SceneSafety.Invalidate)
 
-    def TestSceneExpiringMidRouteHoldsInsteadOfCoasting(Self):
+    def TestSceneExpiringMidRouteCarriesOnWithoutIt(Self):
+        # Aaran, 2026-11-08: stop a move only when it surely collides. An expired scene used to stop the route holding
+        # (and before the audit's H1 fix, coast it); the route carries on without the scene's estimates.
         Controller, Bus = MakeController()
         Scene = SyntheticScene()
         Ok, Text = GripperRoute(Controller, Scene)
@@ -119,11 +193,10 @@ class SceneRouteTests(unittest.TestCase):
         Self.assertIsNotNone(Controller.MotionRoute)
         Age(Scene, SceneSafety.MaximumAgeSeconds + 1)
         Frames(Controller, Bus, 1)
-        Holding(Self, Controller, Bus)
-        Self.assertIn("measured scene changed or expired", Controller.status)
-        # The joints were told to hold where they are (position mode), not left coasting or streaming.
-        Self.assertTrue(all(Bus.reg(Name, "Operating_Mode") == 0 for Name in Bridge.MOTOR_NAMES))
-        Self.assertIsNone(Controller.ActiveScene, "the scene is dropped with its route (M1)")
+        Self.assertIsNotNone(Controller.MotionRoute, Controller.status)
+        Self.assertIsNone(Controller.MotionFault, Controller.status)
+        Self.assertIsNone(Controller.ActiveScene, "the expired scene is dropped, not the route")
+        Self.assertTrue(Controller.torque_enabled and Bus.torque_enabled)
 
     def TestLocateInvalidatingMidRouteHoldsInsteadOfCoasting(Self):
         Controller, Bus = MakeController()
@@ -132,8 +205,9 @@ class SceneRouteTests(unittest.TestCase):
         Frames(Controller, Bus, 3)
         SceneSafety.Invalidate()  # what every /locate does first
         Frames(Controller, Bus, 1)
-        Holding(Self, Controller, Bus)
-        Self.assertIn("measured scene changed or expired", Controller.status)
+        Self.assertIsNotNone(Controller.MotionRoute, Controller.status)
+        Self.assertIsNone(Controller.MotionFault, Controller.status)
+        Self.assertIsNone(Controller.ActiveScene, "the changed scene is dropped, the route carries on")
 
     def TestWallClockStepDoesNotExpireTheScene(Self):
         # A time sync stepping the clock used to expire a scene mid-route (SceneSafety aged scenes by wall clock).
@@ -148,20 +222,21 @@ class SceneRouteTests(unittest.TestCase):
         Self.assertIsNotNone(Controller.MotionRoute, Controller.status)
         Self.assertIsNone(Controller.MotionFault)
 
-    def TestSceneThatWouldExpireMidRouteRefusesAtDispatch(Self):
+    def TestSceneThatWouldExpireMidRouteRunsWithoutIt(Self):
+        # It used to be refused at dispatch; an expiring scene is no collision, so the route runs without it, and says so.
         Controller, Bus = MakeController()
         Scene = SyntheticScene()
         Age(Scene, SceneSafety.MaximumAgeSeconds - 5)
-        Bus.writes.clear()
         Ok, Text = GripperRoute(Controller, Scene)
-        Self.assertFalse(Ok)
+        Self.assertTrue(Ok, Text)
+        Self.assertIn("Routed without the camera's measured obstacles", Text)
         Self.assertIn("expires in", Text)
-        Self.assertIsNone(Controller.MotionRoute)
+        Self.assertIsNotNone(Controller.MotionRoute)
+        Self.assertIsNone(Controller.ActiveScene)
         Self.assertIsNone(Controller.MotionFault)
-        Self.assertFalse(Bus.writes, "refused before anything was written")
         Self.assertTrue(Controller.torque_enabled and Bus.torque_enabled)
 
-    def TestSceneGoneBeforeDispatchRefusesWithoutCoasting(Self):
+    def TestSceneGoneBeforeDispatchRunsWithoutIt(Self):
         # The scene changed while the route planned: it used to latch a fault (AdoptScene raised inside the latch).
         Controller, Bus = MakeController()
         Scene = SyntheticScene()
@@ -173,10 +248,29 @@ class SceneRouteTests(unittest.TestCase):
             return Path
         with patch.object(Bridge.BridgeController, "PlanMotionRoute", PlanThenInvalidate):
             Ok, Text = GripperRoute(Controller, Scene)
-        Self.assertFalse(Ok)
+        Self.assertTrue(Ok, Text)
+        Self.assertIn("Routed without the camera's measured obstacles", Text)
         Self.assertIn("scene changed", Text)
+        Self.assertIsNone(Controller.ActiveScene)
         Self.assertIsNone(Controller.MotionFault)
         Self.assertTrue(Controller.torque_enabled and Bus.torque_enabled)
+
+    def TestNoRouteAroundTheCamerasObstaclesPlansWithoutThem(Self):
+        # Aaran, 2026-11-08: refuse a move only when it surely collides. A measured obstacle where the gripper goes (the
+        # whole workspace an obstacle) used to refuse the route; it is planned again against the robot's body, the basket
+        # and the floor alone, and the status says so.
+        Controller, Bus = MakeController()
+        Scene = SyntheticScene([{"min": [-65.0, -25.0, -20.0], "max": [65.0, 80.0, 65.0], "label": "measured wall"}])
+        Ok, Text = GripperRoute(Controller, Scene)
+        Self.assertTrue(Ok, Text)
+        Self.assertIn("Routed without the camera's measured obstacles", Text)
+        Self.assertIsNotNone(Controller.MotionRoute)
+        Self.assertIsNone(Controller.ActiveScene)
+        # Without a scene the same move plans as before: nothing to fall back from.
+        Controller2, Bus2 = MakeController()
+        Ok2, Text2 = GripperRoute(Controller2, None)
+        Self.assertTrue(Ok2, Text2)
+        Self.assertNotIn("Routed without", Text2)
 
     def TestLocateRefusesWhileASceneBoundRouteRuns(Self):
         Controller, Bus = MakeController()
@@ -469,9 +563,18 @@ class GraspTests(unittest.TestCase):
         Self.assertTrue(Gripper.GraspHold and Self.Squeeze(Controller, Bus), "carrying keeps the squeeze (BeginRouteStage)")
         return Controller, Bus
 
+    def TestASceneChangeMidCarryCarriesOnWithTheGrip(Self):
+        # A changed scene no longer stops the carry (Aaran, 2026-11-08: stop only for a sure collision): it goes on, squeezing.
+        Controller, Bus = Self.Carrying()
+        SceneSafety.Invalidate()
+        Self.CarryFrames(Controller, Bus, 3)
+        Self.assertIsNotNone(Controller.MotionRoute, Controller.status)
+        Self.assertIsNone(Controller.MotionFault, Controller.status)
+        Self.assertIsNone(Controller.ActiveScene)
+        Self.assertTrue(Controller.servos["gripper"].GraspHold and Self.Squeeze(Controller, Bus), Controller.status)
+
     def TestAStopMidCarryKeepsTheGrip(Self):
-        Stops = {"scene changed (HoldRoute)": lambda Controller: SceneSafety.Invalidate(),
-                 "Stop and hold": lambda Controller: Controller.handle_command({"type": "stop_motion"}),
+        Stops = {"Stop and hold": lambda Controller: Controller.handle_command({"type": "stop_motion"}),
                  "Hold pressed while moving": lambda Controller: Controller.toggle_torque(True)}
         for Name, Stop in Stops.items():
             with Self.subTest(Name):
@@ -1171,6 +1274,85 @@ class InputTests(unittest.TestCase):
         Self.assertRegex(Text, r"Timeout \(0:00:00\.500000\)!(.|\n)*# \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d: the stack dump above; "
                                r"no control frame finished for \d{3,5} ms")
 
+    def RunLifespan(Self, Loop):
+        """The server's lifespan with stand-ins for the loop, camera, priority and check workers."""
+        Controller, Bus = MakeController()
+        Camera = SimpleNamespace(Start=lambda: None, Stop=lambda: None, FirstOpenDone=threading.Event(), Opening=False)
+
+        async def Run():
+            with patch.object(Bridge, "controller", Controller), patch.object(Bridge, "control_loop", Loop), \
+                    patch.object(Bridge, "depth_camera", Camera), patch.object(Bridge, "AppendBridgeEvent", lambda Record: None), \
+                    patch.object(Bridge, "RaiseProcessPriority", lambda: "normal"), \
+                    patch.object(Bridge.RouteChecks, "Start", lambda: None), patch.object(Bridge, "WatchFiles", lambda: None):
+                async with Bridge._lifespan(Bridge.app):
+                    pass
+        asyncio.run(Run())
+
+    def TestStallDumpsAreOffUnlessAskedFor(Self):
+        # 2026-11-22: faulthandler's stall dump crashed the bridge (an access violation in python312.dll) when a stall
+        # ended while it wrote, so the server arms none unless SO101_STALL_DUMPS=1.
+        class Loop:
+            StallDumps = None
+            def start(Self_): pass
+            def stop(Self_): pass
+        Self.assertFalse(Bridge.ControlStallDumpsOn)
+        Off = Loop()
+        Self.RunLifespan(Off)
+        Self.assertIsNone(Off.StallDumps)
+        On = Loop()
+        with patch.object(Bridge, "ControlStallDumpsOn", True):
+            Self.RunLifespan(On)
+        Self.assertIsInstance(On.StallDumps, Bridge.StallDumpFile)
+
+    def TestCrashStacksAreEnabledBesideTheApiLogs(Self):
+        # The running server has faulthandler write every thread's stack at a native crash, to bridge_crash.log
+        # beside api-error.log; a test run (not uvicorn) never writes that file.
+        Self.assertEqual(Bridge.BRIDGE_CRASH_LOG.parent, Root.parent / "AI Controlled WebApp")
+        Self.assertEqual(Bridge.BRIDGE_CRASH_LOG.name, "bridge_crash.log")
+        Self.assertFalse(Bridge.RunningAsServer())
+        Scratch = Path(tempfile.mkdtemp(prefix="TestAuditCrash"))
+        Self.addCleanup(shutil.rmtree, Scratch, True)
+        Enabled = []
+        with patch.object(Bridge, "BRIDGE_CRASH_LOG", Scratch / "lifespan_crash.log"), \
+                patch.object(Bridge, "EnableCrashStacks", lambda Destination: Enabled.append(Destination)):
+            Self.RunLifespan(SimpleNamespace(start=lambda: None, stop=lambda: None, StallDumps=None))
+            Self.assertEqual(Enabled, [])
+            with patch.object(Bridge, "RunningAsServer", lambda: True):
+                Self.RunLifespan(SimpleNamespace(start=lambda: None, stop=lambda: None, StallDumps=None))
+                Self.assertEqual(Enabled, [Scratch / "lifespan_crash.log"])
+                with patch.dict(os.environ, {"SO101_CRASH_STACKS": "0"}):
+                    Self.RunLifespan(SimpleNamespace(start=lambda: None, stop=lambda: None, StallDumps=None))
+            Self.assertEqual(Enabled, [Scratch / "lifespan_crash.log"], "SO101_CRASH_STACKS=0 leaves it off")
+        # In this process: enabled, onto the file, after its header.
+        import faulthandler
+        WasEnabled = faulthandler.is_enabled()
+        File = Bridge.EnableCrashStacks(Scratch / "bridge_crash.log")
+        try:
+            Self.assertIsNotNone(File)
+            Self.assertTrue(faulthandler.is_enabled())
+        finally:
+            faulthandler.disable()
+            if WasEnabled:
+                faulthandler.enable()
+            File.close()
+        Self.assertRegex((Scratch / "bridge_crash.log").read_text(encoding="utf-8"),
+                         rf"^# bridge pid {os.getpid()} started \d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\d: a native crash")
+        # A real access violation in another process writes its stacks there.
+        import subprocess
+        Crash = Scratch / "child_crash.log"
+        Script = ("import faulthandler, sys\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\n"
+                  "import bridge_server as B\nF = B.EnableCrashStacks(Path(sys.argv[2]))\n"
+                  "def Deep():\n    faulthandler._sigsegv()\nDeep()\n")
+        Child = subprocess.run([sys.executable, "-c", Script, str(Root), str(Crash)], cwd=str(Root),
+                               env={**os.environ, "SO101_DEPTH_CAMERA": "0", "SO101_RECORDER": "0"},
+                               capture_output=True, text=True, timeout=180)
+        Self.assertNotEqual(Child.returncode, 0)
+        Text = Crash.read_text(encoding="utf-8")
+        # faulthandler._sigsegv raises SIGSEGV ("Fatal Python error: Segmentation fault"); a real access violation in
+        # native code reads "Windows fatal exception: access violation". Either way every thread's stack follows.
+        Self.assertRegex(Text, r"Fatal Python error: Segmentation fault|Windows fatal exception: access violation")
+        Self.assertRegex(Text, r"Current thread 0x[0-9a-f]+ \(most recent call first\):\n  File \"<string>\", line \d+ in Deep")
+
     def TestBridgeReportsTheVersionThePageRequires(Self):
         Version = json.loads((Root / "BridgeVersion.json").read_text(encoding="utf-8"))["Version"]
         Controller, _ = MakeController()
@@ -1187,7 +1369,7 @@ def load_tests(Loader, Tests, Pattern):
     Prefixed = unittest.TestLoader()
     Prefixed.testMethodPrefix = "Test"
     return unittest.TestSuite(Prefixed.loadTestsFromTestCase(Case) for Case in
-                              (SceneRouteTests, ConfigurationTests, WindowMiddleTests, GraspTests, ConnectTests, PreemptionTests, LockTests,
+                              (MotionHandoffTests, SceneRouteTests, ConfigurationTests, WindowMiddleTests, GraspTests, ConnectTests, PreemptionTests, LockTests,
                                 CameraInterlockTests, StartupWarmUpTests, InputTests))
 
 
@@ -1195,7 +1377,7 @@ if __name__ == "__main__":
     Loader = unittest.TestLoader()
     Loader.testMethodPrefix = "Test"
     Suite = unittest.TestSuite(Loader.loadTestsFromTestCase(Case) for Case in
-                               (SceneRouteTests, ConfigurationTests, WindowMiddleTests, GraspTests, ConnectTests, PreemptionTests, LockTests,
+                               (MotionHandoffTests, SceneRouteTests, ConfigurationTests, WindowMiddleTests, GraspTests, ConnectTests, PreemptionTests, LockTests,
                                 CameraInterlockTests, StartupWarmUpTests, InputTests))
     Result = unittest.TextTestRunner(verbosity=2).run(Suite)
     raise SystemExit(not Result.wasSuccessful())

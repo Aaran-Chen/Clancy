@@ -13,7 +13,7 @@ from OCP.TopAbs import TopAbs_SOLID
 from OCP.TopExp import TopExp_Explorer
 
 SourceRoot = Path.home() / "Downloads/SO101Cad"
-Output = Path.home() / "Downloads/SO101ShoulderBracket"
+Output = Path.home() / "Aaran 3D Prints/SO101/Shoulder Bracket"
 Output.mkdir(exist_ok=True)
 Manifest = Json.loads((SourceRoot / "SourceManifest.json").read_text())
 Records = []

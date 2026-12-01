@@ -1,0 +1,75 @@
+/* Arm setup (ArmSetupDrawer.tsx): one drawer under the top bar's arm cards, the same six steps for each arm, in its colour.
+   Manual mode keeps the 3D view (left) beside it; AI mode has the view on the right, so the drawer opens on the left. It sits
+   over the floating camera window (210, which can be dragged aside) and under the calibration stage (300) and access card (400). */
+.arm-setup-drawer { position: fixed; z-index: 215; top: 66px; right: 14px; display: flex; flex-direction: column;
+  width: min(760px, calc(100vw - 110px)); max-height: calc(100vh - 78px); border: 1px solid var(--hair-strong, #ffffff24);
+  border-top: 2px solid var(--arm, #a2c7fa); border-radius: var(--radius, 2px); color: var(--text, #e9ecf1);
+  background: var(--panel, #191c22); box-shadow: 0 12px 40px #0005; font-size: 12px; }
+.dashboard-app[data-mode="Ai"] .arm-setup-drawer { right: auto; left: 82px; }
+
+.arm-setup-heading { display: flex; align-items: center; gap: 9px; flex: 0 0 44px; padding: 0 8px 0 14px; border-bottom: 1px solid var(--hair, #ffffff10); }
+.arm-setup-heading > svg { color: var(--arm); flex: none; }
+.arm-setup-heading h2 { margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; }
+.arm-setup-tabs { display: flex; gap: 4px; margin-left: 12px; }
+.arm-setup-tabs button { display: inline-flex; align-items: baseline; gap: 6px; height: 26px; padding: 0 10px; border: 1px solid var(--hair-strong, #ffffff24);
+  border-radius: 2px; background: none; color: var(--muted, #a5acb9); font: inherit; cursor: pointer; }
+.arm-setup-tabs button b { color: var(--arm); font-size: 11px; font-weight: 700; letter-spacing: .08em; }
+.arm-setup-tabs button em { font-style: normal; font-size: 10px; }
+.arm-setup-tabs button[aria-selected="true"] { border-color: var(--arm-line); background: var(--arm-wash); box-shadow: inset 0 -2px var(--arm); color: var(--text, #e9ecf1); }
+.arm-setup-tabs button:hover { color: var(--text, #e9ecf1); }
+.arm-setup-close { display: grid; place-items: center; width: 30px; height: 30px; margin-left: auto; border: 0; border-radius: 2px; background: none;
+  color: var(--muted, #a5acb9); cursor: pointer; }
+.arm-setup-close:hover { background: #ffffff0c; color: var(--text, #e9ecf1); }
+.arm-setup-drawer button:focus-visible, .arm-setup-drawer input:focus-visible { outline: 2px solid var(--arm, #a2c7fa); outline-offset: 2px; }
+
+.arm-setup-body { min-height: 0; overflow-y: auto; padding: 10px 14px 14px; }
+.arm-setup-body[data-attention="true"] { outline: 1px solid var(--arm); outline-offset: -3px; }
+.arm-setup-summary p { margin: 0 0 4px; line-height: 1.45; overflow-wrap: anywhere; }
+.arm-setup-summary b { margin-right: 8px; color: var(--arm); font-weight: 700; letter-spacing: .06em; }
+.arm-setup-progress { color: var(--muted, #a5acb9); font-size: 11px; }
+.arm-setup-alert { margin: 6px 0 0; padding: 4px 8px; border-left: 2px solid var(--caution, #e6c587); background: #e6c5870d; color: var(--text, #e9ecf1);
+  font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; }
+
+.arm-setup-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.arm-setup-step { min-width: 0; padding: 8px 10px 10px; border: 1px solid var(--hair, #ffffff10); border-radius: 2px; background: #ffffff03; }
+.arm-setup-step[data-ok="false"] { border-color: #e6c58740; }
+.arm-setup-step[data-step="offsets"] { grid-row: span 2; }
+.arm-setup-step h3 { display: flex; align-items: center; gap: 7px; margin: 0 0 6px; font-size: 12px; font-weight: 600; }
+.arm-setup-step-number { display: grid; place-items: center; width: 17px; height: 17px; border: 1px solid var(--arm-line); border-radius: 2px;
+  color: var(--arm); font-size: 10px; font-weight: 700; }
+.arm-setup-step-state { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 1px 6px; border: 1px solid var(--hair-strong, #ffffff24);
+  border-radius: 2px; color: var(--muted, #a5acb9); font-size: 10px; font-weight: 400; letter-spacing: .03em; text-transform: uppercase; white-space: nowrap; }
+.arm-setup-step-state[data-ok="true"] { border-color: var(--go-line, #99d6b645); color: var(--go, #99d6b6); }
+.arm-setup-step-state[data-ok="false"] { border-color: #e6c58766; color: var(--caution, #e6c587); }
+.arm-setup-step > p, .arm-setup-step li, .arm-setup-touch p { margin: 0 0 6px; color: var(--muted, #a5acb9); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.arm-setup-note { color: var(--text, #e9ecf1) !important; }
+.arm-setup-why { margin: 4px 0 0; color: var(--caution, #e6c587); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.arm-setup-buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.arm-setup-buttons .action-button { flex: 1 1 140px; min-height: 30px; height: auto; padding: 5px 10px; gap: 6px; justify-content: center; white-space: normal; line-height: 1.25; }
+.arm-setup-confirm { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 11px; color: var(--text, #e9ecf1); cursor: pointer; }
+.arm-setup-confirm input { accent-color: var(--arm); }
+
+.arm-setup-offsets { width: 100%; margin: 2px 0 6px; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.arm-setup-offsets th { padding: 2px 0; color: var(--dim, #9099a8); font-size: 10px; font-weight: 400; text-align: center; }
+.arm-setup-offsets td { padding: 3px 0; border: 1px solid var(--hair, #ffffff10); text-align: center; font-size: 12px; }
+.arm-setup-offsets td[data-nonzero="true"] { border-color: #e6c58766; color: var(--caution, #e6c587); background: #e6c5870d; font-weight: 700; }
+.arm-setup-zero { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--hair, #ffffff10); }
+.arm-setup-zero > strong { display: block; color: var(--arm); font-size: 11px; font-weight: 700; letter-spacing: .04em; }
+.arm-setup-zero ol { margin: 6px 0 0; padding-left: 18px; }
+.arm-setup-zero code { padding: 0 3px; border: 1px solid var(--hair-strong, #ffffff24); border-radius: 2px; color: var(--text, #e9ecf1); font-size: 11px; }
+.arm-setup-type { display: grid; gap: 4px; margin-top: 4px; font-size: 11px; color: var(--muted, #a5acb9); }
+.arm-setup-type input { height: 28px; padding: 0 8px; border: 1px solid var(--hair-strong, #ffffff24); border-radius: 2px; background: var(--glass, #14171c);
+  color: var(--text, #e9ecf1); font: inherit; font-size: 12px; letter-spacing: .06em; }
+.arm-setup-type input:disabled { opacity: .5; }
+.arm-setup-touch { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--hair, #ffffff10); }
+.arm-setup-touch strong { display: block; margin-bottom: 4px; color: var(--arm); font-size: 11px; }
+
+/* The CAD zero pose showing in the 3D view: the drawer narrows to the zero-pose step, so the pose shows beside it. */
+.arm-setup-drawer[data-focus="zero-pose"] { width: min(360px, calc(100vw - 110px)); }
+.arm-setup-drawer[data-focus="zero-pose"] .arm-setup-steps { grid-template-columns: 1fr; }
+.arm-setup-drawer[data-focus="zero-pose"] .arm-setup-step:not([data-step="zero-pose"]) { display: none; }
+
+@media (max-width: 900px) {
+  .arm-setup-steps { grid-template-columns: 1fr; }
+  .arm-setup-step[data-step="offsets"] { grid-row: auto; }
+}

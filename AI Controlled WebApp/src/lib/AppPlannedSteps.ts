@@ -35,9 +35,11 @@ export type MotionServo = { Name: string; CommandedRaw: number; PresentRaw: numb
  * What was not as planned about the motion a check-in follows, or null. MovedCm: how far the tip moved; OffTargetCm:
  * how far it stopped from its target (null without a tip target); a servo off its commanded raw beyond Tolerance
  * (a gripper close stops on the object, as a grasp should); a chained motion with a part not run; a snapped target.
+ * ContactStop: it was a contact advance the bridge stopped on contact (lib/ContactAdvance.ts StoppedOnContact): short of
+ * its target is where it was meant to end, and the object it met may have stopped it at once.
  */
 export function MotionAnomaly(Motion: { MovedCm: number; OffTargetCm: number | null; Servos: MotionServo[]; Chain: ChainRun | null;
-  Snapped: boolean; Tolerance: number }): string | null {
+  Snapped: boolean; Tolerance: number; ContactStop?: boolean }): string | null {
   if (Motion.Snapped) return "the last motion's target was not reachable as asked, so the app snapped it";
   if (Motion.Chain) {
     const Results = Motion.Chain.Together ? Motion.Chain.Results.slice(0, 1) : Motion.Chain.Results;
@@ -45,6 +47,7 @@ export function MotionAnomaly(Motion: { MovedCm: number; OffTargetCm: number | n
       return `a part of the last chained motion did not run${Motion.Chain.Why ? ` (${Motion.Chain.Why.replace(/\.$/, "")})` : ""}`;
     }
   }
+  if (Motion.ContactStop) return null;
   if (Motion.OffTargetCm != null && Motion.OffTargetCm > AppStepRules.ShortCm) {
     return `the last motion stopped ${Motion.OffTargetCm.toFixed(1)} cm from its target (more than ${AppStepRules.ShortCm} cm)`;
   }
@@ -70,7 +73,7 @@ export function StepNeedsModel(Text: string, Json: string | null): string | null
 
 /** The planner's last step of a grasp lifted with the jaws holding it (AiMeasurements.ts NextPlannedGraspStep). */
 export function IsLiftedStep(Text: string) {
-  return /^NEXT STEP of the grasp \([^)]*\): it is lifted\. If the image shows it in the jaws, reply task_status "done"/.test(Text.trim());
+  return /^NEXT STEP of the grasp \([^)]*\): (?:it is lifted\. If the image shows it in the jaws, reply task_status "done"|the object has cleared the support\. Reply task_status "done")/.test(Text.trim());
 }
 
 /** What a NEXT STEP does, without its head and its JSON: "descend straight down to the GRASP POINT Z 2.4". */

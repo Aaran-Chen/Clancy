@@ -17,7 +17,7 @@ from ReferenceKinematics import OriginTransform
 
 Root = Path(__file__).resolve().parents[1]
 Parser = Argparse.ArgumentParser(description=__doc__)
-Parser.add_argument("--source", dest="Source", type=Path, default=Root.parent / "XLeRobot-main")
+Parser.add_argument("--source", dest="Source", type=Path, default=Root.parent / "Clancy Misc" / "XLeRobot-main")
 Arguments = Parser.parse_args()
 SourceRoot = Arguments.Source.resolve()
 UrdfPath = SourceRoot / "simulation/Maniskill/assets/xlerobot/xlerobot.urdf"

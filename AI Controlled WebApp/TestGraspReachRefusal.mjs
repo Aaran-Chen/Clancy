@@ -6,7 +6,11 @@ import { test as Test } from 'node:test';
 import Assert from 'node:assert/strict';
 import Path from 'node:path';
 import { fileURLToPath as FilePath } from 'node:url';
-import { BackendPython } from './UiTestLib.mjs';
+// (2026-11-07: the arm wears the soft gripper since b6329b9. This suite replays what the planner did with the stock jaws,
+// so the current lib is bundled on their geometry: UiTestLib.mjs StockGripper, 11496b1's CAD, collision and gripper files
+// and GripperProfiles.stock. And on the CAD alignment the 2026-10-03/04 servo steps were recorded with, v4: UiTestLib.mjs
+// RecordedAlignment, since d2bbaa3, Aaran 2026-11-10, alignment v6.)
+import { BackendPython, RecordedAlignment, StockGripper } from './UiTestLib.mjs';
 
 // 2026-10-04 08:30-08:32, "Grab the pill bottle" (back end/captures/2026-10-04/recording/ai.jsonl).
 // 08:30:52: the bottle, measured as a "white cup" at X 10.0, Y 32.8 (08:30:35 as a "cable"), was refused:
@@ -22,7 +26,7 @@ const Bundle = await Build({ stdin: { contents: ReadFile(Path.join(Root, 'src/Ap
   + '\nexport { CadForward } from "./lib/CadKinematics";'
   + '\nexport { ConvexGap } from "./lib/ConvexGap";'
   + '\nexport { INITIAL_SERVOS, currentAngles, forwardKinematics, mirrorDisplayPoint, modelPointFromDisplayPoint, solveIkPreview } from "./lib/robotModel";',
-  resolveDir: Path.join(Root, 'src'), loader: 'tsx' }, bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.css': 'empty' }, logLevel: 'error' });
+  resolveDir: Path.join(Root, 'src'), loader: 'tsx' }, bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.css': 'empty' }, plugins: [RecordedAlignment, StockGripper], logLevel: 'error' });
 globalThis.window ??= { location: { hostname: 'localhost' } };
 const Module = { exports: {} };
 new Function('require', 'module', 'exports', Bundle.outputFiles[0].text)(CreateRequire(import.meta.url), Module, Module.exports);
@@ -74,7 +78,8 @@ Test('08:30:52: a refusal names the pill bottle as the stop\'s headline does, in
   Assert.match(ReadFile(Path.join(Root, 'src/lib/GraspPlanWorker.ts'), 'utf8'), /TaskObjectReachability\(Event\.data\.Object, Event\.data\.Context, Event\.data\.Planned\)/);
   Assert.match(App, /StopTaskWithReason\(`the \$\{TaskObject\.Label\} measured at X \$\{Found\.x\.toFixed\(1\)\}, Y \$\{Found\.y\.toFixed\(1\)\} is not graspable by this gripper: \$\{Refusal\.Text\}\.`, Refusal\.Advice\)/);
   // Every refusal path that names the object: unmeasured, too wide (turn it), a neighbour in the fixed jaw's way.
-  const Battery = Obj('battery', 7.2, 30.2, -3.1, 4, [1.6, 1.6], -2.9, 0.9);
+  // (At X 9.0: since 2026-11-01 the moving jaw's close stops at the object it grips (JawSwingContact Grips), and one at X 7.2 is passed.)
+  const Battery = Obj('battery', 9, 30.5, -3.1, 4, [1.6, 1.6], -2.9, 0.9);
   const Cases = [['unmeasured', { ...Cup, sizeCm: null }, Frame0852], ['wide', { ...Cup, sizeCm: [2.5, 7] }, Frame0852],
     ['neighbour', { ...Cup, x: 4, y: 31 }, [...Frame0852, Battery]], ['recorded', Cup, Frame0852]];
   // (The two passes' refusals: GraspRules.BestEffort plans the wide and the recorded ones anyway, warned.)
@@ -294,7 +299,7 @@ Test('08:31:44: the deep grasp puts the bottle far deeper in the jaws, its prism
   // With the fixed jaw 2.54 cm farther out (the full extra fits): deep with every check still, at wrist -26.4, the palm 1.1 cm from
   // it (the arm reaches no deeper there), the moving jaw 2.2 cm past its centre (more than StraddleCm), the fixed one 3.0.
   const Standoff = ReachAs(Frame, 'pill bottle', Home).Plan;
-  Assert.ok(Standoff.Deep && !Standoff.Warnings && Standoff.ExtraStandoffCm === 2.54, JSON.stringify([Standoff.Deep, Standoff.Warnings, Standoff.ExtraStandoffCm]));
+  Assert.ok(Standoff.Deep && !Standoff.Warnings && Standoff.ExtraStandoffCm === 1.27, JSON.stringify([Standoff.Deep, Standoff.Warnings, Standoff.ExtraStandoffCm]));
   Assert.ok(Standoff.PalmGapCm >= Api.GraspRules.PalmGapCm - 0.01 && Standoff.PalmGapCm <= 1.2, `${Standoff.PalmGapCm}`);
   Assert.ok(Math.min(Standoff.Straddle.FixedCm, Standoff.Straddle.MovingCm) >= Api.GraspRules.StraddleCm, JSON.stringify(Standoff.Straddle));
   // Measured on the CAD meshes (trimesh, the GLB) where the printed grasp point's jaws close: the planner's hull gap is never

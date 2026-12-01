@@ -1,12 +1,13 @@
 import { ReachAt, ReachPitches } from "./AiMeasurements";
 import type { ChainLeg } from "./AiChain";
-import { AppRunStepFact } from "./AppPlannedSteps";
+import { AppRunStepFact, AppStepRules } from "./AppPlannedSteps";
 import type { SnapResult } from "./AiTargetSnap";
 import { mirrorDisplayPoint, rawToFraction, type IkAngleLimits, type Point3, type ServoName, type ServoState, type TargetPose } from "./robotModel";
 
 // TASK MODE loop: after an approved motion settles, the AI is automatically
 // re-prompted with a fresh capture until it reports done/ask or hits this cap.
-export const MAX_AI_TASK_STEPS = 8;
+// 40 (was 14; Aaran 2026-11-20): a sort that picks several objects into the basket takes many more motions.
+export const MAX_AI_TASK_STEPS = 40;
 // A check-in waits for the bridge to START the approved motion (its motion
 // epoch advances), for fresh state after it stops, and then this long from
 // the start. Route planning can take several seconds before anything moves.
@@ -28,7 +29,8 @@ export const NoOpLiveCm = 1.0;
 export const NoOpDeg = 2;
 const NoOpServoRaw = 23; // about 2 deg on a 4096-step servo
 
-export type AiChatMessage = { role: "user" | "assistant"; content: string; turn?: number };
+// compacted: the summary of earlier turns (AiContext.ts CompactHistory), kept through every slice.
+export type AiChatMessage = { role: "user" | "assistant"; content: string; turn?: number; compacted?: boolean };
 // A CHAINED MOTION (AiChain.ts) waits for each leg in turn. Part: the leg being waited on (1 or 2);
 // Next: the leg still to send once this one has settled; CheckIn: whether a check-in follows the last
 // leg (false for the task's last allowed motion, or a chain with no task); EndsTask: the task's last
@@ -111,8 +113,9 @@ export type TaskMotionSnap = { Requested: Point3; RequestedPitch: number; Target
 // Chain: a chained motion's run (AiChain.ts DescribeChainRun): which legs ran, in which order.
 // Planned: it was the app's own NEXT STEP, offered after the model did not copy it (PlannedStepNote).
 // AppRun: it was the app's own NEXT STEP, proposed without asking the model (lib/AppPlannedSteps.ts).
+// Contact: how a contact advance ended (lib/ContactAdvance.ts ContactAdvanceFact): stopped on contact short of its target, or at it.
 export type TaskMotionFact = { Step: number; StartTip: Point3; EndTip: Point3; Target: Point3 | null; Servos: string | null; Snap?: TaskMotionSnap | null;
-  Chain?: string | null; Planned?: boolean; AppRun?: boolean };
+  Chain?: string | null; Planned?: boolean; AppRun?: boolean; Contact?: string | null };
 
 const PointText = (P: Point3) => `X ${Cm(P.x)}, Y ${Cm(P.y)}, Z ${Cm(P.z)}`;
 const Wrist = (Pitch: number) => `wrist ${Cm(Pitch)}`;
@@ -139,6 +142,7 @@ export function DescribeMotionFact(Fact: TaskMotionFact) {
     + (Fact.Servos ? `; ${Fact.Servos}` : "")
     + (Moved < 0.5 && !Fact.Servos ? ". That motion made no progress." : ".")
     + (Fact.Chain ? ` ${Fact.Chain}` : "")
+    + (Fact.Contact ? ` ${Fact.Contact}` : "")
     + (Fact.Planned ? ` ${PlannedStepFact}` : "")
     + (Fact.AppRun ? ` ${AppRunStepFact}` : "")
     // The model otherwise believes it went where it asked, and asks again.
@@ -169,9 +173,11 @@ export function DescribeBridgeRefusal(Step: number, Text: string, Snap: TaskMoti
 // to copy its previous reply word for word and stall in place. Every claim here
 // is measured; the old text asserted arrival even when the arm had not moved.
 // Snapped: the last motion went to a snapped target (DescribeMotionFact says where).
-export function BuildTaskCheckInPrompt(Task: { task: string; step: number }, Motions: string[], LastMotion: string | null, Snapped = false): string {
+// Limit: the motions the task may make (more than MAX_AI_TASK_STEPS once a failed grasp attempt went back to Home: lib/GraspRetry.ts TaskMotionLimit).
+export function BuildTaskCheckInPrompt(Task: { task: string; step: number }, Motions: string[], LastMotion: string | null, Snapped = false,
+  Limit = MAX_AI_TASK_STEPS): string {
   return [
-    `AUTO CHECK-IN — motion ${Task.step} of ${MAX_AI_TASK_STEPS} max for the ongoing task: "${Task.task}".`,
+    `AUTO CHECK-IN — motion ${Task.step} of ${Limit} max for the ongoing task: "${Task.task}".`,
     ...(LastMotion ? [LastMotion] : []),
     ...(Snapped ? ["Snapped targets are the closest the arm can get with that approach: do not ask for the same unreachable point again; change the approach (a higher hover, another side) or reply ask."] : []),
     "A fresh camera image and the arm state read after that motion stopped are attached.",
@@ -180,7 +186,7 @@ export function BuildTaskCheckInPrompt(Task: { task: string; step: number }, Mot
     "Coordinates in your earlier replies are stale: use only the positions in this message. Do not repeat earlier replies: judge the NEW image and position. If the tip is not closer to the goal than before, change your approach or reply ask; when the TASK OBJECT line gives a NEXT STEP, that step is the approach: copy it.",
     "Compare the image against what you expected, then reply per TASK MODE:",
     "task_status \"continue\" with your next motion_proposal, or \"done\"/\"ask\" with motion_proposal null.",
-    ...(Task.step >= MAX_AI_TASK_STEPS ? ["This is your last motion for this task: if you cannot finish with it, reply ask and say what the user must change."] : []),
+    ...(Task.step >= Limit ? ["This is your last motion for this task: if you cannot finish with it, reply ask and say what the user must change."] : []),
   ].join("\n");
 }
 
@@ -277,19 +283,61 @@ export function TargetKey(Target: Point3) {
   return [Display.x, Display.y, Display.z].map(Value => (Math.round(Value * 2) / 2).toFixed(1)).join("|");
 }
 
-// The last offered final target: its key and wrist pitch.
-export type FinalTargetMark = { Key: string; WristPitch: number };
-export function MarkFinalTarget(Target: TargetPose): FinalTargetMark {
-  return { Key: TargetKey(Target), WristPitch: Target.wristPitch };
+// The last offered final target: its key and wrist pitch. Once the motion sent to it stopped short of it
+// (MarkStoppedShort): ShortCm, how far short; Retry, whether asking for it again is a retry, not a repeat; Stalled,
+// that motion got the tip no nearer it. StalledBefore: this is a retry of a try that stalled (MarkFinalTarget).
+export type FinalTargetMark = { Key: string; WristPitch: number; ShortCm?: number; Retry?: boolean; Stalled?: boolean; StalledBefore?: boolean };
+const SameFinalTarget = (Last: FinalTargetMark, Target: TargetPose) => Last.Key === TargetKey(Target) && AngleDelta(Target.wristPitch, Last.WristPitch) <= NoOpDeg;
+/** The mark of a target now offered. Last: the mark before it (a retry of its target keeps whether the last try stalled). */
+export function MarkFinalTarget(Target: TargetPose, Last: FinalTargetMark | null = null): FinalTargetMark {
+  const Mark = { Key: TargetKey(Target), WristPitch: Target.wristPitch };
+  return Last?.Retry && Last.Stalled && SameFinalTarget(Last, Target) ? { ...Mark, StalledBefore: true } : Mark;
+}
+/** The bridge's last recorded fault, trip or abort (its state's last_bridge_event), as the task loop reads it. */
+export type BridgeEventMark = { Kind: string; T: number };
+export function ReadBridgeEvent(Value: unknown): BridgeEventMark | null {
+  const Event = Value as { kind?: unknown; t?: unknown } | null;
+  return Event && typeof Event === "object" && typeof Event.kind === "string" && typeof Event.t === "number" ? { Kind: Event.kind, T: Event.t } : null;
+}
+/**
+ * Whether the bridge stopped a motion since Before (its last event when the motion was sent): its last event is now a
+ * motion_abort that was not there then ("Route stopped, holding: wrist_flex torque dropped and was re-asserted").
+ */
+export function BridgeStoppedSince(Before: BridgeEventMark | null, Now: BridgeEventMark | null) {
+  return Boolean(Now && Now.Kind === "motion_abort" && !(Before && Before.Kind === Now.Kind && Before.T === Now.T));
+}
+/**
+ * The mark once the motion sent to Target has stopped (the check-in's own readings): FromCm, how far from it the tip
+ * started; OffCm, how far from it the tip stopped. Farther than the arrival limit (AppStepRules.ShortCm) the arm did
+ * not get there, and the mark says how short and whether asking for that target again is a retry (RepeatsLastTarget):
+ * the motion brought the tip nearer it (by AppStepRules.NoProgressCm at least) before it was stopped, or the bridge
+ * says it stopped it (BridgeStopped: BridgeStoppedSince) and the try before did not stall there too. ContactStop: a
+ * contact advance the bridge stopped on contact (lib/ContactAdvance.ts StoppedOnContact) ended where it was meant to.
+ * A motion to another target, one with no tip target, or one that arrived leaves the mark as it is.
+ */
+export function MarkStoppedShort(Last: FinalTargetMark | null, Motion: { Target: Point3 | null; FromCm: number; OffCm: number;
+  BridgeStopped?: boolean; ContactStop?: boolean }): FinalTargetMark | null {
+  if (!Last || !Motion.Target || Motion.ContactStop || Motion.OffCm <= AppStepRules.ShortCm || Last.Key !== TargetKey(Motion.Target)) return Last;
+  const Stalled = Motion.OffCm > Motion.FromCm - AppStepRules.NoProgressCm;
+  return { ...Last, ShortCm: Motion.OffCm, Retry: !Stalled || (Boolean(Motion.BridgeStopped) && !Last.StalledBefore), Stalled };
 }
 
 /**
  * The same final target as the last one offered: the same point (TargetKey)
  * and the same wrist within NoOpDeg. Turning the wrist at the same point is
  * a new motion (NoOpReason counts it as one), not the model repeating itself.
+ * Nor is asking again for a target the last motion was stopped short of (MarkStoppedShort's Retry): the arm is not
+ * there, and the way there is still the step. 2026-11-14 07:01: the hover stopped 3.9 cm short when the bridge stopped
+ * the route (wrist_flex torque dropped and was re-asserted), the NEXT STEP asked for the hover again, the model copied
+ * it, and this ended the task. A motion that got the tip no nearer and that the bridge did not stop, or a second one
+ * in a row stopped where the first was, is still a repeat: the same motion again would end the same way.
  */
 export function RepeatsLastTarget(Last: FinalTargetMark | null, Target: TargetPose) {
-  return Boolean(Last && Last.Key === TargetKey(Target) && AngleDelta(Target.wristPitch, Last.WristPitch) <= NoOpDeg);
+  return Boolean(Last && SameFinalTarget(Last, Target) && !Last.Retry);
+}
+/** What a repeat's stop reason adds where the last motion to that target stopped short of it; "" otherwise. */
+export function RepeatShortNote(Last: FinalTargetMark | null) {
+  return Last?.ShortCm == null ? "" : ` That motion stopped ${Cm(Last.ShortCm)} cm short of it${Last.Stalled ? " and got the tip no nearer it" : ""}.`;
 }
 
 // --- Task ends, arm stillness and time limits -------------------------------
@@ -373,7 +421,44 @@ export function WithTimeout<T>(Run: (Signal: AbortSignal) => Promise<T>, Parent:
 const StaleKeys = /("(?:target_cm|target_estimate_cm|target_estimate|target_position_cm|target_position|coordinates_cm)"\s*:\s*)\{[^{}]*\}/g;
 /** Earlier replies' coordinates are out of date by the next check-in: keep the words, drop the numbers. */
 export function MarkStaleCoordinates(Content: string) {
-  return Content.replace(StaleKeys, '$1"[stale]"').replace(/\b([XYZ])(\s*[=:]?\s*)[-+]?\d+(?:\.\d+)?/g, "$1$2[stale]");
+  // null, not a marker: on 2026-11-01 the model copied "target_estimate_cm": "[stale]" back as [stale], which is no JSON, and the
+  // task ended at the close with the bottle between the open jaws.
+  return Content.replace(StaleKeys, "$1null").replace(/\b([XYZ])(\s*[=:]?\s*)[-+]?\d+(?:\.\d+)?/g, "$1$2[stale]");
+}
+
+/**
+ * A reply that is almost JSON, as the JSON it means: outside its strings, a word JSON has none for reads as null (a copied
+ * [stale], a bare word), True and False as true and false, a bare key is quoted, and a trailing comma goes.
+ */
+export function RepairReplyJson(Text: string) {
+  let Out = "", InString = false, Escaped = false;
+  for (let Index = 0; Index < Text.length; Index += 1) {
+    const Char = Text[Index];
+    if (InString) {
+      Out += Char;
+      if (Escaped) Escaped = false;
+      else if (Char === "\\") Escaped = true;
+      else if (Char === '"') InString = false;
+      continue;
+    }
+    if (Char === '"') {
+      InString = true;
+      Out += Char;
+      continue;
+    }
+    if (/[A-Za-z_]/.test(Char)) {
+      const Word = /^[A-Za-z_][\w-]*/.exec(Text.slice(Index))![0];
+      const Lower = Word.toLowerCase();
+      if (/^\s*:/.test(Text.slice(Index + Word.length))) Out += `"${Word}"`;
+      else Out += Lower === "true" || Lower === "false" ? Lower : "null";
+      Index += Word.length - 1;
+      continue;
+    }
+    if (Char === "," && /^\s*[}\]]/.test(Text.slice(Index + 1))) continue;
+    Out += Char;
+  }
+  // A marker in brackets ([stale]) stood for the whole value.
+  return Out.replace(/\[\s*null\s*\]/g, "null");
 }
 
 /** One stored turn per request: the prompt and the final reply, with stale coordinates marked. */
@@ -391,12 +476,26 @@ export function CompactTurn(Conversation: AiChatMessage[], Turn: number): AiChat
 export function SliceWholeTurns(Messages: AiChatMessage[], MaxTurns: number): AiChatMessage[] {
   const Turns: AiChatMessage[][] = [];
   for (const Message of Messages) {
+    if (Message.compacted) continue;
     const Last = Turns[Turns.length - 1];
     if (Last && Message.turn !== undefined && Last[0].turn === Message.turn) Last.push(Message);
     else Turns.push([Message]);
   }
-  return Turns.filter(Turn => Turn[0].role === "user" && Turn.some(Message => Message.role === "assistant"))
-    .slice(-Math.max(0, MaxTurns)).flat();
+  return [...Messages.filter(Message => Message.compacted), ...Turns.filter(Turn => Turn[0].role === "user" && Turn.some(Message => Message.role === "assistant"))
+    .slice(-Math.max(0, MaxTurns)).flat()];
+}
+
+/** A stored reply or note as its words for a summary: response_to_user when it is JSON, with no position left in it. */
+export function CompactReplyWords(Content: string) {
+  let Words = Content;
+  try {
+    const Reply = JSON.parse(Content.replace(/^```(?:json)?|```$/g, "").trim());
+    if (typeof Reply?.response_to_user === "string") Words = Reply.response_to_user;
+  } catch {
+    const Match = /"response_to_user"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(Content);
+    if (Match) Words = Match[1];
+  }
+  return MarkStaleCoordinates(Words).replace(/[-+]?\d+(?:\.\d+)?\s*(?:cm|mm|degrees|deg)\b/gi, "[stale]").replace(/\s+/g, " ").trim().slice(0, 240);
 }
 
 // --- Feasibility feedback --------------------------------------------------

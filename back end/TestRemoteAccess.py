@@ -18,6 +18,7 @@ import asyncio
 import io
 import json
 import os
+os.environ["SO101_TRUST_NETWORK"] = "0"  # these cases test the password path; trusted networks are tested on their own
 import shutil
 import tempfile
 import threading
@@ -362,6 +363,14 @@ class IntentTests(Base):
             Self.Made.append(Port)
             return Bus
         Patch = patch.object(Bridge, "_make_bus", MakeBus)
+        Patch.start()
+        Self.addCleanup(Patch.stop)
+        # The fake bus is the primary arm's adapter (ArmPorts: an automatic connect connects only a port whose USB serial
+        # is that arm's, since 2026-11-17; TestArmPorts covers the rule itself).
+        Serial = Bridge.ArmPorts.ArmSerial(Self.Controller.ArmId)
+        Listing = [{"device": "FAKE", "serial_number": Serial, "vid": "1A86", "pid": "55D3", "description": "fake bus",
+                    "location": None, "arm": Self.Controller.ArmId}]
+        Patch = patch.object(Bridge.ArmPorts, "ListPorts", lambda Arms=None: [dict(Each) for Each in Listing])
         Patch.start()
         Self.addCleanup(Patch.stop)
 

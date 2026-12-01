@@ -341,13 +341,22 @@ class LocateRecordTests(unittest.TestCase):
         Self.assertTrue(str(Directory).startswith(str(Scratch)), "tests must never write to the real record")
 
     def TestBlockedLocateIsRecordedToo(Self):
+        # Blocked: a calibration with no camera-position baseline (camera_not_verified). It used to be the desk 2 cm farther
+        # (the camera rose), but since 2026-10-31 the gate never asks the desk (README, Camera check: Aaran's change, so the
+        # robot works anywhere the cart stands): with no arm pose or rim to judge, that capture now passes as assumed.
         Model, Depth = Self.Scene()
-        Moved = np.full((720, 1280), 520, np.uint16)  # the desk 2 cm farther: the camera rose
-        Result = Self.Locate(Model, Moved, [])
-        Self.assertEqual(Result["error_code"], "camera_moved")
+        Bare = {Key: Value for Key, Value in Model.items() if Key != "drift_reference"}
+        Result = Self.Locate(Bare, Depth, [])
+        Self.assertEqual(Result["error_code"], "camera_not_verified")
         Directory, Record = Self.LastLocate()
-        Self.assertEqual(Record["error_code"], "camera_moved")
-        Self.assertAlmostEqual(Record["camera_check"]["offset_cm"], 2.0, delta=0.05)
+        Self.assertEqual(Record["error_code"], "camera_not_verified")
+        Self.assertTrue((Directory / Record["depth_file"]).is_file())
+        # The risen camera: not blocked, recorded as assumed (never verified), with its warning.
+        Result = Self.Locate(Model, np.full((720, 1280), 520, np.uint16), [])
+        Self.assertTrue(Result["ok"], Result)
+        Directory, Record = Self.LastLocate()
+        Self.assertEqual(Record["camera_check"]["robot_check"], "assumed")
+        Self.assertIn("assumed where it was calibrated", Record["camera_check"]["warning"])
         Self.assertTrue((Directory / Record["depth_file"]).is_file())
 
     def TestLocateThatFailsAfterTheGateIsRecordedToo(Self):

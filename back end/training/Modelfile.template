@@ -1,0 +1,8 @@
+# Clancy's pointer for the Qwen + Spatial stage (ImportToOllama.ps1 fills <FROM> and <PROJECTOR>).
+# The stage sends its own prompt (SpatialGrounding.Prompt), Ollama's JSON mode, temperature 0 and the num_ctx every
+# caller shares (OllamaOptions.json); these are only the defaults when something else asks it.
+<FROM>
+<PROJECTOR>
+PARAMETER temperature 0
+PARAMETER num_ctx 32768
+PARAMETER num_predict 256

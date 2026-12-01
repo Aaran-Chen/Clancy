@@ -110,7 +110,7 @@ class RouteCheckPoolTests(Unittest.TestCase):
                 Result = Plan(*Case)
                 Timed.append(Time.perf_counter() - Began)
             Alone.append((Result, min(Timed)))
-        Asked = []
+        Asked, With = [], []
         for Case, ((Ok, Message, _, Route), Seconds) in zip(Cases, Alone):
             Self.assertTrue(Ok, Message)
             Timed = []
@@ -128,7 +128,20 @@ class RouteCheckPoolTests(Unittest.TestCase):
                 Pool.Close()
                 Self.assertTrue(Again[0], Again[1])
                 Self.assertEqual(Again[3], Route)
-            Self.assertLess(min(Timed), Seconds, "planning is quicker with the workers")
+            With.append(min(Timed))
+        for Name, (_, Seconds), Quicker in zip(("15:31 hover", "15:32 descent"), Alone, With):
+            print(f"  {Name}: {Seconds:.3f} s alone, {Quicker:.3f} s with {PoolSize(8)} workers")
+        # The workers win where planning costs: the 15:31 hover, the slowest plan here. The 15:32 descent plans in about
+        # 0.2 s, mostly the controller's set-up and one IK, so with 2 workers on a busy PC (RunAllTests.py) their round
+        # trips could cost more than they save (2026-11-17: 0.202 vs 0.195 s, 11-18: 0.223 vs 0.214 s, failing the run);
+        # there they may cost at most a quarter more plus 50 ms. Over both, the workers still win.
+        Slowest = max(range(len(Cases)), key=lambda Index: Alone[Index][1])
+        Self.assertEqual(Slowest, 0, "the 15:31 hover is the plan that costs")
+        Self.assertLess(With[Slowest], Alone[Slowest][1], "the slow plan is quicker with the workers")
+        for Index, ((_, Seconds), Quicker) in enumerate(zip(Alone, With)):
+            if Index != Slowest:
+                Self.assertLess(Quicker, Seconds * 1.25 + 0.05, "a quick plan costs at most the workers' round trips more")
+        Self.assertLess(sum(With), sum(Seconds for _, Seconds in Alone), "planning both is quicker with the workers")
         Self.assertGreater(len(Asked), 10)
         # The CAD-exact contact model (v8) left the descent no arrive waypoint (two under v7's tracking envelope).
         Self.assertEqual(Alone[1][0][3][2], [], "the descent has no arrive waypoint")

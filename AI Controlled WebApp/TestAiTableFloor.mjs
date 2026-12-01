@@ -67,7 +67,8 @@ Test('in front of the tray the floor holds: the whole cart reaches over the desk
   }
   Assert.ok(Clear > 300, `${Clear} collision-clear desk points`);
   // The jaw rule too, which the same exemption skipped.
-  const Target = { ...Model({ x: -16, y: 28, z: -5 }), wristPitch: -90 };
+  // (Soft gripper, 2026-11-07: Y 27; with its tool point 2.5 cm lower the arm reaches Y 28 at -90 no more.)
+  const Target = { ...Model({ x: -16, y: 27, z: -5 }), wristPitch: -90 };
   const Preview = Api.solveIkPreview(Target, 'up', Api.INITIAL_SERVOS);
   Assert.ok(Preview.reachable);
   Assert.match(Api.AiJawFloorReason(Target, Preview.angles, Api.currentAngles(Api.INITIAL_SERVOS)) ?? 'accepted', /below the table floor/);
@@ -92,7 +93,8 @@ Test('the floor holds the lowest point of the gripper, which hangs under the tip
     const Preview = Api.solveIkPreview(Target, 'up', Api.INITIAL_SERVOS);
     Assert.ok(Preview.reachable, `wrist ${Pitch}`);
     const Drop = -1.5 - Api.GripperLowestZ(Preview.angles);
-    Assert.ok(Drop > 0.3 && Drop < 1.6, `wrist ${Pitch}: the gripper reaches ${Drop.toFixed(2)} cm under the tip`);
+    // (Soft gripper, 2026-11-07: 1.69 to 1.77 cm, its fingertips past the pad and wider; stock under 1.6.)
+    Assert.ok(Drop > 0.3 && Drop < 1.9, `wrist ${Pitch}: the gripper reaches ${Drop.toFixed(2)} cm under the tip`);
     Assert.equal(Api.AiJawFloorReason(Target, Preview.angles, Home), null, `wrist ${Pitch}: a grasp at mid-height of a desk object`);
   }
   // The tip 0.3 cm above the floor with a flat wrist: the jaw goes under it.

@@ -184,7 +184,8 @@ function ServoPanel({ servos, onChange, onGuiAngleChange, onLimitsChange, Select
           >
             <div className="servo-header">
               <i className="servo-index" aria-hidden="true">J{index + 1}</i>
-              <button type="button" className="joint-select-button" aria-pressed={SelectedJoint === name} onClick={() => OnSelectJoint(name)}><strong>{formatName(name)}</strong></button>
+              <button type="button" className="joint-select-button" aria-pressed={SelectedJoint === name}
+                data-tip={`Selects ${formatName(name)} and shows its dial in the 3D view, where it can be turned.`} onClick={() => OnSelectJoint(name)}><strong>{formatName(name)}</strong></button>
               <b className="servo-angle" title="Current angle">{formatAngle(displayAngleFromRaw(name, servo, currentRaw))}°</b>
               <span title={servo.guiAngleRaw == null ? "Live raw" : "GUI current angle override"}>
                 {Math.round(currentRaw)}{servo.guiAngleRaw == null ? "" : "*"}
@@ -274,6 +275,7 @@ function ServoPanel({ servos, onChange, onGuiAngleChange, onLimitsChange, Select
           </label>
           <div className="slider-context-actions">
             <button
+              data-tip="Sets this joint's left limit to where it is now."
               onClick={() => {
                 const raw = Math.round(currentRawForAngle(menuServo));
                 setMenu({ ...menu, leftText: String(raw) });
@@ -283,6 +285,7 @@ function ServoPanel({ servos, onChange, onGuiAngleChange, onLimitsChange, Select
               Set Current As Left
             </button>
             <button
+              data-tip="Sets this joint's right limit to where it is now."
               onClick={() => {
                 const raw = Math.round(currentRawForAngle(menuServo));
                 setMenu({ ...menu, rightText: String(raw) });
@@ -292,6 +295,7 @@ function ServoPanel({ servos, onChange, onGuiAngleChange, onLimitsChange, Select
               Set Current As Right
             </button>
             <button
+              data-tip="Removes this joint's GUI angle override, so it shows the live reading again."
               onClick={() => {
                 onGuiAngleChange(menu.name, null);
                 setMenu({
@@ -302,10 +306,11 @@ function ServoPanel({ servos, onChange, onGuiAngleChange, onLimitsChange, Select
             >
               Clear Current Angle
             </button>
-            <button onClick={() => applyLimits({ arcInverted: !menuServo.arcInverted })}>
+            <button data-tip="Switches the joint's range between the short arc and the long arc between its two limits." onClick={() => applyLimits({ arcInverted: !menuServo.arcInverted })}>
               Toggle Minor / Major Arc
             </button>
             <button
+              data-tip="Removes this joint's limits: its range becomes the full 0 to 4095 encoder counts."
               onClick={() => {
                 setMenu({
                   ...menu,

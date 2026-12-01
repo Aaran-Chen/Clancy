@@ -8,6 +8,9 @@ type AiCompanionProps = {
   HasProposal: boolean;
   Fault: string | null;
   Status: string;
+  /** One plain line saying what Clancy is doing now (the reply's action_line, or the app's planned step), shown under
+   *  the title while it works: thinking, waiting for the arm, moving and with a move to review. */
+  Action?: string | null;
 };
 
 /** Decorative vector pixels stay sharp without an image download or canvas loop.
@@ -167,17 +170,17 @@ function useCrispPortrait() {
   return PortraitRef;
 }
 
-export default function AiCompanion({ Model, Busy, Moving, Waiting, HasProposal, Fault, Status }: AiCompanionProps) {
+export default function AiCompanion({ Model, Busy, Moving, Waiting, HasProposal, Fault, Status, Action = null }: AiCompanionProps) {
   const PortraitRef = useCrispPortrait();
   const State = Fault ? "fault" : !Model ? "offline" : Busy ? "thinking" : Waiting ? "settling" : Moving ? "moving" : HasProposal ? "review" : "ready";
   const Copy = {
     fault: ["Arm needs attention", Fault || "Check the motion panel before continuing."],
     // No model yet: Status says why (Ollama starting, or nothing installed).
     offline: ["Connecting to the AI model", Status],
-    thinking: ["Thinking it through", Status],
-    settling: ["Waiting for the arm", "The next observation starts after motion settles."],
-    moving: ["Motion in progress", "You can stop the arm at any time."],
-    review: ["A move to review", "Check the proposed target before approving."],
+    thinking: ["Thinking it through", Action ?? Status],
+    settling: ["Waiting for the arm", Action ?? "The next observation starts after motion settles."],
+    moving: ["Motion in progress", Action ?? "You can stop the arm at any time."],
+    review: ["A move to review", Action ?? "Check the proposed target before approving."],
     ready: ["Ready when you are", "Describe a task. You approve every move."],
   }[State];
 
@@ -187,7 +190,8 @@ export default function AiCompanion({ Model, Busy, Moving, Waiting, HasProposal,
       <div className="ai-companion-copy" role="status" aria-live="polite" aria-atomic="true">
         <span className="ai-companion-name">Clancy <span>AI assistant</span></span>
         <strong>{Copy[0]}</strong>
-        <p>{Copy[1]}</p>
+        <p className="ai-companion-line" data-action={Action && ["thinking", "settling", "moving", "review"].includes(State) ? "true" : undefined}
+          title={Copy[1]}>{Copy[1]}</p>
       </div>
       <span className="ai-companion-light" title={Copy[0]} aria-hidden="true" />
     </div>

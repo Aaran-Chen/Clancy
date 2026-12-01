@@ -172,7 +172,7 @@ const Always = [["Emergency stop", ".topbar-emergency", 1], ["Motion speed", ".m
   ...["Coast", "Home", "Set Home", "Stop and hold"].map(Text => [Text, `xpath=//button[normalize-space()='${Text}']`, 1])];
 const ManualControls = [...Always, ["Send", "xpath=//button[normalize-space()='Send']", 1], ["Joint sliders", ".servo-row input[type=range]", 6],
   ["Target inputs", ".target-grid input", 3], ["Wrist pitch", ".wide-field input", 1]];
-const AiControls = Extra => [...Always, ["AI input", "input[aria-label='AI task']", 1], ["Send to AI", "button[title='Send to AI']", 1], ...Extra];
+const AiControls = Extra => [...Always, ["AI input", "input[aria-label='AI task']", 1], ["Send to AI", "button[aria-label='Send to AI']", 1], ...Extra];
 const LongReply = "Opening the gripper first, then raising the tip 3 cm straight up so the jaws clear the eraser and the cup beside it. "
   + "The camera check failed, so I am not using measured object positions: this move is relative to where the tip is now, and nothing here depends on where the objects are. "
   + "After both parts finish I will look again; if the jaws are not clear of the cup I will stop and ask before moving closer. "

@@ -5,7 +5,11 @@ import { test as Test } from 'node:test';
 import Assert from 'node:assert/strict';
 import Path from 'node:path';
 import { fileURLToPath as FilePath } from 'node:url';
-import { PinnedHome } from './UiTestLib.mjs';
+// (2026-11-07: the arm wears the soft gripper since b6329b9. This suite replays what the planner did with the stock jaws,
+// so the current lib is bundled on their geometry: UiTestLib.mjs StockGripper, 11496b1's CAD, collision and gripper files
+// and GripperProfiles.stock. And on the CAD alignment it was recorded with, v4: UiTestLib.mjs RecordedAlignment, since
+// d2bbaa3, Aaran 2026-11-10, alignment v6.)
+import { PinnedHome, RecordedAlignment, StockGripper } from './UiTestLib.mjs';
 
 // The task object hidden by the arm (src/lib/ArmOcclusion.ts): with the gripper over or beside
 // where it was last measured, a check-in that does not measure it, or measures only part of it,
@@ -32,7 +36,7 @@ const Bundle = await Build({ stdin: { contents: ReadFile(Path.join(Root, 'src/Ap
   + ' TaskObjectReachability } from "./lib/AiMeasurements";'
   + '\nexport { ContinueAskedTask } from "./lib/TaskObject";'
   + '\nexport { INITIAL_SERVOS, rawFromAngle, rawToFraction } from "./lib/robotModel";',
-  resolveDir: Path.join(Root, 'src'), loader: 'tsx' }, bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.css': 'empty' }, plugins: [PinnedHome], logLevel: 'error' });
+  resolveDir: Path.join(Root, 'src'), loader: 'tsx' }, bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.css': 'empty' }, plugins: [PinnedHome, RecordedAlignment, StockGripper], logLevel: 'error' });
 globalThis.window ??= { location: { hostname: 'localhost' } };
 const Module = { exports: {} };
 new Function('require', 'module', 'exports', Bundle.outputFiles[0].text)(CreateRequire(import.meta.url), Module, Module.exports);
@@ -73,11 +77,12 @@ const At1612 = Date.parse('2026-10-03T16:41:12.237Z'), At1636 = Date.parse('2026
 const Query = Api.ParseTaskObject('grab the pill bottle');
 // Planned as it was then, before the deep grasp (GraspRules.DeepGrasp, 2026-10-04: deeper in the jaws, it opens to 80%):
 // the recorded check-ins had the gripper 60% open at the hover, and the occlusion rules do not depend on the depth. (Nor
-// with the fixed jaw's extra standoff, GraspRules.FixedJawExtraStandoffCm of 2026-10-25: the plan then had none.)
+// with the fixed jaw's extra standoff, GraspRules.FixedJawExtraStandoffCm of 2026-10-25: the plan then had none. Nor with
+// a wrist preset, GraspRules.WristPreset since 31cc857, Aaran 2026-11-11: Auto plans the upright bottle level, 50% open.)
 const Shallow = Make => {
-  const Saved = [Api.GraspRules.DeepGrasp, Api.GraspRules.FixedJawExtraStandoffCm];
-  Object.assign(Api.GraspRules, { DeepGrasp: false, FixedJawExtraStandoffCm: 0 });
-  try { return Make(); } finally { [Api.GraspRules.DeepGrasp, Api.GraspRules.FixedJawExtraStandoffCm] = Saved; }
+  const Saved = [Api.GraspRules.DeepGrasp, Api.GraspRules.FixedJawExtraStandoffCm, Api.GraspRules.WristPreset];
+  Object.assign(Api.GraspRules, { DeepGrasp: false, FixedJawExtraStandoffCm: 0, WristPreset: null });
+  try { return Make(); } finally { [Api.GraspRules.DeepGrasp, Api.GraspRules.FixedJawExtraStandoffCm, Api.GraspRules.WristPreset] = Saved; }
 };
 const Reach = Shallow(() => Api.TaskObjectReachability(Bottle, { Servos: Home, ElbowMode: 'up', ClearanceCm: 1 }, { Others: Api.NeighbourObjects(Frame1612, Bottle), Kind: Query.Name }));
 const Plan = Reach.Plan;
@@ -217,7 +222,9 @@ Test('16:42:17 "proceed": the answer keeps the asked task\'s object, and with th
   Assert.match(Api.TaskObjectLine(TaskState(AtHover, { LastSeen: Carried }), TipHover, GraspAt(ServosHover)), new RegExp(`so go on from its last measurement: ${Descent}`));
   // With the arm away from it, an answer's carried measurement is not taken up (it may have moved): as before.
   Assert.equal(Api.JudgeArmOcclusion(Carried, null, HomeTip, { Plan, Closed: false, Missed: false, Now: At1642, Motions: 0 }), null);
-  Assert.match(Api.TaskObjectLine({ ...TaskState(null), LastSeen: null, Plan: null }, HomeTip, GraspAt(Home)), /^TASK OBJECT "pill bottle": NOT detected in any check-in of this task\./);
+  Assert.match(Api.TaskObjectLine({ ...TaskState(null), LastSeen: null, Plan: null }, HomeTip, GraspAt(Home)), /^TASK OBJECT "pill bottle": not measured in any check-in of this task\. If you can see it in the image, judge where it is from the tip tape and move by what you see \(JUDGEMENT RULE\); if you cannot see it, reply ask\.$/,
+    // (The words since bce831e, 2026-11-01: the model judges from the image; this suite was not run since.)
+    'no measurement: the model judges from the image');
 });
 
 Test('measured only partly with the arm over it: the partial reading is not used, the last full measurement and plan stand, and the measured list says so', () => {

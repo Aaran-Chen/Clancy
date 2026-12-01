@@ -8,6 +8,7 @@ import "./styles.css";
 import "./components/ArcadeHud.css";
 import "./components/SynthwaveTheme.css";
 import "./components/ManualHud.css";
+import "./components/UxFixes.css";
 
 // Another device's requests to the robot's PC carry the arm password typed there (nothing changes on this PC).
 InstallPasswordFetch();

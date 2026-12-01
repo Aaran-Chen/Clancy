@@ -22,7 +22,7 @@ const Load = async (Contents, ResolveDir, Loader = 'ts') => {
   return Module.exports;
 };
 globalThis.window ??= { location: { hostname: 'localhost' } };
-const App = await Load(ReadFile(Path.join(Root, 'src/App.tsx'), 'utf8') + '\nexport { requestAiCompletion as RequestAiCompletion };', Path.join(Root, 'src'), 'tsx');
+const App = await Load(ReadFile(Path.join(Root, 'src/App.tsx'), 'utf8') + '\nexport { requestAiCompletion as RequestAiCompletion, warmAiPromptPrefix as WarmAiPromptPrefix };', Path.join(Root, 'src'), 'tsx');
 
 const Jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString('base64'), Png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 4, 5, 6]).toString('base64');
 // A check-in as runAiRequest builds it: system prompt, one earlier turn, then
@@ -107,4 +107,36 @@ Test('the warm-up request loads the model with the same num_ctx and num_batch an
   Assert.equal(Chat.KeepAliveMs('soon'), 5 * 60_000, "Ollama's own default");
   Assert.equal(Chat.RewarmAfterMs('30m'), 25 * 60_000);
   Assert.equal(Chat.RewarmAfterMs('2m'), 60_000);
+});
+
+// The prefix warm-up: the next check-in's system prompt and history, ending on the last reply (a prefill), so
+// llama-server's checkpoint for this hybrid model lands inside the check-in's prompt. Same load options as every
+// call (or Ollama reloads the model), one token out.
+Test('the prefix warm-up sends the next check-in\'s prefix with the shared options and a one-token budget', async () => {
+  const Prefix = Messages.slice(0, 3);
+  const Calls = [];
+  globalThis.fetch = async (Url, Init) => { Calls.push({ Url: String(Url), Body: JSON.parse(Init.body) }); return { ok: true, json: async () => NativeReply() }; };
+  Assert.equal(await App.WarmAiPromptPrefix(Prefix, 'qwen'), true);
+  Assert.equal(Calls.length, 1);
+  const { Url, Body } = Calls[0];
+  Assert.equal(Url, '/ollama/api/chat');
+  Assert.deepEqual(Body, { model: 'qwen', messages: Prefix, stream: false, think: false, keep_alive: Options.keep_alive,
+    options: { num_ctx: Options.num_ctx, num_batch: Options.num_batch, temperature: 0.2, num_predict: 1 } });
+  // The check-in itself sends the same load options, so the warm-up never reloads the model.
+  const { Calls: CheckIn } = await Ask(NativeReply());
+  Assert.deepEqual([CheckIn[0].Body.options.num_ctx, CheckIn[0].Body.options.num_batch, CheckIn[0].Body.keep_alive],
+    [Body.options.num_ctx, Body.options.num_batch, Body.keep_alive]);
+  Assert.deepEqual(CheckIn[0].Body.messages.slice(0, Prefix.length), Body.messages, 'the warmed messages are the check-in\'s first messages');
+});
+
+Test('the prefix warm-up sends nothing without a reply last or without a user message; a failure is not thrown', async () => {
+  const Calls = [];
+  globalThis.fetch = async (Url, Init) => { Calls.push(Init); return { ok: true, json: async () => NativeReply() }; };
+  // A first step has no reply to end on; Ollama refuses a system prompt alone ("no user query found in messages").
+  Assert.equal(await App.WarmAiPromptPrefix(Messages.slice(0, 1), 'qwen'), false);
+  Assert.equal(await App.WarmAiPromptPrefix(Messages.slice(0, 2), 'qwen'), false);
+  Assert.equal(await App.WarmAiPromptPrefix([Messages[0], Messages[2]], 'qwen'), false);
+  Assert.equal(Calls.length, 0);
+  globalThis.fetch = async () => { throw new Error('Ollama is down'); };
+  Assert.equal(await App.WarmAiPromptPrefix(Messages.slice(0, 3), 'qwen'), false);
 });

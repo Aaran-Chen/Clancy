@@ -95,23 +95,27 @@ Test('at desk height the arm reaches over the basket only with the wrist pitched
   Assert.deepEqual(Ahead[0][0], []);
   Assert.deepEqual(Ahead[0][-5], []);
   Assert.ok(Span(Ahead, -30, 0)[0] <= 33 && Span(Ahead, -30, 0)[1] >= 33);
-  Assert.deepEqual(Span(Ahead, 0, 5), [25, 43]);
+  // (Soft gripper, 2026-11-07, the grid written again for its tool point 2.5 cm farther out: 27..46; stock 25..43.)
+  Assert.deepEqual(Span(Ahead, 0, 5), [27, 46]);
 });
 
 Test('a platform 7 to 17 cm above the desk is reached at a level wrist across the whole working band', () => {
   for (const Z of [5, 10, 15]) {
     const [From, To] = Span(Ahead, 0, Z);
-    Assert.ok(From <= 25 && To >= 43, `Z ${Z}: ${From}..${To}`);
+    // (Soft gripper, 2026-11-07: the band 27..46 cm; stock 25..43.)
+    Assert.ok(From <= 27 && To >= 46, `Z ${Z}: ${From}..${To}`);
   }
-  // A steep wrist reaches it only close in: -60 at Z 15 is 15..27 cm, none at Z 20.
-  Assert.deepEqual(Span(Ahead, -60, 15), [15, 27]);
+  // A steep wrist reaches it only close in: -60 at Z 15 is 15..27 cm, none at Z 20. (Soft gripper, 2026-11-07: 22..23.)
+  Assert.deepEqual(Span(Ahead, -60, 15), [22, 23]);
   Assert.equal(Span(Ahead, -60, 20), null);
 });
 
-Test('low surfaces end about 10 cm under the desk, and only with a steep wrist', () => {
-  for (const Pitch of Fresh.Pitches) Assert.equal(Span(Ahead, Pitch, -15), null, `pitch ${Pitch} at Z -15`);
-  Assert.deepEqual(Span(Ahead, -60, -10), [31, 35]);
-  Assert.deepEqual(Span(Ahead, -90, -10), [27, 27]);
+// (Soft gripper, 2026-11-07: its longer fingers reach 15 cm under the desk, steep: -60 34..35 cm and -90 26..27 at Z -15;
+// stock: nothing at Z -15.)
+Test('low surfaces end about 15 cm under the desk, and only with a steep wrist', () => {
+  for (const Pitch of Fresh.Pitches) Assert.deepEqual(Span(Ahead, Pitch, -15), { [-60]: [34, 35], [-90]: [26, 27] }[Pitch] ?? null, `pitch ${Pitch} at Z -15`);
+  Assert.deepEqual(Span(Ahead, -60, -10), [32, 37]);
+  Assert.deepEqual(Span(Ahead, -90, -10), [27, 28]);
   for (const Pitch of [30, 0, -30]) Assert.equal(Span(Ahead, Pitch, -10), null, `pitch ${Pitch} at Z -10`);
   // Kinematically the arm goes lower; the basket's front rim is what stops it.
   Assert.ok(Span(Fresh.Ahead.Kinematic, -90, -15));
@@ -120,8 +124,9 @@ Test('low surfaces end about 10 cm under the desk, and only with a steep wrist',
 });
 
 Test('high shelves: a level wrist to Z 35, a wrist tilted up 30 deg to Z 40, nothing at 45', () => {
-  Assert.deepEqual(Span(Ahead, 0, 35), [15, 23]);
+  // (Soft gripper, 2026-11-07: 18..25 and 5..33; stock 15..23 and 5..29.)
+  Assert.deepEqual(Span(Ahead, 0, 35), [18, 25]);
   Assert.equal(Span(Ahead, 0, 40), null);
-  Assert.deepEqual(Span(Ahead, 30, 40), [5, 29]);
+  Assert.deepEqual(Span(Ahead, 30, 40), [5, 33]);
   for (const Pitch of Fresh.Pitches) Assert.equal(Span(Ahead, Pitch, 45), null, `pitch ${Pitch} at Z 45`);
 });

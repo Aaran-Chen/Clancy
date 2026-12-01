@@ -34,3 +34,25 @@ To rebuild the deliverable, run FetchSources.py, the tests, VerifyCad.py, BuildR
 CadQuery's high-level import triggered a shutdown access violation in this Windows environment. The final CAD validation uses Open CASCADE directly and completes without that crash. The original assembly imports but includes invalid solids; individual printed-part STEP files pass. See the generated report for the limits of the nominal geometry reference and the remaining physical calibration work.
 
 External API names and original upstream file/joint names keep their required spelling. New script identifiers use PascalCase.
+
+## Soft gripper
+
+TPU 90A Fin Ray fingers on PLA sockets, sized to open like a small adult hand: 110 mm between the fingertips. PrepareSoftGripper.py builds and checks the parts and writes them to `~/Aaran 3D Prints/SO101/Soft Gripper`, with every measurement in Verification.json. SoftFingerProfile.py draws a finger; SoftFingerFrame.py is the beam model that sized its walls.
+
+```powershell
+& Cad\.venv\Scripts\python.exe Cad\PrepareSoftGripper.py
+& Cad\.venv\Scripts\python.exe Cad\TestSoftGripper.py
+```
+
+The arm wears it since 2026-11-07. PrepareGuiAssets.py puts its PLA parts and placed fingers into the app's `SO101Parts.glb` in place of the stock jaws, and moves the tool point (`gripper_frame_link`, the red tape) to the middle of the fixed finger's flat tip pad: 2.5 cm further out than stock. After it, rebuild everything that reads those meshes:
+
+```powershell
+& Cad\.venv\Scripts\python.exe Cad\PrepareGuiAssets.py
+& Cad\.venv\Scripts\python.exe Cad\PrepareCollisionModel.py
+python "AI Controlled WebApp\scripts\BuildGripperHull.py"
+python "AI Controlled WebApp\scripts\BuildGripperParts.py"
+```
+
+The grasp planner's stock jaw table (`GraspPlan.ts` `JawWindow`) is off (`JawTableOn`): every grasp is planned by the jaw-plane sweep on the fitted fingers' outlines. After the swap, run the camera self-calibration again so it learns where the new tape sits.
+
+SliceSoftGripper.py slices the parts and writes projects to the `Print` folder beside them, settings embedded. The TPU settings slow the stock PLA preset and the printer's purge line for 90A; they haven't been tried on a printer yet.

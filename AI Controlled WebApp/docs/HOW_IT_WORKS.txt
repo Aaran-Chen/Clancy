@@ -174,7 +174,7 @@ the remote password, a page from any other site never (section 9, ACCESS).
 When the page loads, App.tsx runs several effects:
 
   0. RECORDING: The dev server starts back end/SessionRecorder.py (the depth
-     camera's and the webcam's video while an AI task runs, kept 7 days; the
+     camera's and the webcam's video while an AI task runs, kept for good; the
      page switches it through POST /session-log/recording) and logs every
      /ollama request and reply, plus the
      app's AI events (POST /session-log/event), to
@@ -679,6 +679,78 @@ STEP 1 - BUILD THE MESSAGES
       descend at the next check-in, and qwen descended from a hover point the
       NEXT STEP was re-aiming. The check-in adds "when the TASK OBJECT line
       gives a NEXT STEP, that step is the approach: copy it".
+      GRASP CLOSE (2026-11-10, Aaran: "needs to grab stuff a little closer"):
+      take the GRASP PLAN's grasp point as given, add no standoff or "safety"
+      offset of its own to it or the hover point. Since 2026-11-13 it no
+      longer says to take the nearer of two equally valid points: it says
+      never to go deeper into the object than the plan, and that with a
+      push-in the depth is set by contact.
+      PUSH-IN APPROACH (2026-11-13, Aaran: "I think you overdid whatever build
+      thing that makes the gripper go farther into the object. Maybe ... start
+      by getting to the object's Y level and then pushing into the object to
+      the point where you actually move the object a little. So you can
+      actually guarantee that the object is resting closest to the gripper,
+      instead of going above and then down." "Y level" is read as the
+      object's height, this app's Z; its Y is the distance from the arm.)
+      lib/GraspPlan.ts GraspRules.PushIn, PushInFor. That day the camera read
+      a hollow tube 2.7 cm too far and the plan's depth into the jaws came
+      from that reading: the jaws closed past the tube. Now, for a plan with
+      a near-level wrist (within 15 deg of level), the depth comes from
+      contact:
+        1. open the gripper and go above the APPROACH POINT: the grasp point
+           drawn back 3.5 cm toward the arm along the level direction of the
+           fingers (one chained motion);
+        2. descend straight down to the APPROACH POINT (its own motion). The
+           open jaws come down either side of the object, but 3.5 cm short of
+           where the plan has them around it, so an object standing up to
+           3.5 cm nearer the arm than measured is between the jaws exactly as
+           planned, not under them;
+        3. push in level along the fingers, the wrist held, to the PUSH STOP,
+           1.5 cm past the grasp point, as the bridge's contact advance
+           ("until_contact": true in the motion_proposal; see CONTACT ADVANCE
+           in section 9): slow, and stopped holding where the arm meets
+           something that resists. A light object is slid along to the stop
+           and ends resting against the gripper;
+        4. close and lift (one chained motion), wherever the arm stopped.
+      The bound: the tip never passes the PUSH STOP, so the way in is 5 cm
+      and an object is pushed at most 1.5 cm plus however much nearer the arm
+      it stood than measured. Checked when the plan is made: the arm reaches
+      the three points exactly at the plan's wrist clear of the basket and
+      the floor, the descent is clear as the plan's own descent must be, the
+      joint-linear way in stays within 0.6 cm of the straight line, every
+      other object is 0.5 cm clear all the way, and the fingers pass either
+      side of what the camera measured of the object. Otherwise the plan has
+      no push-in, keeps its hover and descent, and says why (PushInMissed; the
+      grasp_plan record's push_in_missed). The plan keeps its hover point
+      either way: it is the height the jaws rise to after a miss.
+      The jaw opening: a plan takes the narrowest opening that clears (50,
+      60, 80%). Where the push-in is refused for how that opening's jaws
+      stand (coming down, or on the way in), the wider openings that clear
+      are tried for one, and the first that gets it is the plan; none: the
+      narrowest opening's plan, as without a push-in (PrintedPlan). On
+      2026-11-14 07:01 the tube's level plan was judged at 50% only ("the
+      open moving jaw would run into the tube thing on the way in"), and the
+      grasp went by the 45 deg wrist's hover and descent; at 80% the same
+      level plan passes every check (TestPushIn.mjs replays it).
+      A level approach all the way in from the arm's side (the fingertips
+      short of the object) was tried first and does not fit this desk: the
+      gripper is 12 cm long behind its tip and would stand over the basket's
+      rim.
+      Who gets one: the page asks for it (ReachContext.PushIn) only when the
+      bridge reports contact_stop_version (lib/ContactAdvance.ts). Asked for,
+      the wrist presets' Auto order tries the level wrist first for anything
+      that is not low, and takes it where the push-in checks clear; a low
+      object stays from above, and a preset the task, Settings or the AI
+      chose stands (45 deg down and from above keep the hover and descent).
+      The retry rules (lib/GraspRetry.ts) take the push as intended: once the
+      fingers have entered, a re-measure counts as pushed only by what the
+      push does not explain (across the line, back toward the arm, or more
+      than 5 cm along it), and the tip stopping short of the stop is no
+      overshoot. The plan lock keeps the plan through the push with no
+      "moved into the gripper's way", the guard takes the advance into the
+      object as the plan's own move, and a contact stop short of the target
+      is a motion that went as planned, so the app proposes the close itself.
+      Tests: TestPushIn.mjs (the 2026-11-13 tube replayed), TestContactStop.py.
     - it must reply with ONLY JSON in a specific shape (see below)
     - it has a persistent NOTEPAD (its memory) appended to the prompt, and can
       rewrite it via "notepad_update"
@@ -757,35 +829,65 @@ STEP 1 - BUILD THE MESSAGES
 
   THE CAMERA GATE:
     /locate first checks the camera pose against the calibration, before any
-    Qwen call. With the calibrated desk in view the desk decides (its height
-    map within 0.5 deg / 0.5 cm, at least 67% of its cells agreeing), with the
-    red tape on the gripper when it can judge. With no calibrated desk in view
-    (a shelf or cabinet; back end/RobotReference.py) the camera is assumed
-    fixed where it was calibrated and the gripper's red tip tape checks it:
-    within 0.75 cm of where the arm puts it the capture is "verified";
-    positively farther off the camera "moved" and the task stops; when the
-    tape cannot judge (arm moving, torque off, jaw not as at calibration, tape
-    hidden or out of view) the capture passes as "assumed", logged with a
-    one-line warning saying why (RobotCheckNote). Aaran's decision
-    (2026-10-06/07): an assumed capture lets the task run, but it is never
-    treated as checked: its measurements keep their [UNRELIABLE] tags
-    (scene_checked false on the bridge, sceneChecked false in
-    AiMeasurements.ts), it keeps a scene tripwire, and space the camera has
-    not observed beside the task object is never taken as free
-    (SceneGeometry.AssumeTaskReachFree stays off). With no desk in view the
-    desk-object tripwire cannot fire, so the tripwire is the basket rim
-    (RobotReference.RimCheck): an assumed capture whose rim positively reads
-    moved is blocked as camera_moved (object_locator TRIPWIRE_ASSUMED_RIM,
-    2026-10-08). It catches some moves, not all (14 of 24 re-rendered turns
-    of 1-6 deg; not the real 4.16 deg turn of 23:01, which it could not judge).
+    Qwen call. Since 2026-10-31 (Aaran's change, so the robot can work from the
+    old desk, a shelf or anywhere else the cart stands) the check never
+    compares the desk in view with the calibration's: the robot's own
+    witnesses decide (CameraDrift.CheckCapture, then
+    back end/RobotReference.py), the red tip tape on the gripper and the
+    basket's front rim, both fixed to the cart with the camera. A calibration
+    with no check baseline blocks (camera_not_verified); so does a capture
+    with no depth frame or a check that itself raises (camera_check_failed).
+    The tape, read through every joint and at any wrist roll, within 0.75 cm
+    of where the arm puts it, and the rim (when it can be judged) within
+    1.25 deg / 0.75 cm of the calibration's frames, make the capture
+    "verified"; either positively past its limit and the camera "moved"
+    (camera_moved) and the task stops. When the tape cannot judge (arm
+    moving, torque off, jaw not as at calibration, tape hidden or out of view)
+    the capture passes as "assumed", logged with a one-line warning saying why
+    (RobotCheckNote). Aaran's decision (2026-10-06/07): an assumed capture
+    lets the task run, but it is never treated as checked: its measurements
+    keep their [UNRELIABLE] tags (scene_checked false on the bridge,
+    sceneChecked false in AiMeasurements.ts), and space the camera has not
+    observed beside the task object is never taken as free
+    (the assumed-free task reach of SceneGeometry.AssumeTaskReachFree does
+    not apply to it). The scene tripwire
+    (objects' supports against the calibrated desk) is gone.
+    This is weaker than the desk check was. With no arm pose (arm
+    disconnected or torque off) a camera turned 1-5 deg was blocked in only 14
+    of 24 test cases and passed as "assumed" in 10; the desk used to block all
+    24. With no tape offset and no rim, a 2 deg turn passes as assumed. A
+    false "camera moved" can also happen: at an unusual arm pose the tape read
+    1.03 cm (blocked) with the rim fine, and at Home the same setup read 0.14
+    cm and verified, so send the arm Home and try again; a tape-sized red
+    object near the gripper with the tape hidden can block falsely too.
+    Calibration still needs a desk in view (SelfCalibration._DriftBaseline).
+    Measuring: an object is measured on the desk where the desk holds it,
+    exactly as before; if withheld, on the level surface measured around it
+    (object_locator.measure, surfaces_for True then False). A cart moved
+    against the desk needs no re-measure: /locate no longer re-measures or
+    saves the desk after a cart move, and no longer records basket rims from
+    live captures (_DeskCapture and the cart-move code remain in
+    CameraDrift.py, but the gate does not reach them). TestDeskMeasureGolden:
+    all 5336 cases of 703 recorded boxes equal the old code. Task reach
+    assumed free when the camera is verified is 10 cm (was 8,
+    SceneGeometry.TaskReachCm), and a held object may start within the margin
+    of any solid but may not come nearer it (GraspPlan.ts
+    CarriedObjectPathReason). Not shown: grabbing off the old desk has been
+    checked on recorded measurements only, not run on the arm since this
+    change. Off the desk an object is measured along the 5 degree slope every
+    real surface has in the display frame, parted from what stands behind it at
+    a 1 cm depth step, and centred from its near face where its top cannot be
+    seen (README "Measuring off the desk"; results in "How this was checked").
+    Shelf grabs plan and pass the route check offline, but the deep grip has
+    not closed on a real bottle (README "Not shown yet").
     If /locate answers error_code camera_moved, the app stops any request
     before the model is asked anything: the proposal and task are cleared, the
     model's conversation is dropped (its positions came from that camera), and
-    a red banner in the AI panel says, for example, "Camera moved 5.2 deg /
-    1.3 cm since calibration at 15:04: lock the head and run Automatic
-    calibration". When the desk numbers are inside their limits (the gripper
-    tape check or the desk-object tripwire blocked), the banner shows the
-    bridge's own sentence instead. Home, jog and the other manual controls keep
+    a red banner in the AI panel shows the bridge's own sentence, for example
+    "The gripper tip is 1.3 cm from where the calibration at 15:04 puts it, so
+    the camera moved on the robot: recalibrate (Automatic calibration)" (the
+    app's "Camera moved 5.2 deg / 1.3 cm since calibration" wording needs desk
+    numbers, which the gate no longer produces). Home, jog and the other manual controls keep
     working. The banner stays until a later capture passes the check.
     A task that acts on an object ("grab", "put", "hand me", "press", or any
     task naming an object, read through a one-letter verb typo such as "Grabe"
@@ -841,8 +943,29 @@ STEP 2 - CALL OLLAMA (requestAiCompletion)
   app used before (/v1/chat/completions) ignored num_ctx, so the model loaded
   at the Ollama desktop app's 262144-token default and left under 1 GiB of
   VRAM free; anything else using the GPU then slowed prompt reading 20-100x
-  (the 22-46 s model calls of 2026-09-28). At 32768 about 5-10 GB stays free,
-  and a recorded control call takes about 1.7 s.
+  (the 22-46 s model calls of 2026-09-28). num_ctx is 32768 again since
+  2026-11-10 (65536 from 2026-11-03): recorded prompts never passed 10526
+  tokens, and qwen3.8:27b plus Nimble then leave about 1.4 GiB of VRAM free
+  (0.45 GiB at 65536), so the model stays 100% on the GPU.
+  PREFIX WARM-UP (warmAiPromptPrefix, BuildOllamaPrefixWarmBody): after a
+  reply that a check-in will follow, the app sends that check-in's system
+  prompt and history, ending on the reply just stored (one token out, same
+  num_ctx, num_batch and keep_alive). Why: Ollama 0.40.3 runs qwen3.8 in
+  llama-server with one slot, a prompt cache in RAM (it restores the main
+  prompt after a /locate call, so /locate itself costs the main call nothing)
+  and context checkpoints. qwen3.8 is a hybrid (recurrent) model: a cached
+  prompt resumes only from a checkpoint, and llama-server makes one 4 tokens
+  before the end of each prompt. A check-in shares the system prompt and the
+  history with the step before it, then differs (its state text and images),
+  so the previous step's checkpoint lay past the shared part and every
+  check-in re-read all ~9000 tokens (3.0-3.5 s; only revision retries, which
+  extend the same prompt, were cheap: 225-317 ms). Ending the warm-up on an
+  assistant message makes it a prefill, so its checkpoint lands inside the
+  next check-in's prompt, which then reads only its ~4300 new tokens. It runs
+  while the card waits and the arm moves; a wrong guess (the notepad or
+  history changed) only wastes it. A first step cannot be warmed: Ollama
+  refuses a request with no user message ("no user query found in messages"),
+  and a system prompt alone is the only prefix a new task shares.
   think: false turns off the model's hidden reasoning (without it qwen3
   reasoned for 258 tokens first); /v1's reasoning_effort "none" did this.
   num_predict is the answer budget: at most 1024 tokens (AiMaxOutputTokens;
@@ -1153,6 +1276,31 @@ STEP 9 - SHOW THE RESULT
     pair, with its target_cm, target_estimate_cm and X/Y/Z numbers replaced by
     "[stale]". Check-ins send the last three whole turns, never half a turn.
 
+  CONTEXT METER AND AUTO-COMPACTION (lib/AiContext.ts, AiContextMeter.tsx,
+  Settings > AI context). The line under the Clancy card shows how full the
+  model's window was on its last call. Click it for the split: system prompt and
+  notepad, earlier turns, task and arm state, measurements and plan, camera
+  images, feedback and replies. The total is Ollama's prompt_eval_count plus
+  eval_count (the prompt count includes any cached part); "~" marks the split,
+  an estimate from text length (within -4.5% to +0.9% of the total on 144
+  recorded task calls) and a measured 927 tokens per image.
+  Measured on qwen3.8:27b at num_ctx 32768: median 8270 prompt tokens, p95 9672,
+  largest 10526 (32%); a check-in alone is about 25%. Past num_ctx Ollama drops
+  the oldest turns with no error, so the app has to stay below it.
+  Auto-compact turns earlier turns into one short summary (the model's words and
+  what the app rejected, never a motion it could copy), when the request about to
+  be sent reaches the chosen point; the newest turn stays whole, and the summary
+  is kept through later slices. Choices: Recommended (default), 30-90%, before
+  every check-in, or Off (the last three turns, as before). Recommended is the
+  highest whole 5% where a check-in with all 4 revisions and the reply budget still
+  fits: 75% at 32768. With history capped at three turns, the recorded tasks never
+  reach it: it is a safety net, for a long notepad, many objects or a smaller
+  num_ctx. Pick a lower point to see it run routinely.
+  Nothing the loop or the checks rely on is in those turns: the task, its motions,
+  GRASP PLAN, jaws, held object and approvals live in the page and the bridge, and
+  each check-in's message and images are built from them anew. Each compaction is
+  recorded as context_compacted in the session record.
+
 STEP 10 - HUMAN APPROVAL
   Nothing has moved yet. The operator clicks:
     APPROVE (approveAiMotion):
@@ -1372,7 +1520,18 @@ STEP 11 - THE TASK LOOP (check-ins)
   point is a new motion; it used to stop the task as "the same target". So is
   a chain to the last target whose gripper action moves the gripper (open
   and go to the hover point the arm already holds): its tip leg is skipped
-  at the send.
+  at the send. And so is a target the last motion was stopped short of on
+  the way (more than 1.5 cm from it at the check-in: AiTaskLoop.ts
+  MarkStoppedShort): asking for it again is a retry while the motion
+  brought the tip at least 0.5 cm nearer it, or, once, when the bridge's
+  state says it stopped the motion (last_bridge_event motion_abort, newer
+  than when the motion was sent). On 2026-11-14 07:01 the bridge stopped
+  the hover 3.9 cm short (wrist_flex torque dropped and was re-asserted),
+  the NEXT STEP asked for the hover again, the model copied it, and the
+  task ended as a repeat. A motion that got the tip no nearer and that the
+  bridge did not stop, or a second one in a row stopped in the same place,
+  is still a repeat, and the stop reason says how short it stopped. A
+  contact advance stopped on contact ended where it was meant to.
   NEXT STEP (AiMeasurements.ts NextPlannedGraspStep, and NextGraspStep
   without a plan) offers the chain where it is allowed, as ONE
   motion_proposal to copy: with the jaws less open than the plan's fraction
@@ -1418,7 +1577,7 @@ STEP 11 - THE TASK LOOP (check-ins)
   GRASP GAP (Settings > Grasp > Grasp gap at the fixed finger, lib/GraspGap.ts):
   how far outside the object the GRASP PLAN puts the fixed jaw's pad (the
   planner's c, GraspContext.ClearanceCm; default GraspRules.FixedJawClearanceCm
-  1.0 cm, 0.5 to 1.5 cm in 0.1 cm steps: below PlanMarginCm 0.5 the pad would
+  0.7 cm (1.0 before 2026-11-10: "grab stuff a little closer"), 0.5 to 1.5 cm in 0.1 cm steps: below PlanMarginCm 0.5 the pad would
   be inside the planner's own margin, and 0.3 and 0.4 planned nothing), saved
   in this browser (SO101.Dashboard.v1.GraspGapCm; a saved 0.3 reads as 0.5)
   and kept by "Reset display settings". A task plans with the gap set when it
@@ -1436,7 +1595,7 @@ STEP 11 - THE TASK LOOP (check-ins)
   GraspGapHint, from the refusal's code and the gap its best pitch used): a
   pad below the default refused for a part too near the object ("path",
   "palm") adds "the grasp gap at the fixed finger is set to 0.5 cm in
-  Settings (the default is 1.0 cm): a wider gap may plan it"; one above the
+  Settings (the default is 0.7 cm): a wider gap may plan it"; one above the
   default refused as too wide for the jaws adds "...: the wider the gap, the
   farther the moving jaw must close" (a wider gap makes that worse, so it
   never says a wider one may plan it). The plan text says the gap ("..., 0.8
@@ -1452,9 +1611,10 @@ STEP 11 - THE TASK LOOP (check-ins)
   cm of the can if the real finger stood 0.4 cm nearer than planned). A
   refused plan takes 7-12 s, as any refusal's pitch scan does: in a worker
   since 2026-10-07 (audit M4), the page handling clicks meanwhile.
-  FIXED JAW EXTRA STANDOFF (GraspRules.FixedJawExtraStandoffCm 2.54,
-  2026-10-25, Aaran watching the real arm: the fixed jaw came down "a tiny bit
-  too close to the grab object", "preferably 1 inch"). Every plan puts the
+  FIXED JAW EXTRA STANDOFF (GraspRules.FixedJawExtraStandoffCm 1.27 since
+  2026-11-10, when Aaran halved it to grab closer; 2.54 from 2026-10-25, Aaran
+  watching the real arm: the fixed jaw came down "a tiny bit too close to the
+  grab object", "preferably 1 inch"). Every plan puts the
   fixed jaw's inner face this much farther from the object than the grasp gap
   (c above, or the setting), along the jaws' closing direction u, away from
   the object: it is part of the pad's c (PadClearance), so every bound, check
@@ -1565,7 +1725,7 @@ STEP 12 - HOW A TASK ENDS (EndAiTask)
   Every way a task ends goes through one function: Stop task, Stop and hold,
   the emergency stop, a bridge motion fault or protection trip, a change of
   the arm's configuration (home, joint limits, CAD alignment, workspace frame,
-  collision model), Automatic calibration, Disconnect, Manual mode, Block, a
+  collision model), Automatic calibration, Disconnect, Block, a
   time limit or failed request, a new prompt replacing the task, a moving arm,
   Reset AI context, and the app's own stops (StopTaskWithReason). It:
     - aborts the model or /locate call in flight (the capture countdown, the
@@ -1604,8 +1764,14 @@ STEP 12 - HOW A TASK ENDS (EndAiTask)
   matches), and "Bridge fault cleared" is logged when Hold clears it. On
   2026-09-29 07:57 (and twice on 09-28) a latched fault ended the task with no
   event and no message, and the model's reply was dropped 2 s later.
-  task_stop (the app's stops and Stop task) and ai_stopped (Disconnect, Manual
-  mode) are still recorded as before, next to task_end.
+  task_stop (the app's stops and Stop task) and ai_stopped (Disconnect) are
+  still recorded as before, next to task_end.
+  Manual mode no longer ends a task (2026-11-10): it pauses it (ai_paused).
+  The task, a model call in flight, a proposal waiting for approval and a
+  running motion's settle wait all stay; Approve needs AI mode, so nothing
+  new is sent to the arm. A check-in that comes due in Manual waits and is
+  sent once AI mode is back and hand guiding has ended (dropped if the task
+  ended meanwhile). The manual_mode end source is no longer used.
 
 NOTE ON THE CAMERA / IMAGES
   Captures are flipped left-right only for a camera facing the arm (Settings >
@@ -1749,6 +1915,41 @@ GRASP HOLD (back end/MotorProtection.md)
   and a grasp_hold event is recorded. Any new gripper command, Stop, a trip or
   Coast ends it; every other stall still trips.
 
+CONTACT ADVANCE (contact-advance-v1, back end/ContactStop.py)
+  A send_ik with "until_contact": true is a tip move that ends where the arm
+  meets something that resists: the way in of a grasp's push-in (section 8,
+  PUSH-IN APPROACH). The route is planned and checked as any move's, and then
+  - runs at 10 % of full speed at most, whatever the throttle;
+  - is watched every control frame (CheckContactAdvance). STALL: the arm
+    joints' distance to the route's end, added up, has not fallen 3 steps in
+    1 s with some joint still more than 40 steps short. Over the 269 straight
+    routes recorded 2026-10-01..11-13, all free moves, the longest such pause
+    was 0.66 s, so none would have been called stalled. LOAD (measured on
+    every advance, acted on only with ContactStop.LoadStop True; off until
+    it is tuned on the arm): a moving joint's Present_Load stands 200 units
+    (a fifth of its stall output, about 1.5 N at the tip) off its own
+    running baseline for 3 readings in a row;
+  - on contact ends at once, every joint stopped and held where it is: torque
+    on, nothing latched, nothing coasted, no stall to acknowledge, the gripper
+    as it was. Recorded as contact_stop in bridge_events.jsonl (a diagnostic
+    record, never the last fault the page reads).
+  A light object (an empty tube, a pill bottle) slides at less force than the
+  servos can feel: it is carried to the target, which is why the page never
+  asks for more than its push stop. The load figures are from the data sheet,
+  not yet from the arm, and the short stages this near the desk each start
+  with a burst of drive that may read like a contact, so the load rule only
+  records for now: every advance keeps each joint's baseline, its largest
+  deviation and where the rule would have stopped it (the route's timing
+  record: contact_advance.load_peak, load_would_stop), so a few real
+  advances show where the threshold belongs before it is switched on.
+  Refused, nothing sent: with a gripper target or a calibration plan, a target
+  more than 8 cm from the tip, or a checked route that is not one straight
+  run (the planner's stages along the one joint-space line).
+  The state reports contact_stop_version and contact_advance: how the last one
+  ended ({"contact", "cause", "joint", "target_cm", "tip_cm", "short_cm", the
+  loads}), None once any other motion has started. A Stop mid-advance leaves
+  none. A route held after a joint left it and carried on keeps its watch.
+
 SERIAL LINK DROPS (reopen-v1, back end/MotorProtection.md)
   2026-10-01 19:07 the arm's USB serial adapter dropped off the USB bus for
   23 s; the servo SDK was left "in use" and the bridge never reopened COM4, so
@@ -1848,7 +2049,84 @@ BASKET MODEL (basket-surface-v2)
   desk next to the cart is reachable nearer it than before (at X 10, Z -1.3,
   from the default pose: v7 blocked every Y from 34 in, v8 reaches to Y 29).
 
-ROUTE END REACH (route_executor_version synchronized-v2, Cad/BasketAvoidance.md)
+STRAIGHT RUNS (route_executor_version synchronized-v6)
+  Run reach and speed first (v6, 2026-11-10, Aaran: "the servos are spinning
+  way slower than needed"; planning time does not matter). Each waypoint that
+  took the full reach then tries, last first, the run reach (AssignRunReach):
+  for every joint carrying on, the next leg plus the next waypoint's own
+  reach, so a straight run's boxes reach toward its far end wherever that
+  certifies; it is certified with the stage's own start reach and only ever
+  reaches as far as the next stage accepts, so every stage switch stays
+  inside the next region (TestRunReachReachesThroughTheNextWaypointsReach-
+  AndNoFurther). With it the recorded 8-leg straight move flies at the lift's
+  1050 ceiling (simulated 4.4 s to 2.7 s), and with the lift stuck mid-run
+  every other joint still stops inside its room. The current waypoint's bound
+  is no longer capped 120 short (ROUTE_RUN_AHEAD_RAW: the true distance, so
+  it saws 300-510 where it held under 432). The half and full reaches are
+  tried at every throttle with no cap on misses, and the reach pass has 4 s
+  (was 1.2), so no waypoint falls to the cheap budget's reduced reach.
+  Braking stays 0.18 s / 1000 steps/s^2 / 1.2x, checked against 2331 stops in
+  route_timing.jsonl: from 250+ steps/s the furthest went 62% of the model at
+  its real speed (74% at 1500), but at 1500 the late+fast test servo (braking
+  1000) ran the gripper off a route, the pan, wrist and roll have few fast
+  stops, slow stops already reach the latency term, and steady commands ran
+  up to 1.35-2.07x over. Not relaxed, for that: the leash (safety does not
+  rest on it), the slow zone (binds only at low throttle), the end's 3/s ease
+  (a descending lift once stopped 22 past the end), the 24-step fly-by.
+  Full reach (v5, AssignFullReach). On a run the lead joint's pace is set by
+  braking: it must be able to stop inside the current stage's certified box
+  (the waypoint's reach plus 12 steps of allowance) in case another joint
+  stalls and the stage never advances. With the plain reach (32) that held the
+  lift to 350 steps/s, sawing down to about 190 at each waypoint. Every
+  waypoint still tries the half reach first (half its leg, 50% throttle and
+  up); once all have theirs, those that took it try the full reach (the whole
+  next leg) with the time left, certified the same way with the same start
+  reach, so the monitor accepts exactly what was certified. The full reach is
+  never more than the next leg's travel, so a joint the stage before let past
+  is inside the next stage when it starts, as with the half. And a waypoint
+  further on now bounds a joint by its true distance (the current one's still
+  capped at 120 steps short), so a stage with the full reach flies faster
+  though a later one has less room: it used to take the run's lowest room
+  for every stage. Tried first instead, the full reach's planning time pushed
+  later waypoints onto the cheap budget and the reduced reach (7% slower in
+  all). Simulated (MeasureRouteSpeed's cases and 87 re-planned recorded
+  routes, nominal servos, 100%): flight 7.6% shorter in total, 64 routes
+  faster, none slower; the harsh servo models all complete.
+  Breakaway (v4, RouteBreakaway). A routed joint commanded toward its target
+  at a low speed (at most 48 steps/s, twice the 24 floor) that has not gained
+  2 steps on it for 0.3 s (longer for a slower command: twice the time those
+  2 steps should take) is stuck in stiction, and its command ramps up at 200
+  steps/s each second until it moves. It never goes past its throttle ceiling,
+  the route end's ease, or the speed it can still stop from inside its checked
+  room if it lurches free at twice its command (ROUTE_TIGHT_BRAKE_OVERSHOOT,
+  the overshoot tight waypoints assume): at the route end that room is the
+  12 steps past the target the allowance leaves. Progress drops it back to its
+  own speed at once. It covers a joint the route drives at the floor and the
+  hold correction of one that settled at the route end and was pulled back off
+  it (RouteSettleBreakaway); never the gripper, whose stopped close is a grasp.
+  2026-11-08 (route_timing 03:27:22Z and 03:34:25Z, two of 17 routes) the lift
+  reached the end, sprang back 14 steps past the tolerance and sat still for
+  1.5-1.9 s at 24 steps/s; beyond 30 steps of error that is the 3 s stall trip.
+  Simulated on that route (TestFlyByRoutes, a sticky spring-back lift): 3.9 s
+  to 2.8 s at 100%, 14.8 s to 3.9 s at 18% (the floor there is 4 steps/s), and
+  a 30-40 step spring-back breaks away instead of tripping. The 11-03 stall
+  trips (errors 46-47) were not this: every joint stood at zero, the deadlock
+  49a2280 fixed.
+  A joint's speed bound on a run is what it can stop from at ROUTE_RUN_AHEAD_RAW
+  (120 steps) short of a waypoint, so it saws a little between waypoints and runs
+  faster. A leg under 16 steps waits at its waypoint, a joint out of room waits
+  alone, and the route's end is approached at 3/s of the distance left.
+  The planner chops a straight joint-space line into legs. RouteRunEnd finds how
+  far the line goes, and RouteSpeeds times each joint to the end of it instead of
+  to the next waypoint: the commands stay steady through the waypoints. A joint
+  past its waypoint keeps going, at the speed it can still stop from inside its
+  reach (zero at the edge of that room), instead of waiting. That steady speed is
+  the bound it meets at the fly-by tolerance, where the old sawtooth was at its
+  lowest. The leash eases over 0.6 s of the joint's travel: over the 24 steps it
+  used, the lift and elbow took turns at zero twice a second against the servos'
+  0.18 s latency (2026-11-03).
+
+ROUTE END REACH (route_executor_version synchronized-v3, Cad/BasketAvoidance.md)
   The route monitor lets a joint run past a flown waypoint by its reach (32
   steps, or the wide/reduced reach) plus the 16-step allowance. A joint that
   carries on into the route's last stage with less travel left than that
@@ -1903,7 +2181,9 @@ THE WEBSOCKET PROTOCOL  (/ws)
   A "state" snapshot contains: every servo's present/target/limits/arc/gui_angle,
   torque flag, arm_connected flag, status text, port, target_cm, wrist_pitch,
   elbow_mode, the IK angles, the joint positions (in display space), each
-  servo's grasp_hold, and last_bridge_event.
+  servo's grasp_hold, last_bridge_event, and contact_stop_version with
+  contact_advance (how the last contact advance ended).
+  send_ik takes "until_contact": true (CONTACT ADVANCE above).
 
 REST ENDPOINTS
     GET  /health   -> liveness check ({service:"so101-backend-bridge"}) and
@@ -2033,8 +2313,8 @@ rule in scripts/RemoteAccess.ts)
 
   Session recorder ..... http://127.0.0.1:8002 (this PC only)
         back end/SessionRecorder.py, started by the dev server. Video only
-        while an AI task runs (5 s before it to 10 s after), kept 7 days
-        (back end/VideoRetention.py). SO101_RECORDER=0 turns it off.
+        while an AI task runs (5 s before it to 10 s after), kept for good
+        (only back end/Prune.py, by hand, deletes). SO101_RECORDER=0 turns it off.
 
   Browser test suites .. the first free port of 127.0.0.1:5191-5199
         UiTestLib.mjs: each suite serves this checkout itself, without
@@ -2051,8 +2331,8 @@ rule in scripts/RemoteAccess.ts)
   AI request shape ..... POST /ollama/api/chat, stream false, think false,
         temperature 0.2, num_predict 1024 (AiMaxOutputTokens), and num_ctx,
         num_batch, keep_alive from back end/OllamaOptions.json (shared with
-        the bridge); src/lib/OllamaChat.ts, used by requestAiCompletion and
-        the warm-up in src/App.tsx
+        the bridge); src/lib/OllamaChat.ts, used by requestAiCompletion, the
+        warm-up and the check-in prefix warm-up in src/App.tsx
 
   Revision attempts .... MAX_AI_REVISION_ATTEMPTS = 4
   Preview throttle ..... PREVIEW_THROTTLE_MS = 80
@@ -2093,10 +2373,9 @@ rule in scripts/RemoteAccess.ts)
     holds each joint where it is, and nothing drives a joint back into its
     limits by itself.
   - CAMERA CHECK: object positions come only from a capture whose camera check
-    passed. With no calibrated desk in view the gripper tape checks it; an
+    passed. The gripper tape and the basket rim check it, never the desk; an
     "assumed" camera (the tape could not judge) still runs the task but keeps
-    every [UNRELIABLE] tag and a tripwire: the desk's, or with no desk in view
-    the basket rim's (section 8, THE CAMERA GATE).
+    every [UNRELIABLE] tag (section 8, THE CAMERA GATE).
   - BRIDGE VERSION: AI tasks wait while the running bridge is not the code the
     page expects (back end/BridgeVersion.json) or a current angle is set.
   - WHO MAY DRIVE IT: this PC without a password; another device only with

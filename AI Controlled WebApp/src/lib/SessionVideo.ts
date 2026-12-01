@@ -1,5 +1,6 @@
 // The session video (back end/SessionRecorder.py) records the depth camera and the demo-area webcam only while an
-// AI task runs (Aaran, 2026-10-08), from 5 s before it starts to 10 s after it ends, and keeps it 7 days. This page
+// AI task runs (Aaran, 2026-10-08), from 5 s before it starts to 10 s after it ends, and keeps it for good (training
+// data, 2026-11-17: nothing is deleted by itself; back end/Prune.py removes old video by hand). This page
 // says when its task starts, that it still runs (every TaskAliveMs) and when it ends, through the dev server
 // (POST /session-log/recording, scripts/SessionVideo.ts), which passes it on to the recorder on the robot's PC. A
 // page that closes says so on its way out; one that crashes goes quiet, and the recorder stops 3 minutes later.

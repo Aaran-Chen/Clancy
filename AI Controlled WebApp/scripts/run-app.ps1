@@ -139,7 +139,7 @@ try {
         }
 
         Write-Host "Starting Python bridge at $apiUrl ..." -ForegroundColor Cyan
-        # Start-Process empties the logs it writes to: keep the last runs' instead (a few, size-capped; LogRotation.py).
+        # Start-Process empties the logs it writes to: keep the last runs' instead (every one; LogRotation.py).
         try { & $python.FilePath @($python.Arguments + @((Join-Path $backendRoot "LogRotation.py"), $apiOut, $apiErr, "--always", "--cap-mb", "20", "--keep", "3")) | Out-Null } catch { }
         $env:PYTHONPATH = $backendRoot
         $startedApi = Start-Process -PassThru -WindowStyle Hidden `

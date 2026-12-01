@@ -1,0 +1,25 @@
+/* The context meter (AiContextMeter): one line under the Clancy card, its breakdown in the top layer so the panel never grows. */
+.dashboard-app .dashboard-layout .ai-panel .ai-context-usage { margin: -8px 16px 0; }
+.dashboard-app .ai-context-usage { flex: none; --part-System: #3987e5; --part-Earlier: #d95926; --part-Request: #199e70; --part-Measurements: #c98500; --part-Images: #d55181; --part-Feedback: #9085e9; }
+.ai-context-usage-button { display: grid; grid-template-columns: auto minmax(40px, 1fr) auto; align-items: center; gap: 8px; width: 100%; padding: 3px 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; }
+.ai-context-usage-button:hover { color: var(--text); }
+.ai-context-usage-button:focus-visible { outline: 1px solid var(--lamp); outline-offset: 2px; }
+.ai-context-usage-value { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ai-context-usage[data-over="true"] .ai-context-usage-value { color: var(--alarm); }
+.ai-context-bar { position: relative; display: flex; gap: 2px; height: 8px; border-radius: 2px; background: var(--panel-low); box-shadow: inset 0 0 0 1px var(--hair-strong); overflow: hidden; }
+.ai-context-bar i { flex: none; min-width: 1px; background: var(--segment); }
+.ai-context-bar b { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); }
+.ai-context-usage i[data-part="System"] { --segment: var(--part-System); }
+.ai-context-usage i[data-part="Earlier"] { --segment: var(--part-Earlier); }
+.ai-context-usage i[data-part="Request"] { --segment: var(--part-Request); }
+.ai-context-usage i[data-part="Measurements"] { --segment: var(--part-Measurements); }
+.ai-context-usage i[data-part="Images"] { --segment: var(--part-Images); }
+.ai-context-usage i[data-part="Feedback"] { --segment: var(--part-Feedback); }
+.ai-context-usage-panel { position: fixed; inset: auto; left: 16px; top: 76px; width: min(340px, calc(100vw - 32px)); margin: 0; padding: 12px 14px; border: 1px solid var(--lamp-line); border-radius: 2px; background: var(--panel-high); color: var(--muted); font-size: 12px; line-height: 1.5; }
+.ai-context-usage-panel header { margin-bottom: 8px; color: var(--text); }
+.ai-context-usage-panel table { width: 100%; border-collapse: collapse; }
+.ai-context-usage-panel th { padding: 2px 0; font-weight: 400; text-align: left; }
+.ai-context-usage-panel td { padding: 2px 0; color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
+.ai-context-usage-panel th i { display: inline-block; width: 8px; height: 8px; margin-right: 7px; border-radius: 2px; background: var(--segment, transparent); }
+.ai-context-usage-panel p { margin: 8px 0 0; font-size: 11px; }
+.ai-context-usage-panel .ai-context-usage-warning { color: var(--alarm); }

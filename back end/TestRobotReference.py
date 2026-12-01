@@ -21,6 +21,7 @@ import os
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -37,6 +38,8 @@ import DepthGeometry as DG  # noqa: E402
 import RecordedCaptures as RC  # noqa: E402
 import RobotReference as RR  # noqa: E402
 import SelfCalibration as SC  # noqa: E402
+import RecordedAlignment  # noqa: E402
+import StockGripperGeometry  # noqa: E402
 
 Root = Path(__file__).resolve().parent
 Names = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
@@ -95,6 +98,8 @@ class LinkOffsetTests(unittest.TestCase):
     """The tape rigid on the gripper link, from the calibration's offset in the pseudo gripper frame."""
 
     def TestOneLinkOffsetReproducesTheCalibrationPoses(Self):
+        Self.enterContext(StockGripperGeometry.Active())  # recorded with the stock gripper: replayed on its geometry
+        Self.enterContext(RecordedAlignment.Active(4))  # and with CAD alignment v4 (RecordedAlignment.py)
         Arms = [ArmFromRaw(dict(zip(Names, Raw))) for Raw, _ in CalibrationPoses]
         # The bridge converts these raw steps as the calibration did (its stored tips, to 3 decimals).
         for Arm, (_, Tip) in zip(Arms, CalibrationPoses):
@@ -117,6 +122,8 @@ class LinkOffsetTests(unittest.TestCase):
         print(f"  24 calibration poses: link offset {np.round(Fitted, 3)}, rms {np.sqrt(np.mean(Errors ** 2)):.4f} cm, max {Errors.max():.4f} cm")
 
     def TestTheTapeTurnsWithTheWristRoll(Self):
+        Self.enterContext(StockGripperGeometry.Active())  # recorded with the stock gripper: replayed on its geometry
+        Self.enterContext(RecordedAlignment.Active(4))  # and with CAD alignment v4 (RecordedAlignment.py)
         # At the calibration's roll the roll-aware tape is the pseudo-frame tape; at 1420 (13 deg off) it moved
         # 0.29 cm, on a circle about the roll axis, 0.14 cm from where the pseudo frame put it there.
         Model = dict(RC.CalibrationOf20261002(), marker_corners_gripper_cm=[Q1002.tolist()])
@@ -156,14 +163,16 @@ class LinkOffsetTests(unittest.TestCase):
         Self.assertEqual(len(Plain["link_boxes"]), len(Bridge.Collision.Model["ArmBoxes"]) + 3)
         Self.assertLess(float(np.linalg.norm(Link[:3, 3] - np.asarray(Plain["joints"][-2]))), 1e-9)
         Roll = Plain["servos_raw"]["wrist_roll"]
-        Pinned = Controller.CaptureArmPose(Captured, {"wrist_roll": Roll + 150})
+        # Re-picked for the soft gripper on 2026-11-07: its tip sits 0.1 cm off the roll axis, so 150 steps move it 0.02 cm; 600 move it 0.09.
+        Steps = 600
+        Pinned = Controller.CaptureArmPose(Captured, {"wrist_roll": Roll + Steps})
         Reference = Pinned["reference"]
-        Self.assertEqual(Reference["servos_raw"], {**Plain["servos_raw"], "wrist_roll": Roll + 150})
+        Self.assertEqual(Reference["servos_raw"], {**Plain["servos_raw"], "wrist_roll": Roll + Steps})
         Self.assertEqual(Pinned["joints"], Plain["joints"])
         Self.assertEqual(Reference["joints"][:-1], Plain["joints"][:-1])
         Self.assertGreater(float(np.linalg.norm(np.subtract(Reference["joints"][-1], Plain["joints"][-1]))), 0.05)
         Turn = np.linalg.solve(np.asarray(Reference["gripper_link"])[:3, :3], Link[:3, :3])
-        Self.assertAlmostEqual(math.degrees(math.acos((np.trace(Turn) - 1) / 2)), 150 * 360 / 4096, delta=0.01)
+        Self.assertAlmostEqual(math.degrees(math.acos((np.trace(Turn) - 1) / 2)), Steps * 360 / 4096, delta=0.01)
         Same = Controller.CaptureArmPose(Captured, {"wrist_roll": Roll})["reference"]
         Self.assertEqual((Same["joints"], Same["gripper_link"]), (Plain["joints"], Plain["gripper_link"]))
         # A pose not judged (the arm moving, torque off) carries no frames at all.
@@ -181,11 +190,17 @@ Cabinet = {"15:01": (516698, "c1e55020492ffe59b3a27f09a5f24af9e3b1491e", "080101
 Model1002 = RC.CalibrationOf20261002()
 
 
+# The rim not judging, where a test is of the tape alone: since 2026-11-01 a rim within its limits overrules the tape.
+RimNotJudging = {"rim_check": "not_judgeable", "rim_reason": "only 12 of 28 cm of the rim are clear, 8 agreeing"}
+
+
 class CabinetTests(unittest.TestCase):
     """The two recorded no-desk captures of 2026-10-06, replayed."""
 
     @classmethod
     def setUpClass(Class):
+        Class.enterClassContext(StockGripperGeometry.Active())  # recorded with the stock gripper: replayed on its geometry
+        Class.enterClassContext(RecordedAlignment.Active(4))  # and with CAD alignment v4 (RecordedAlignment.py)
         RC.Need(Day / "recording" / "grounding.jsonl", *(Path_ for _, Sha, Jpg, _ in Cabinet.values()
                                                         for Path_ in (Day / "recording" / "depth" / f"{Sha}.png", Day / Jpg)),
                 What="the 2026-10-06 cabinet captures")
@@ -213,39 +228,54 @@ class CabinetTests(unittest.TestCase):
         Self.assertEqual(Result["tape_wrist_roll_raw"], 1420)
         Self.assertNotIn("error_code", Result)
         Self.assertNotIn("warning", Result)
-        # The desk path's own result rides along: what the live bridge recorded at 15:01:01, key for key.
-        Recorded = Self.Recorded[516698]
-        Timing = ("check_ms", "tape_ms")
-        Self.assertEqual({Key: Value for Key, Value in Result["desk_check"].items() if Key not in Timing},
-                         {Key: Value for Key, Value in Recorded.items() if Key not in Timing})
+        # The desk is never compared with the calibration's (2026-10-31): no desk path result rides along.
+        Self.assertNotIn("desk_check", Result)
+        Self.assertEqual(Result["robot_mode"], RR.DeskAbsent)
         # The rim (advisory) agrees with the tape here: the camera was where it was calibrated.
         Self.assertEqual(Result["rim_check"], "ok", Result)
         Self.assertLess(abs(Result["rim_yaw_deg"]), RR.RimMaxYawDeg)
         print(f"  15:01: tape {Result['tape_error_cm']} cm, rim {Result['rim_yaw_deg']} deg / {Result['rim_shift_cm']} cm, {Result['check_ms']} ms")
 
-    def TestTheCaptureAfterTheHeadTurnBlocksAsMoved(Self):
+    def TestTheCaptureAfterTheHeadTurnBlocksOnlyWithoutTheRim(Self):
+        # 2026-11-01: the rim within its widened limits overrules a tape that reads moved, this real head turn too: it runs.
         Result = Self.Check("23:01")
+        Self.assertEqual((Result["ok"], Result["robot_check"], Result["robot_witnesses"], Result["tape_check"], Result["rim_check"]),
+                         (True, "verified", ["rim"], "moved", "ok"), Result)
+        print(f"  23:01 with its rim: {Result['reason']}")
+        # The tape alone still reads it as moved, and blocks where the rim cannot judge.
+        with patch.object(RR, "RimCheck", return_value=dict(RimNotJudging)):
+            Result = Self.Check("23:01")
         Self.assertEqual((Result["ok"], Result["error_code"], Result["robot_check"], Result["tape_check"]),
                          (False, "camera_moved", "moved", "moved"), Result)
         Self.assertAlmostEqual(Result["tape_error_cm"], 2.66, delta=0.25)
         Self.assertEqual(Result["error"], f"The gripper tip is {Result['tape_error_cm']:.1f} cm from where the calibration at 21:09 puts it, "
                                           "so the camera moved on the robot: recalibrate (Automatic calibration).")
-        Self.assertEqual(Result["desk_check"]["error_code"], "camera_check_failed")
+        Self.assertNotIn("desk_check", Result)
         print(f"  23:01: tape {Result['tape_error_cm']} cm, rim {Result['rim_check']}, {Result['check_ms']} ms")
 
     def TestTheCabinetFrameTurnedOnTheRobotBlocks(Self):
         # The 15:01 frame as a camera drooped (about its x axis) or turned (its y axis) on the robot would have
         # seen it. A 6 deg droop puts the tape 4.1 cm off, 2.6 cm of it in height: past the desk path's
-        # height filter, but within TapeNearCm, so it is still the tape, and still a moved camera.
+        # height filter, but within TapeNearCm, so it is still the tape, and still a moved camera. Since 2026-11-01 only with
+        # the rim not judging: otherwise the rim decides, within its limits (3 deg / 2 cm) running the task on its word.
         Depth, Image, _, _ = Self.Frames["15:01"]
+        Ran = []
         for Axis, Name, Turns in ((0, "droop", (2.0, -2.0, 4.0, -4.0, 6.0, -6.0)), (1, "turn", (2.0, -2.0, 4.0, -4.0, 6.0, -6.0)),
                                   (2, "roll", (5.0, -5.0, 8.0, -8.0))):
             for Degrees in Turns:
                 with Self.subTest(motion=Name, deg=Degrees):
                     Turned, Colour = TurnedFrame(Depth, Image, Self.Camera, cv2.Rodrigues(np.eye(3)[Axis] * math.radians(Degrees))[0])
-                    Result = Self.Check("15:01", Image=Colour, Depth=Turned)
+                    with patch.object(RR, "RimCheck", return_value=dict(RimNotJudging)):
+                        Result = Self.Check("15:01", Image=Colour, Depth=Turned)
                     Self.assertEqual((Result["ok"], Result.get("error_code"), Result["tape_check"]), (False, "camera_moved", "moved"), Result)
                     Self.assertGreater(Result["tape_error_cm"], RR.TapeVerifiedCm)
+                    Result = Self.Check("15:01", Image=Colour, Depth=Turned)
+                    if Result["rim_check"] == "ok":
+                        Self.assertEqual((Result["ok"], Result["robot_check"], Result["robot_witnesses"]), (True, "verified", ["rim"]), Result)
+                        Ran.append(f"{Name} {Degrees:+g}")
+                    else:
+                        Self.assertEqual((Result["ok"], Result.get("error_code")), (False, "camera_moved"), Result)
+        print(f"  15:01 turned on the robot, run on the rim's word: {', '.join(Ran)}")
 
     def TestAnUnjudgeableTipPassesAsAssumed(Self):
         Depth, Image, _, Arm = Self.Frames["15:01"]
@@ -259,7 +289,11 @@ class CabinetTests(unittest.TestCase):
                                        ("older bridge", Image, {Key: Value for Key, Value in Arm.items() if Key != "reference"},
                                         "no gripper frame at the calibration's wrist roll")):
             with Self.subTest(Name):
+                # The rim within its limits verifies it alone (2026-11-01); only with the rim not judging is it assumed.
                 Result = Self.Check("15:01", Image=Frame, Arm=Arm_)
+                Self.assertEqual((Result["ok"], Result["robot_check"], Result["robot_witnesses"]), (True, "verified", ["rim"]), Result)
+                with patch.object(RR, "RimCheck", return_value=dict(RimNotJudging)):
+                    Result = Self.Check("15:01", Image=Frame, Arm=Arm_)
                 Self.assertEqual((Result["ok"], Result["alignment_source"], Result["robot_check"]), (True, "robot", "assumed"), Result)
                 Self.assertNotIn("error_code", Result)
                 Self.assertTrue(Result["warning"].startswith("Camera assumed where it was calibrated at 21:09: the gripper tip could not be checked"))
@@ -337,7 +371,7 @@ class SyntheticTests(unittest.TestCase):
         Self.assertAlmostEqual(float(np.linalg.norm(Rolled - Self.Point)), 2 * math.hypot(Tape[0], Tape[1]) * math.sin(math.radians(30)), places=6)
         Arm = SyntheticArm(Self.Joints, Self.Point, 60.0)
         Verified = Self.Check(*NoDeskView(TDC.HeadCamera, [Rolled]), Arm)
-        Self.assertEqual((Verified["ok"], Verified["robot_check"], Verified["desk_check"]["error_code"]), (True, "verified", "camera_check_failed"), Verified)
+        Self.assertEqual((Verified["ok"], Verified["robot_check"], "desk_check" in Verified), (True, "verified", False), Verified)
         Self.assertLess(Verified["tape_error_cm"], 0.2)
         Self.assertAlmostEqual(Verified["tape_roll_change_deg"], 60.0, delta=0.01)
         # The tape where the unrolled frame would have it is 1.3 cm from the rolled gripper's: a moved camera.
@@ -372,15 +406,16 @@ class SyntheticTests(unittest.TestCase):
         Result = Self.Check(Image, Depth, Arm)
         Self.assertEqual((Result["ok"], Result["error_code"]), (False, "camera_moved"), Result)
 
-    def TestTheDeskInViewStillDecidesAsBefore(Self):
-        # The calibrated desk in view: the desk path's result, the robot's reading only beside it.
+    def TestTheDeskInViewNoLongerDecides(Self):
+        # The calibrated desk in view (2026-10-31): the desk is not compared, the robot's reading decides alone.
         Arm = SyntheticArm(Self.Joints, Self.Point, 60.0)
         Image, Depth = TDC.TapeView(TDC.HeadCamera, Self.Point)
         Result = Self.Check(Image, Depth, dict(Arm, servos_raw={"wrist_roll": 2048, "gripper": 2100}))
-        Self.assertTrue(Result["ok"], Result)
-        Self.assertNotIn("alignment_source", Result)
-        Self.assertEqual(Result["tape_check"], "ok")
-        Self.assertEqual(Result[RR.ShadowKey]["robot_check"], "moved", "the rolled gripper's tape is not where the image has it")
+        Self.assertEqual((Result["ok"], Result["error_code"]), (False, "camera_moved"), Result)
+        Self.assertEqual((Result["alignment_source"], Result["robot_mode"], Result["robot_check"]), ("robot", RR.DeskAbsent, "moved"),
+                         "the rolled gripper's tape is not where the image has it")
+        Self.assertNotIn(RR.ShadowKey, Result)
+        Self.assertTrue(Result["reason"].startswith("the desk is not checked; "), Result["reason"])
 
 
 def load_tests(Loader, Tests, Pattern):

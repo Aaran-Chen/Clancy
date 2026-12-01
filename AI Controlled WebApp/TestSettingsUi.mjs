@@ -76,15 +76,17 @@ try {
   const Panel = Page.getByRole("dialog", { name: "Settings", exact: true });
   await Panel.waitFor();
   const Toggle = Label => Panel.getByRole("checkbox", { name: Label, exact: true });
-  // The grasp gap at the fixed finger (lib/GraspGap.ts): 1.0 cm by default, 0.1 cm steps, saved in this browser.
+  // The grasp gap at the fixed finger (lib/GraspGap.ts): 0.7 cm by default (GraspRules.FixedJawClearanceCm, 0.7 since 26d75ef,
+  // Aaran 2026-11-10: grasp a little closer; 1.0 before), 0.1 cm steps, saved in this browser.
   const GapSlider = Panel.getByRole("slider", { name: "Grasp gap at the fixed finger", exact: true });
-  Assert.equal(await GapSlider.inputValue(), "1");
+  Assert.equal(await GapSlider.inputValue(), "0.7");
   Assert.deepEqual(await GapSlider.evaluate(Slider => [Slider.min, Slider.max, Slider.step]), ["0.5", "1.5", "0.1"]);
   // Below the default it moves only a round object's plan (the one that corrects for the real finger); the note says so.
-  Assert.match(await GapSlider.locator("xpath=ancestor::fieldset").innerText(), /Below the default it applies to round objects \(cans, bottles\) only[^]*Other objects keep 1\.0 cm\./);
-  await GapSlider.press("ArrowLeft"); await GapSlider.press("ArrowLeft");
-  await Page.waitForFunction(() => localStorage.getItem("SO101.Dashboard.v1.GraspGapCm") === "0.8");
-  Assert.match(await GapSlider.locator("xpath=..").innerText(), /Grasp gap at the fixed finger\s*0\.8 cm/);
+  Assert.match(await GapSlider.locator("xpath=ancestor::fieldset").innerText(), /Below the default it applies to round objects \(cans, bottles\) only[^]*Other objects keep 0\.7 cm\./);
+  // One step below the default (two steps, from 1.0, before 26d75ef).
+  await GapSlider.press("ArrowLeft");
+  await Page.waitForFunction(() => localStorage.getItem("SO101.Dashboard.v1.GraspGapCm") === "0.6");
+  Assert.match(await GapSlider.locator("xpath=..").innerText(), /Grasp gap at the fixed finger\s*0\.6 cm/);
   await Panel.getByLabel("Coordinate labels", { exact: true }).selectOption("PositiveY");
   await Page.waitForFunction(() => window.SettingsScene.getObjectByName("CoordinateLabel+Y").visible);
   Assert.deepEqual(await Labels(), ["+Y"]);
@@ -128,19 +130,19 @@ try {
   Assert.equal(await Panel.getByRole("slider", { name: "Axis line thickness", exact: true }).inputValue(), "6");
   Assert.equal(await Toggle("Show view cube").isChecked(), false);
   Assert.equal(await Panel.getByLabel("Coordinate labels", { exact: true }).inputValue(), "All");
-  Assert.equal(await GapSlider.inputValue(), "0.8", "the grasp gap persists across a reload");
+  Assert.equal(await GapSlider.inputValue(), "0.6", "the grasp gap persists across a reload");
   await Panel.getByRole("button", { name: "Reset display settings", exact: true }).click();
   await Page.waitForFunction(() => window.SettingsScene.getObjectByName("CoordinateAxis+Y").material.linewidth === 3);
   Assert.deepEqual(await Labels(), []); Assert.equal(await Toggle("Show acceptable-angle indicator").isChecked(), true);
   Assert.equal(await Toggle("Show view cube").isChecked(), true);
-  Assert.equal(await GapSlider.inputValue(), "0.8", "Reset display settings keeps the grasp gap (not a display setting)");
+  Assert.equal(await GapSlider.inputValue(), "0.6", "Reset display settings keeps the grasp gap (not a display setting)");
   await Panel.locator('.settings-content').evaluate(Element => Element.scrollTop = 0);
   await Page.screenshot({ path: Path.join(Output, "DisplaySettingsPanel.png") });
   await Page.setViewportSize({ width: 1000, height: 760 });
   const Bounds = await Panel.boundingBox(); Assert.ok(Bounds.x >= 0 && Bounds.x + Bounds.width <= 1000 && Bounds.y + Bounds.height <= 760);
   await Page.getByRole("button", { name: "Emergency stop", exact: true }).waitFor();
   Assert.deepEqual(Commands, []); Assert.deepEqual(Errors, []);
-  console.log("PASS: thick unlabeled axes; positive Y direction; every display setting; ray/arc independent of graph; unchanged camera and origin; reusable geometry; modeless drawer; mode/reload persistence; reset; the grasp gap slider (default 1.0 cm, saved, kept by the display reset); narrow layout; no hardware writes or browser errors.");
+  console.log("PASS: thick unlabeled axes; positive Y direction; every display setting; ray/arc independent of graph; unchanged camera and origin; reusable geometry; modeless drawer; mode/reload persistence; reset; the grasp gap slider (default 0.7 cm, saved, kept by the display reset); narrow layout; no hardware writes or browser errors.");
 } finally {
   for (const Timer of Timers) clearInterval(Timer);
   await Browser.close(); await Server.Close();

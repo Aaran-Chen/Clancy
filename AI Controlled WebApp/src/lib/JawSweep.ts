@@ -1,4 +1,5 @@
 import Parts from "./GripperParts.json";
+import { Gripper } from "./GripperProfile";
 import { CadModel } from "./CadKinematics";
 
 // THE JAW-PLANE SWEEP (grasp milestone M3). The moving jaw swings about its
@@ -47,8 +48,8 @@ export const SweepRules = {
   // Push: how far the object moves per step while the jaw drives it to the fixed finger, cm
   // (0.3 moves the 16:49 can 0.04 cm farther than 0.05 does: a little conservative).
   PushStepCm: 0.25,
-  // Half the fingers' thickness across the jaws' plane (the fixed pad: gripper y -0.53..0.49).
-  FingerHalfThickCm: 0.5,
+  // Half the fingers' thickness across the jaws' plane (the soft gripper's TPU fingers are 2.6 cm wide; stock pad y -0.53..0.49).
+  FingerHalfThickCm: Gripper.FingerHalfThickCm,
 };
 
 export type P2 = { x: number; z: number };
@@ -95,11 +96,15 @@ export const PalmPolygon = ConvexHull2(Parts.Parts.PalmAndServo.Samples.map(([X,
 
 /** The moving jaw's silhouette in gripper (x, z) at a CAD gripper angle (deg). */
 export function JawPolygon(Deg: number): P2[] {
-  return JawLocal.map(P => JawToGripper(P, Deg));
+  // (The angle's cosine and sine once for the outline, not once per point: the same numbers as JawToGripper's.)
+  const C = Math.cos(Deg * Math.PI / 180), S = Math.sin(Deg * Math.PI / 180);
+  return JawLocal.map(P => JawPoint(P, C, S));
 }
 // A point of the jaw (its link frame x, y) in gripper (x, z) at an angle, and back.
 function JawToGripper(P: P2, Deg: number): P2 {
-  const C = Math.cos(Deg * Math.PI / 180), S = Math.sin(Deg * Math.PI / 180);
+  return JawPoint(P, Math.cos(Deg * Math.PI / 180), Math.sin(Deg * Math.PI / 180));
+}
+function JawPoint(P: P2, C: number, S: number): P2 {
   const X = C * P.x - S * P.z, Y = S * P.x + C * P.z;
   return { x: R0[0][0] * X + R0[0][1] * Y + T0[0], z: R0[2][0] * X + R0[2][1] * Y + T0[2] };
 }
@@ -154,17 +159,26 @@ function ClosestPoints(A: P2[], B: P2[]): Closest {
   const Boxes = [Box(A), Box(B)];
   const Try = (From: P2[], To: P2[], Swap: boolean) => {
     const Bounds = Boxes[Swap ? 0 : 1];
+    // Each edge's direction and box, once per call (not once per vertex: the same numbers).
+    const Edges = To.map((P, Index) => {
+      const Q = To[(Index + 1) % To.length], Ex = Q.x - P.x, Ez = Q.z - P.z;
+      return { P, Ex, Ez, L2: Ex * Ex + Ez * Ez, LoX: Math.min(P.x, Q.x), HiX: Math.max(P.x, Q.x), LoZ: Math.min(P.z, Q.z), HiZ: Math.max(P.z, Q.z) };
+    });
     for (const V of From) {
       // A vertex farther from the other polygon's box than the best so far cannot do better.
       const Bx = Math.max(Bounds.LoX - V.x, 0, V.x - Bounds.HiX), Bz = Math.max(Bounds.LoZ - V.z, 0, V.z - Bounds.HiZ);
       if (Bx * Bx + Bz * Bz >= Best.Distance * Best.Distance) continue;
-      for (let Index = 0; Index < To.length; Index++) {
-        const P = To[Index], Q = To[(Index + 1) % To.length];
-        const Ex = Q.x - P.x, Ez = Q.z - P.z, L2 = Ex * Ex + Ez * Ez;
+      for (const Edge of Edges) {
+        // Nor an edge whose own box is that far (its nearest point lies in its box; the 1e-12 a new best needs covers rounding).
+        const Ex_ = Math.max(Edge.LoX - V.x, 0, V.x - Edge.HiX), Ez_ = Math.max(Edge.LoZ - V.z, 0, V.z - Edge.HiZ);
+        if (Ex_ * Ex_ + Ez_ * Ez_ >= Best.Distance * Best.Distance) continue;
+        const { P, Ex, Ez, L2 } = Edge;
         const T = L2 > 0 ? Math.max(0, Math.min(1, ((V.x - P.x) * Ex + (V.z - P.z) * Ez) / L2)) : 0;
-        const On = { x: P.x + T * Ex, z: P.z + T * Ez };
-        const Distance = Math.hypot(V.x - On.x, V.z - On.z);
+        // (The point on the edge made only for a new best: the same numbers, fewer objects.)
+        const Ox = P.x + T * Ex, Oz = P.z + T * Ez;
+        const Distance = Math.hypot(V.x - Ox, V.z - Oz);
         if (Distance < Best.Distance - 1e-12) {
+          const On = { x: Ox, z: Oz };
           const Interior = T > 1e-6 && T < 1 - 1e-6;
           Best = Swap ? { Distance, OnA: On, OnB: V, AEdge: Interior, BEdge: false } : { Distance, OnA: V, OnB: On, AEdge: false, BEdge: Interior };
         }
@@ -186,12 +200,18 @@ function SlideToward(A: P2[], B: P2[]): number {
   let Best = Infinity;
   // Rays from From's vertices along Direction (+1: +x, -1: -x) onto To's edges.
   const Cast = (From: P2[], To: P2[], Direction: number) => {
+    // Each edge's span along z, once per call (not once per vertex: the same numbers).
+    const Low = To.map((P, Index) => Math.min(P.z, To[(Index + 1) % To.length].z) - 1e-12);
+    const High = To.map((P, Index) => Math.max(P.z, To[(Index + 1) % To.length].z) + 1e-12);
     for (const V of From) {
       for (let Index = 0; Index < To.length; Index++) {
+        if ((V.z < Low[Index]) || (V.z > High[Index])) continue;
         const P = To[Index], Q = To[(Index + 1) % To.length];
-        if ((V.z < Math.min(P.z, Q.z) - 1e-12) || (V.z > Math.max(P.z, Q.z) + 1e-12)) continue;
-        const Xs = Math.abs(Q.z - P.z) < 1e-12 ? [P.x, Q.x] : [P.x + (V.z - P.z) / (Q.z - P.z) * (Q.x - P.x)];
-        for (const X of Xs) { const T = (X - V.x) * Direction; if (T >= -1e-9) Best = Math.min(Best, Math.max(T, 0)); }
+        // A level edge: both its ends; else where the ray crosses it (no array per pair: the same numbers).
+        const Level = Math.abs(Q.z - P.z) < 1e-12;
+        const First = Level ? (P.x - V.x) * Direction : (P.x + (V.z - P.z) / (Q.z - P.z) * (Q.x - P.x) - V.x) * Direction;
+        if (First >= -1e-9) Best = Math.min(Best, Math.max(First, 0));
+        if (Level) { const Second = (Q.x - V.x) * Direction; if (Second >= -1e-9) Best = Math.min(Best, Math.max(Second, 0)); }
       }
     }
   };
@@ -263,13 +283,22 @@ function FirstTouchDeg(Object_: P2[], Deg: number, Rules: typeof SweepRules): nu
   const Limit = (Deg - Rules.PadsMeetDeg) * Math.PI / 180;
   let Best = Limit + 1e-9;
   const Reach = (Points: P2[], Sides: P2[], Moving: boolean) => {
+    // Each side's farthest end from the hinge, once per call (not once per point: the same numbers), and its nearest
+    // point less 1e-5 cm: a circle smaller than that crosses no point of it, the crossings' rounding (under 1e-7 cm
+    // even where a circle grazes it) and their 1e-9 of slack along it included.
+    const Radii = Sides.map(P => Math.hypot(P.x - Hinge.x, P.z - Hinge.z));
+    const Far = Radii.map((Ra, Index) => Math.max(Ra, Radii[(Index + 1) % Radii.length]) + 1e-9);
+    const Near = Sides.map((A, Index) => {
+      const B = Sides[(Index + 1) % Sides.length], Ex = B.x - A.x, Ez = B.z - A.z, L2 = Ex * Ex + Ez * Ez;
+      const T = L2 > 0 ? Math.max(0, Math.min(1, ((Hinge.x - A.x) * Ex + (Hinge.z - A.z) * Ez) / L2)) : 0;
+      return Math.hypot(Hinge.x - A.x - T * Ex, Hinge.z - A.z - T * Ez) - 1e-5;
+    });
     for (const V of Points) {
       const Vx = V.x - Hinge.x, Vz = V.z - Hinge.z, R = Math.hypot(Vx, Vz);
       for (let Index = 0; Index < Sides.length; Index++) {
-        const A = Sides[Index], B = Sides[(Index + 1) % Sides.length];
         // Quick reject: the circle misses the segment's span of distances from the hinge.
-        const Ra = Math.hypot(A.x - Hinge.x, A.z - Hinge.z), Rb = Math.hypot(B.x - Hinge.x, B.z - Hinge.z);
-        if (R > Math.max(Ra, Rb) + 1e-9) continue;
+        if (R > Far[Index] || R < Near[Index]) continue;
+        const A = Sides[Index], B = Sides[(Index + 1) % Sides.length];
         for (const X of CircleCrossings(R, A, B)) {
           const Xr = { x: X.x - Hinge.x, z: X.z - Hinge.z };
           // A jaw corner turns from V to X; an object corner meets a jaw side that turned from X to V.
@@ -359,6 +388,68 @@ export type CloseMode = "slide" | "first" | "push";
  */
 export function CloseOn(Slice: P2[], OpenDeg: number, Rules = SweepRules, Mode: CloseMode | boolean = "slide", Checked = true): CloseResult {
   const Kind: CloseMode = Mode === true ? "slide" : Mode === false ? "first" : Mode;
+  // THE CLOSING'S MEMO: CloseOn is pure (its result depends only on the slice, the open angle, the rules, the mode and
+  // Checked), and the planner closes the same slice again and again (the can of 2026-11-10: 33,341 closings of 21,578
+  // slices, 15 of its 16 s). The key holds every input bit for bit (CloseMemoKey); a repeat gets a copy of the first
+  // result and counts the first's work (SweepWork) again, so the best-effort pass's work budget is unchanged.
+  const Key = CloseMemoKey(Slice, OpenDeg, Rules, Kind, Checked);
+  const Hash = HashWords(Key);
+  const Bucket = CloseMemos.get(Hash);
+  const Found = Bucket?.find(Memo => SameWords(Memo.Key, Key));
+  if (Found) {
+    SweepWork.Pairs += Found.Pairs;
+    return CopyClose(Found.Result);
+  }
+  const Pairs = SweepWork.Pairs;
+  const Result = CloseOnUncached(Slice, OpenDeg, Rules, Kind, Checked);
+  if (CloseMemoWords + Key.length > CloseMemoMaxWords) { CloseMemos.clear(); CloseMemoWords = 0; }
+  const Memo = { Key, Result: CopyClose(Result), Pairs: SweepWork.Pairs - Pairs };
+  if (Bucket && CloseMemos.has(Hash)) Bucket.push(Memo); else CloseMemos.set(Hash, [Memo]);
+  CloseMemoWords += Key.length;
+  return Result;
+}
+// The memo's closings by key hash (a bucket: keys that share a hash), and the 32-bit words their keys hold; past
+// CloseMemoMaxWords (64 MB of keys) it starts again.
+type CloseMemo = { Key: Uint32Array; Result: CloseResult; Pairs: number };
+const CloseMemos = new Map<number, CloseMemo[]>();
+let CloseMemoWords = 0;
+const CloseMemoMaxWords = 16e6;
+const CloseModes: CloseMode[] = ["slide", "first", "push"];
+const SweepRuleNames = Object.keys(SweepRules) as (keyof typeof SweepRules)[];
+const RuleNumbers = (Rules: typeof SweepRules) => SweepRuleNames.flatMap(Name => {
+  const Value = Rules[Name] as number | number[];
+  return Array.isArray(Value) ? [Value.length, ...Value] : [Value];
+});
+// Every input of a closing as float64 bits (so -0 and 0, which atan2 tells apart, are different keys): the mode, Checked,
+// the open angle, every rule, then the slice's points in order.
+function CloseMemoKey(Slice: P2[], OpenDeg: number, Rules: typeof SweepRules, Kind: CloseMode, Checked: boolean): Uint32Array {
+  const Head = [CloseModes.indexOf(Kind), Checked ? 1 : 0, OpenDeg, ...RuleNumbers(Rules), Slice.length];
+  const Numbers = new Float64Array(Head.length + 2 * Slice.length);
+  Numbers.set(Head);
+  for (let Index = 0; Index < Slice.length; Index++) {
+    Numbers[Head.length + 2 * Index] = Slice[Index].x;
+    Numbers[Head.length + 2 * Index + 1] = Slice[Index].z;
+  }
+  return new Uint32Array(Numbers.buffer);
+}
+// FNV-1a over the key's words (the bucket then compares every word).
+function HashWords(Words: Uint32Array): number {
+  let Hash = 0x811c9dc5;
+  for (let Index = 0; Index < Words.length; Index++) Hash = Math.imul(Hash ^ Words[Index], 0x01000193);
+  return Hash >>> 0;
+}
+function SameWords(A: Uint32Array, B: Uint32Array): boolean {
+  if (A.length !== B.length) return false;
+  for (let Index = 0; Index < A.length; Index++) if (A[Index] !== B[Index]) return false;
+  return true;
+}
+// A closing's result with its own points and pushes, so no caller shares (or changes) another's.
+const CopyP2 = (P: P2): P2 => ({ x: P.x, z: P.z });
+const CopyTouch = (Touch: { Patch: P2[]; Push: P2 }) => ({ Patch: Touch.Patch.map(CopyP2), Push: CopyP2(Touch.Push) });
+function CopyClose(Result: CloseResult): CloseResult {
+  return Result.Contacts ? { ...Result, Contacts: { Jaw: CopyTouch(Result.Contacts.Jaw), Fixed: CopyTouch(Result.Contacts.Fixed) } } : { ...Result };
+}
+function CloseOnUncached(Slice: P2[], OpenDeg: number, Rules: typeof SweepRules, Kind: CloseMode, Checked: boolean): CloseResult {
   const Fail = (Code: CloseCode, Why: string, Extra: Partial<CloseResult> = {}): CloseResult =>
     ({ Ok: false, Code, ContactDeg: null, PushDeg: null, GripDeg: null, SlideCm: 0, Why, ...Extra });
   if (Slice.length < 3) return Fail("free", "it does not cross the jaws' plane");

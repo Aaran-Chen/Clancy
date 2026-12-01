@@ -11,7 +11,9 @@ const GetViewport = () => ({ Width: window.innerWidth, Height: window.innerHeigh
 // What the window keeps clear of while it is on screen (ClearOfRects): elements the page marks so, such as an AI step's
 // Approve and Block, which it covered at 1600 x 1000. Checked a few times a second; the saved place is unchanged, so
 // the window goes back there once they are gone.
-const KeepClearSelector = "[data-camera-keep-clear]";
+// In AI mode the whole panel column too (the AI card, its reply and route lines, Current Position and Motion): the window
+// stays over the 3D view, never on the AI column.
+const KeepClearSelector = "[data-camera-keep-clear], .dashboard-layout[data-mode='Ai'] .control-column";
 const KeepClearEveryMs = 300;
 
 export default function FloatingCameraWindow({ Expanded, OnExpandedChange, Actions, children }: WindowProps) {
@@ -98,20 +100,20 @@ export default function FloatingCameraWindow({ Expanded, OnExpandedChange, Actio
   };
   return createPortal(<section className={`robot-call camera-window ${Expanded ? "call-expanded" : ""} ${Minimized ? "call-minimized" : ""}`}
     aria-label="Live camera window" data-dragging={Dragging} style={{ left: Visible.X, top: Visible.Y, width: Minimized ? MinimizedCameraSize : Visible.Width, height: Minimized ? MinimizedCameraSize : Visible.Height }}>
-    {Minimized && <button className="camera-window-tile" type="button" aria-label="Restore Live Feed" aria-expanded={false} title="Live view. Click to restore or drag to move."
+    {Minimized && <button className="camera-window-tile" type="button" aria-label="Restore Live Feed" aria-expanded={false} data-tip="Live view, minimized. Click to restore it or drag to move it."
       onPointerDown={Event => Start(Event)} {...PointerHandlers} onKeyDown={MoveWithKeys}
       onClick={Event => { if (Event.detail && SuppressRestore.current) { SuppressRestore.current = false; return; }
         Finish(true); SetMinimized(false);
         const Next = RestoreCameraBounds(ClampCameraBounds(Bounds, GetViewport(), true), GetViewport()); SetBounds(Next); SaveCameraBounds(Next); }}>
       <Video size={21} /></button>}
     <header className="camera-window-header" hidden={Minimized}>
-      <div className="camera-window-drag" role="button" tabIndex={0} aria-label="Move camera window" title="Drag to move. Arrow keys fine-tune position; double-click to expand."
+      <div className="camera-window-drag" role="button" tabIndex={0} aria-label="Move camera window" data-tip="Drag to move the live view. Arrow keys fine-tune its position; double-click to expand it."
         onPointerDown={Event => Start(Event)} {...PointerHandlers} onDoubleClick={() => OnExpandedChange(!Expanded)}
         onKeyDown={MoveWithKeys}><div className="camera-window-title"><strong>Live view</strong></div></div>
       <div className="camera-window-actions">{Actions}<button type="button" aria-label={Expanded ? "Exit full screen live view" : "Full screen live view"}
-        title={Expanded ? "Exit full screen" : "Full screen"} aria-expanded={Expanded} onClick={() => OnExpandedChange(!Expanded)}>
+        data-tip={Expanded ? "Returns the live view to its floating window." : "Expands the live view to fill the window. Esc returns it."} aria-expanded={Expanded} onClick={() => OnExpandedChange(!Expanded)}>
         {Expanded ? <Minimize2 size={16} /> : <Expand size={16} />}</button>
-        <button type="button" aria-label="Minimize Live Feed" title="Minimize" aria-expanded={!Minimized}
+        <button type="button" aria-label="Minimize Live Feed" data-tip="Shrinks the live view to a small tile; click the tile to bring it back." aria-expanded={!Minimized}
           onClick={() => { Finish(true); if (Expanded) OnExpandedChange(false); SetMinimized(true);
             const Next = MinimizeCameraBounds(ClampCameraBounds(Bounds, GetViewport()), GetViewport()); SetBounds(Next); SaveCameraBounds(Next); }}>
           <Minus size={17} /></button></div>
@@ -119,7 +121,7 @@ export default function FloatingCameraWindow({ Expanded, OnExpandedChange, Actio
     <div className="camera-window-content" hidden={Minimized}>{children}</div>
     {!Expanded && !Minimized && ResizeEdges.filter(Edge => Edge !== "se").map(Edge => <div key={Edge} className={`camera-window-edge edge-${Edge}`}
       aria-hidden="true" onPointerDown={Event => Start(Event, Edge)} {...PointerHandlers} />)}
-    {!Expanded && !Minimized && <div className="camera-window-resize" role="button" tabIndex={0} aria-label="Resize camera window" title="Drag any edge or corner to resize. Arrow keys also work."
+    {!Expanded && !Minimized && <div className="camera-window-resize" role="button" tabIndex={0} aria-label="Resize camera window" data-tip="Drag any edge or corner to resize the live view. Arrow keys also work."
       onPointerDown={Event => Start(Event, "se")} {...PointerHandlers} onKeyDown={Event => {
         if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(Event.key)) return;
         Event.preventDefault(); const Step = Event.shiftKey ? 30 : 10;

@@ -507,7 +507,7 @@ input[type="range"] {
 
 .slider-context-menu {
   position: fixed;
-  z-index: 50;
+  z-index: 65; /* over the floating camera window (60) */
   display: grid;
   gap: 8px;
   width: 240px;
@@ -602,9 +602,6 @@ input[type="range"] {
 .cad-title { display: flex; align-items: center; gap: 9px; color: #d3e8e2; }
 .cad-title strong { font-size: 15px; letter-spacing: .1em; font-weight: 650; }
 .cad-title > span { border: 1px solid #425c59; border-radius: 2px; padding: 2px 5px; font-size: 9px; color: #90c2b5; letter-spacing: .12em; }
-.cad-alignment { padding: 0; border: 0; background: transparent; color: #c3a678; text-align: left; font-size: 11px; cursor: pointer; }
-.cad-alignment:hover { color: #f2d4a8; }
-.cad-alignment.recorded { color: #86bda9; }
 .cad-tools { position: absolute; top: 20px; right: 18px; display: flex; align-items: center; gap: 3px; padding: 5px; border: 1px solid #34414b; border-radius: 2px; background: #182128d9; backdrop-filter: blur(14px); z-index: 3; box-shadow: 0 6px 22px #0002; }
 .cad-tools button { display: grid; place-items: center; min-width: 34px; height: 32px; padding: 0 8px; border: 0; border-radius: 2px; background: transparent; font-size: 11px; color: #97a8b2; cursor: pointer; }
 .cad-tools button:hover, .cad-tools button.active { background: #30423f; color: #c1ece0; }
@@ -620,15 +617,6 @@ input[type="range"] {
 .cad-target-dot { background: #eabb6f; }
 .cad-help { font-size: 10px; color: #738895; line-height: 1.8; text-align: right; }
 .cad-help svg { vertical-align: -2px; margin-right: 3px; }
-.cad-measurements { position: absolute; inset: 0; pointer-events: none; }
-.cad-measurements span { position: absolute; top: 0; left: 0; padding: 6px 9px; border: 1px solid #66877e; background: #20302de8; border-radius: 2px; color: #d5f2e9; font-size: 12px; white-space: nowrap; box-shadow: 0 3px 14px #0004; }
-.cad-measurements small { display: block; text-align: center; font-size: 9px; color: #8dafa3; margin-top: 2px; }
-.cad-reference-card { position: absolute; right: 22px; bottom: 78px; max-width: 280px; padding: 18px; border: 1px solid #4b605e; border-radius: 2px; background: #1b272bdc; backdrop-filter: blur(20px); box-shadow: 0 12px 40px #0004; }
-.cad-reference-card > strong { color: #d3e7df; font-size: 13px; font-weight: 550; }
-.cad-reference-card p { font-size: 11px; color: #a3b4bd; line-height: 1.7; margin: 10px 0 14px; }
-.cad-reference-card button { display: flex; align-items: center; gap: 8px; padding: 10px 12px; width: 100%; border: 1px solid #659c89; border-radius: 2px; background: #497866; color: #e5f7ef; font-size: 11px; cursor: pointer; }
-.cad-reference-card button:disabled { opacity: .45; cursor: default; }
-.cad-reference-card small { display: block; color: #8fa3ac; font-size: 10px; line-height: 1.5; margin-top: 9px; }
 @media (max-width: 1450px) {
   .cad-tools { top: 108px; left: 18px; right: auto; max-width: calc(100% - 36px); flex-wrap: wrap; }
   .cad-footer { flex-direction: column; align-items: start; }
@@ -955,13 +943,14 @@ input[type="range"] {
   background: var(--surface-2);
 }
 
+/* Under the 56 px top bar, never over it: the top bar's Emergency stop stays visible and clickable. */
 .cal-overlay {
   position: fixed;
-  inset: 0;
+  inset: 56px 0 0 0;
   z-index: 70;
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding: 12px 24px;
   background: rgba(0, 0, 0, 0.6);
 }
 
@@ -969,7 +958,7 @@ input[type="range"] {
   display: grid;
   gap: 12px;
   width: min(820px, 100%);
-  max-height: calc(100vh - 48px);
+  max-height: calc(100vh - 56px - 24px);
   overflow: auto;
   padding: 20px;
   border: 1px solid var(--line-strong);
@@ -999,9 +988,13 @@ input[type="range"] {
   font-weight: 500;
 }
 
+/* The frozen frame keeps its shape and fits the window (clicks map through ImagePointer, whatever its size). */
 .cal-frame img {
   display: block;
-  width: 100%;
+  width: auto;
+  max-width: 100%;
+  max-height: max(220px, calc(100vh - 56px - 350px));
+  margin: 0 auto;
   border: 1px solid var(--line);
   border-radius: 2px;
   cursor: crosshair;
@@ -1207,6 +1200,72 @@ input[type="range"] {
 .ai-task-strip button:hover {
   color: var(--red);
   border-color: var(--red);
+}
+
+/* Queued messages (lib/QueuedMessages.ts): small chips under the task box, in the theme's own hairlines and violet. */
+.ai-queue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 16px;
+  min-width: 0;
+}
+
+.ai-queue-count,
+.ai-queue-sent {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0;
+}
+
+.ai-queue ul {
+  display: contents;
+  list-style: none;
+}
+
+.ai-queue-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 2px 2px 2px 8px;
+  color: var(--text);
+  border: 1px solid var(--hair-strong, var(--line-strong));
+  border-radius: 2px;
+  background: #9a6bff14;
+  font-size: 11px;
+}
+
+.ai-queue-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-queue-chip button {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  color: var(--muted);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.ai-queue-chip button:hover {
+  color: var(--sw-pink, var(--red));
+}
+
+.ai-queue-sent {
+  margin: 0 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ai-target-estimate {

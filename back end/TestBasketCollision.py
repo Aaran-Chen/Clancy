@@ -301,9 +301,10 @@ class BasketTests(Unittest.TestCase):
         Self.assertTrue(Bus.torque_enabled)
 
     def TestDriftOrConfigChangeStopsTheRoute(Self):
-        for Case in ("drift", "config", "torque", "feedback"):
+        for Case in ("drift", "far drift", "config", "torque", "feedback"):
             Controller, Bus, _, _ = Self.StagedController()
             if Case == "drift": Bus.position["wrist_roll"] += 30
+            if Case == "far drift": Bus.position["wrist_roll"] += 80
             if Case == "config": Controller.home_preset["shoulder_pan"] += 1
             if Case == "torque": Bus.torque_enabled = False
             if Case == "feedback":
@@ -320,6 +321,14 @@ class BasketTests(Unittest.TestCase):
                 Self.assertIsNone(Controller.MotionFault, Case)
                 Self.assertTrue(Controller.torque_enabled and Bus.torque_enabled, Case)
                 Self.assertIn("configuration", Controller.status, Case)
+            elif Case == "drift":
+                # 14 steps outside its checked envelope (the 16-step allowance included), within
+                # ROUTE_EXIT_HOLD_MARGIN_RAW: the route stops and the arm holds where it is, torque on, to be carried
+                # on from there (HoldRouteExit). It latched a fault and coasted every joint until 2026-11-10.
+                Self.assertIsNone(Controller.MotionFault, Case)
+                Self.assertTrue(Controller.torque_enabled and Bus.torque_enabled, Case)
+                Self.assertIsNotNone(Controller.RouteResume, Case)
+                Self.assertIn("wrist_roll left the checked basket route", Controller.status, Case)
             else:
                 Self.assertIsNotNone(Controller.MotionFault, Case)
             Self.assertFalse(any(S.command_raw is not None for S in Controller.servos.values()), Case)

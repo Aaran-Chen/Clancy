@@ -1,0 +1,6 @@
+{
+  "note": "The skill workspace box (SkillPolicy.CheckChunk): every goal's tool point must lie inside it, in the arm's own frame (cm; x across, y forward from the shoulder, z up; the desk is at z -2.3, WorkspaceFrame.json). A box per mount; 'default' for any other. It is the skill's own extra limit: the bridge's route checks (basket, body, floor, the other arm) still apply inside it.",
+  "default": {"x": [-32.0, 32.0], "y": [6.0, 42.0], "z": [-1.0, 35.0], "reach": 42.0},
+  "Right": {"x": [-32.0, 32.0], "y": [6.0, 42.0], "z": [-1.0, 35.0], "reach": 42.0},
+  "Left": {"x": [-32.0, 32.0], "y": [6.0, 42.0], "z": [-1.0, 35.0], "reach": 42.0}
+}

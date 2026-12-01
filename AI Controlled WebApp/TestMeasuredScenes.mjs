@@ -105,8 +105,12 @@ test('shelf steps close alone, then release clearance, then withdraw at the held
   assert.doesNotMatch(release, /withdraw/);
   assert.match(step(plan.Approach.Release, true, 0.4), /withdraw along the checked path/);
   assert.match(step(plan.Approach.Retreat, true, 0.4), /task_status "done"/);
-  assert.match(step(plan.Grasp, true, 0), /reply ask/);
-  assert.doesNotMatch(step(plan.Grasp, true, 0), /"motion_proposal"/);
+  // (Since bce831e, 2026-11-01, a miss is retried, not asked about: the jaws closed on nothing, so the step draws back to the
+  // PREGRASP POINT and the next check-in measures it again; this suite was not run since.)
+  const Missed = step(plan.Grasp, true, 0);
+  assert.match(Missed, /the jaws closed on nothing/);
+  assert.match(Missed, /draw straight back to the PREGRASP POINT: "motion_proposal":\{"target_cm":/);
+  assert.match(Missed, /Do not ask the user to move it/);
 });
 
 test('legacy desk replies and manual command payloads retain their contract', () => {

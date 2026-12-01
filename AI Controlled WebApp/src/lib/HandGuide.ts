@@ -68,8 +68,8 @@ export const FirstUseText = "Hand guiding: the shoulder, elbow and wrist carry t
   + "If anything goes wrong (a servo, the USB cable, the supply, heat) the whole arm goes limp, and so does the "
   + "Emergency stop: keep a hand on or under the arm while guiding. Hold here holds it where it is.\n\n"
   + "Keep this page open and the screen on: if it closes or sleeps for 3 s, the arm holds where it is.";
-export const CalibrateText = "Calibrate hand guiding (about 6 minutes): every joint sweeps slowly through a stretch of its "
-  + "range, checked against the basket and the cart first, then the roll and the gripper spin briefly. Keep clear of the "
+export const CalibrateText = "Calibrate hand guiding (about 2 minutes): the shoulder, elbow and wrist sweep slowly through a stretch of their "
+  + "range, checked against the basket and the cart first. The wrist roll and the gripper stay still and keep their old calibration. Keep clear of the "
   + "arm, with a hand ready. Stop and hold ends it holding where it is.";
 
 /** The Motion panel's hand-guide button for this state: what it says, what it sends, and why it is disabled. */
@@ -84,7 +84,7 @@ export function HandGuideButton(View: HandGuideView, Context: HandGuideContext):
   }
   const Calibrate = !View.Calibrated;
   const Base = Calibrate
-    ? { Label: "Calibrate guiding", Title: "Calibrate hand guiding (about 6 min) before its first use", Confirm: CalibrateText,
+    ? { Label: "Calibrate guiding", Title: "Calibrate hand guiding (about 2 min) before its first use", Confirm: CalibrateText,
         Command: { type: "hand_guide_calibrate", explicit: true } }
     : { Label: "Hand guide", Title: "Move the arm by hand: it carries its own weight; faults make it go limp", Confirm: FirstUseText,
         Command: { type: "hand_guide", enable: true, explicit: true } };
@@ -143,7 +143,7 @@ export function HandGuideExitNote(Previous: HandGuideExit | null, Next: HandGuid
 
 /** Whether a command must wait while hand guiding or its calibration runs (the bridge refuses them too). */
 export function BlockedWhileGuiding(Command: string): boolean {
-  return ["send_ik", "move_servo", "go_home", "set_home", "set_servo_limits", "set_gui_angle", "set_target"].includes(Command);
+  return ["send_ik", "move_servo", "go_home", "set_home", "set_servo_limits", "set_gui_angle", "set_target", "bottle_demo"].includes(Command);
 }
 
 /** Whether a bridge refusal says hand guiding needs calibrating (again): its calibration is missing, from another version,

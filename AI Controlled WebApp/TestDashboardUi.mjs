@@ -24,6 +24,8 @@ await Page.route("**/ollama/**", async Route => {
   if (Url.pathname.endsWith("/ps")) return Route.fulfill({ json: { models: [{ name: "DashboardTest", context_length: 32768 }] } });
   if (Url.pathname.endsWith("/api/chat")) {
     const Body = Route.request().postDataJSON();
+    // The check-in prefix warm-up (App.tsx warmAiPromptPrefix): one token, its reply thrown away; not a model ask.
+    if (Body.options?.num_predict === 1 && Body.messages.at(-1)?.role === "assistant") return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "length" } });
     // The page's warm-up: no messages, so Ollama only loads the model.
     if (Body.messages.length === 0) {
       Preloads.push(Body);

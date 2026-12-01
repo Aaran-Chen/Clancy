@@ -5,6 +5,12 @@ import { test as Test } from 'node:test';
 import Assert from 'node:assert/strict';
 import Path from 'node:path';
 import { fileURLToPath as FilePath } from 'node:url';
+// (2026-11-07: the arm wears the soft gripper since b6329b9. This suite's arm states and targets were recorded and measured
+// with the stock jaws (2026-09-29), its reach numbers the stock tool point's: the app is bundled on that geometry,
+// UiTestLib.mjs StockGripper, 11496b1's CAD, collision and gripper files and GripperProfiles.stock.)
+// (And on the CAD alignment its recorded servo steps were read through, v4: UiTestLib.mjs RecordedAlignment, since d2bbaa3,
+// Aaran 2026-11-10, alignment v6.)
+import { RecordedAlignment, StockGripper } from './UiTestLib.mjs';
 
 // The AI target snap (src/lib/AiTargetSnap.ts): an AI target the arm cannot
 // reach exactly moves to the nearest one it can, within caps, the way the
@@ -26,8 +32,8 @@ const AppBundle = await Build({ stdin: { contents: ReadFile(Path.join(Root, 'src
   + '\nexport { currentAngles, forwardKinematics, wristPitchFromAngles, solveIkPreview, mirrorDisplayPoint, modelPointFromDisplayPoint, IK_JOINTS,'
   + ' HOME_MODEL_TARGET_CM, GetIkAngleLimits, rawFromAngle } from "./lib/robotModel";'
   + '\nexport { BuildGraspGuard, TaskObjectReachability } from "./lib/AiMeasurements";'
-  + '\nexport { GraspPlanKey, GraspRules } from "./lib/GraspPlan";',
-  resolveDir: Path.join(Root, 'src'), loader: 'tsx' }, bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.css': 'empty' }, logLevel: 'error' });
+  + '\nexport { GraspGuardReason, GraspPlanKey, GraspRules } from "./lib/GraspPlan";',
+  resolveDir: Path.join(Root, 'src'), loader: 'tsx' }, bundle: true, platform: 'node', format: 'cjs', write: false, loader: { '.css': 'empty' }, plugins: [RecordedAlignment, StockGripper], logLevel: 'error' });
 globalThis.window ??= { location: { hostname: 'localhost' } };
 const AppModule = { exports: {} };
 new Function('require', 'module', 'exports', AppBundle.outputFiles[0].text)(CreateRequire(import.meta.url), AppModule, AppModule.exports);
@@ -91,28 +97,31 @@ Test('16:10: an unreachable -90 wrist becomes the nearest pitch the IK reaches s
   }
 });
 
-Test('a descent onto an [UNRELIABLE] object is refused, never snapped, whether or not it is the task object', () => {
+Test('a descent onto an [UNRELIABLE] object is not refused by the snap: it returns a target and the validator warns, whether or not it is the task object', () => {
   // 16:10: the target sat on the small black object; the task noun "thingon" matched nothing.
+  // 2026-11-08: an [UNRELIABLE] measurement is a camera estimate: a warning on the approval card, the human decides.
   const Black = Propose(S1610, { x: 4.2, y: 32.5, z: 1.0 }, -90, { Unreliable: [BlackObject] });
-  Assert.equal(Black.Snap.Kind, 'refused');
-  Assert.equal(Black.Snap.Code, 'unreliable');
-  Assert.match(Black.Snap.Text, /\[UNRELIABLE\] small black object measurement.*hover at Z 2\.9 or higher/);
-  Assert.equal(Black.Snap.Nearest, null);
-  Assert.equal(Black.Validation.possible, false);
-  // Listed once: the validator added the snap's text again, and the 16:10 replay's feedback gave it twice.
-  Assert.deepEqual(Black.Validation.issues.filter(Issue => /UNRELIABLE/.test(Issue)), [Black.Snap.Text], Black.Validation.issues.join(' | '));
-  Assert.equal(Black.Motion.target, Black.Motion.requestedTarget, 'The request is kept as asked');
+  Assert.notEqual(Black.Snap.Kind, 'refused', JSON.stringify(Black.Snap));
+  Assert.ok(Black.Snap.Target, JSON.stringify(Black.Snap));
+  Assert.equal(Black.Validation.possible, true, Black.Validation.issues.join(' | '));
+  // Listed once, as a warning (the 16:10 replay's feedback once gave it twice).
+  const BlackWarnings = Black.Validation.warnings.filter(Warning => /UNRELIABLE/.test(Warning));
+  Assert.equal(BlackWarnings.length, 1, Black.Validation.warnings.join(' | '));
+  Assert.match(BlackWarnings[0], /\[UNRELIABLE\] small black object measurement.*hover at Z 2\.9 or higher/);
+  Assert.ok(!Black.Validation.issues.some(Issue => /UNRELIABLE/.test(Issue)), Black.Validation.issues.join(' | '));
   // 16:05: the same for the USB drive the model aimed at.
   const Usb = Propose(S1605, { x: 4.1, y: 32.3, z: -0.4 }, -90, { Unreliable: [UsbDrive] });
-  Assert.equal(Usb.Snap.Code, 'unreliable');
-  Assert.match(Usb.Snap.Text, /USB drive/);
-  // A hover above it is snapped like any other target.
+  Assert.notEqual(Usb.Snap.Kind, 'refused', JSON.stringify(Usb.Snap));
+  Assert.ok(Usb.Snap.Target, JSON.stringify(Usb.Snap));
+  Assert.equal(Usb.Validation.possible, true, Usb.Validation.issues.join(' | '));
+  Assert.match(Usb.Validation.warnings.join(' | '), /UNRELIABLE.*USB drive/);
+  // A hover above it is snapped like any other target, with nothing to warn about.
   const Hover = Propose(S1610, { x: 4.2, y: 32.5, z: 4.0 }, -90, { Unreliable: [BlackObject] });
   Assert.notEqual(Hover.Snap.Kind, 'refused', JSON.stringify(Hover.Snap));
-  Assert.deepEqual(Hover.Validation.issues, []);
+  Assert.deepEqual([Hover.Validation.issues, Hover.Validation.warnings], [[], []]);
 });
 
-Test('in a grasp task a descent onto the task object\'s centre is refused "grasp", never snapped; the GRASP PLAN\'s own points are exact', () => {
+Test('in a grasp task a descent onto the task object\'s centre is not refused by the snap, the validator warns; the GRASP PLAN\'s own points are exact', () => {
   // The tip is the fixed jaw's inner pad (lib/GraspPlan.ts): at the centre the fixed finger is inside the object.
   const Open = Snapshot({ ...Home, gripper: 1922 });
   const Usb = { label: 'usb drive', x: 4.3, y: 32.9, z: -2.5, topZ: -0.4, heightCm: 2.1, sizeCm: [1.7, 1.8], depthMeasured: true, extrapolated: false,
@@ -127,13 +136,28 @@ Test('in a grasp task a descent onto the task object\'s centre is refused "grasp
     const Motion = App.ParseResponse(Reply({ target_cm: Target, wrist_pitch_degrees: Wrist }), TipOf(Servos), Servos).motion;
     return App.SnapAiTarget(App.SnapInput({ ...Motion, guard: Guard }, Servos, 'up', undefined, []));
   };
+  // 2026-11-08: a request into a measured object is a camera estimate, not a sure collision: the snap returns a target
+  // and the validator puts the grasp guard's reason in the warnings on the approval card (never a refusal).
   for (const Wrist of [Plan.Pitch, -90]) {
-    const Centre = Snap({ x: Usb.x, y: Usb.y, z: Plan.Grasp.z }, Wrist);
-    Assert.equal(Centre.Kind, 'refused', `wrist ${Wrist}: ${JSON.stringify(Centre.Kind)}`);
-    Assert.equal(Centre.Code, 'grasp');
-    // Into the object at the plan's wrist; at -90, below its top at a wrist the plan never checked.
-    Assert.match(Centre.Text, Wrist === -90 ? /checked only at wrist -52\.8 deg/ : /FIXED finger.*usb drive/);
-    Assert.match(Centre.Text, /use the GRASP PLAN: hover point X 6\.9, Y 31\.7, Z 4\.6 \(wrist -49\.7\)/);
+    const Motion = App.ParseResponse(Reply({ target_cm: { x: Usb.x, y: Usb.y, z: Plan.Grasp.z }, wrist_pitch_degrees: Wrist }), TipOf(Open), Open).motion;
+    const Guarded = { ...Motion, guard: Guard };
+    const Centre = App.SnapAiTarget(App.SnapInput(Guarded, Open, 'up', undefined, []));
+    Assert.notEqual(Centre.Kind, 'refused', `wrist ${Wrist}: ${JSON.stringify(Centre)}`);
+    Assert.ok(Centre.Target, `wrist ${Wrist}`);
+    const Checked = App.Validate(App.ApplySnap(Guarded, Centre), 'up', Open, [], undefined, null, Guard);
+    Assert.equal(Checked.possible, true, `wrist ${Wrist}: ${Checked.issues.join(' | ')}`);
+    const Why = Checked.warnings.join(' | ');
+    // Into the object at the plan's wrist (at -90 the snap flattens the wrist the arm cannot hold there, and that pose
+    // is into it too).
+    Assert.match(Why, /FIXED finger.*usb drive/, `wrist ${Wrist} (snapped ${Centre.Kind} to ${Centre.Target.wristPitch}): ${Why}`);
+    // X 6.6, Y 31.8 since 26d75ef (Aaran 2026-11-10: fixed-jaw gap 1.0 -> 0.7, grasp a little closer; X 6.9, Y 31.7 before),
+    // wrist -48.1 since 31cc857 (Aaran 2026-11-11: wrist presets, the search nearest the preset's pitch; -49.9 at the 0.7 gap alone).
+    Assert.match(Why, /use the GRASP PLAN: hover point X 6\.6, Y 31\.8, Z 4\.6 \(wrist -48\.1\)/);
+    // The guard's own reason for the request as asked: at -90, below its top at a wrist the plan never checked.
+    const Asked = Motion.requestedTarget;
+    const AskedReason = App.GraspGuardReason(Asked, App.solveIkPreview(Asked, 'up', Open).angles, App.currentAngles(Open), Asked.z - Motion.anchor.z, Guard);
+    // (The plan's grasp wrist: -48.1 since 31cc857, wrist presets; -52.8 before, at the 1.0 cm gap.)
+    Assert.match(AskedReason ?? '', Wrist === -90 ? /checked only at wrist -48\.1 deg/ : /FIXED finger.*usb drive/, `wrist ${Wrist}: ${AskedReason}`);
   }
   Assert.equal(Snap(Plan.Hover, Plan.HoverPitch).Kind, 'exact');
   const AtHover = structuredClone(Open);

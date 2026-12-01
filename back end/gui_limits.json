@@ -31,8 +31,8 @@
       "arc_inverted": true
     },
     "gripper": {
-      "min": 642,
-      "max": 2242,
+      "min": 595,
+      "max": 1995,
       "arc_inverted": false
     }
   }

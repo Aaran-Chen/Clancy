@@ -86,7 +86,7 @@ function AssertBesidePointer(State, X, Y) {
 try {
   await Page.goto(Server.Url, { waitUntil: "domcontentloaded" });
   await Page.getByRole("button", { name: "Settings", exact: true }).click();
-  await Page.getByRole("button", { name: "Calibrate", exact: true }).click();
+  await Page.getByRole("button", { name: "Calibrate camera", exact: true }).click();
   await Page.getByRole("button", { name: "Check marker", exact: true }).click();
   const Image = Page.getByAltText("Click the red tape on the gripper tip");
   await Image.waitFor();
@@ -147,6 +147,7 @@ try {
   await Page.waitForFunction(() => !document.querySelector(".hover-loupe[data-visible='true']"));
 
   // The frozen manual frame is a mirrored capture shown flipped back: the magnifier and the probe click agree.
+  await Page.getByRole("tab", { name: "Manual", exact: true }).click(); // the calibration panel shows one method at a time
   const Frozen = Page.getByAltText("Frozen camera frame: click the gripper tip");
   // The fake webcam may still be starting when the panel opened: refreeze until a frame exists.
   for (let Attempt = 0; Attempt < 40 && !(await Frozen.count()); Attempt += 1) {

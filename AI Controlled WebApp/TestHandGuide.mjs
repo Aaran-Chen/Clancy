@@ -39,7 +39,7 @@ Test("one button: Calibrate guiding, Stop calibration, Hand guide, Hold here", (
   let Button = Guide.HandGuideButton(Uncalibrated, Ready);
   Assert.equal(Button.Label, "Calibrate guiding");
   Assert.deepEqual(Button.Command, { type: "hand_guide_calibrate", explicit: true });
-  Assert.match(Button.Confirm, /about 6 minutes/);
+  Assert.match(Button.Confirm, /about 2 minutes/);
   Button = Guide.HandGuideButton(Guide.ReadHandGuide({ hand_guide_version: "guide-v1", hand_guide: { version: "guide-v1", calibrating: true, progress: 0.4 } }), Ready);
   Assert.equal(Button.Label, "Stop calibration");
   Assert.deepEqual(Button.Command, { type: "hand_guide_calibrate", enable: false });
@@ -119,8 +119,9 @@ Test("App.tsx wires it: the heartbeat, the gate, AI mode, the button and both em
   Assert.match(App, /setAiStatus\("Not started: hand guiding is on"\)/);
   Assert.match(App, /onClick=\{\(\) => PressHandGuide\(GuideButton\)\}/);
   Assert.equal((App.match(/\{EmergencyStopLabel\(HandGuideState\)\}/g) ?? []).length, 2, "every emergency stop says the arm drops");
-  Assert.match(App, /const CoastDrops = torque \? CoastWarning\(HandGuideState\) : null/);
-  Assert.match(App, /aria-label=\{CoastDrops \? "Coast" : undefined\} title=\{CoastDrops\?\.Title\}/, "Coast keeps its name, says it drops the arm");
+  // Only while the right arm is in the Motion switch's scope and Coast is the button's meaning (two arms, 2026-11-17).
+  Assert.match(App, /const CoastDrops = ScopeHasPrimary && ScopeHolding && torque \? CoastWarning\(HandGuideState\) : null/);
+  Assert.match(App, /aria-label=\{CoastDrops \? "Coast" : undefined\} data-tip=\{CoastDrops\?\.Title \?\?/, "Coast keeps its name, says it drops the arm");
   Assert.match(App, /sessionStorage\.getItem\(FirstUseKey\)/);
   Assert.match(App, /State: HandGuideState\.On \? "GUIDE"/);
   Assert.doesNotMatch(App.slice(App.indexOf("const PressHandGuide"), App.indexOf("const StopAndHold")), /ThisPc/, "any device");

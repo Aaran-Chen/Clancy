@@ -108,8 +108,9 @@ export function SnapAiTarget(Input: SnapInput, Rules: AiSnapRules = SnapRules, E
   const TaskFloor = FloorOf(Input);
   const Floor = AiTableFloorReason(Requested, Requested.z - Input.Anchor.z, TaskFloor);
   if (Floor) return Refuse("floor", Floor);
-  const Unreliable = UnreliableReason(Requested, Input);
-  if (Unreliable) return Refuse("unreliable", Unreliable);
+  // A target onto an [UNRELIABLE] measurement, or into a measured object, is a camera estimate, not a sure collision: the
+  // page warns on the approval card (validateAiMotionProposal) and the human decides (Aaran, 2026-11-08). Only the
+  // floor, the basket and what the arm cannot reach are refused here.
   const Blocked = BasketTargetReason(Requested);
   if (Blocked) return Refuse("blocked", `${Blocked}.`);
 
@@ -119,11 +120,9 @@ export function SnapAiTarget(Input: SnapInput, Rules: AiSnapRules = SnapRules, E
   const CurrentGap = GripperFloorGap(CurrentAngles, TaskFloor);
   const FloorAllows = (Target: TargetPose, Links: ReturnType<typeof CadForward>["Links"]) =>
     AiJawFloorAllows(Target, GripperFloorGapOfLinks(Links, TaskFloor), CurrentGap);
-  // The searches also hold every pose they try to the grasp guard's cheap pose
-  // rules; the request itself passed the full guard below before any search.
-  const GuardPose = GuardPoseCheck(Input.Grasp ?? null, CurrentAngles);
-  const JawAllows = (Target: TargetPose, Links: ReturnType<typeof CadForward>["Links"]) =>
-    FloorAllows(Target, Links) && (!GuardPose || GuardPose(Target, Links));
+  // The searches hold every pose they try to the floor only: the grasp guard's measured-object rules warn, they do not
+  // narrow the search (a snapped target near a measured object is shown with its warning).
+  const JawAllows = (Target: TargetPose, Links: ReturnType<typeof CadForward>["Links"]) => FloorAllows(Target, Links);
   const Finish = (Kind: "exact" | "pitch" | "position", Target: TargetPose, Reason: SnapReason | null): SnapResult => {
     const Problem = PostCheck(Target, Input, Limits);
     if (Problem) return Refuse("post-check", `The app's nearest target failed its own check: ${Problem}`, null, Reason);
@@ -133,11 +132,7 @@ export function SnapAiTarget(Input: SnapInput, Rules: AiSnapRules = SnapRules, E
 
   // Exact: the IK converges on the request as it is, clear of the floor.
   const Exact = solveIkPreview(Requested, Input.ElbowMode, Input.Servos, Inset);
-  // Refused, never moved: a request that brings the gripper into a measured
-  // object (above all the fixed jaw onto the task object) at the IK's closest
-  // pose. Moving it a few cm would "rescue" exactly the descent it guards against.
-  const Grasped = Input.Grasp ? GraspGuardReason(Requested, Exact.angles, CurrentAngles, Requested.z - Input.Anchor.z, Input.Grasp) : null;
-  if (Grasped) return Refuse("grasp", Grasped);
+  // A request into a measured object is not refused here (it was until 2026-11-08): the page warns on the approval card.
   if (PreviewConverges(Exact, Requested.wristPitch) && FloorAllows(Requested, CadForward(Exact.angles).Links)) return Finish("exact", Requested, null);
   if (ExactOnly) return Refuse("timeout", SnapTimeoutText);
 
@@ -169,7 +164,7 @@ export function SnapAiTarget(Input: SnapInput, Rules: AiSnapRules = SnapRules, E
     SameBasketSide: true, RimZ: BasketBounds[1].z,
     PitchWindowDeg: Rules.MaxPitchChangeDeg,
     MaxXYCm: Descent ? Rules.DescentMaxXYCm : null,
-    PoseAllowed: (_Angles, Target, Links) => JawAllows(Target, Links) && !UnreliableReason(Target, Input),
+    PoseAllowed: (_Angles, Target, Links) => JawAllows(Target, Links),
   };
   const Context = { Servos: Input.Servos, ElbowMode: Input.ElbowMode, Limits: Input.Limits ?? undefined };
   // The wrist a preference (WristOnlyMaxChangeDeg the whole turn): the tip searched around the pitch whose pose
@@ -238,9 +233,7 @@ function PostCheck(Target: TargetPose, Input: SnapInput, Limits: IkAngleLimits):
   if (!Preview.reachable) return Preview.collisionReason ?? "the IK does not reach it";
   return AiTableFloorReason(Target, Target.z - Input.Anchor.z, FloorOf(Input))
     ?? AiJawFloorReason(Target, Preview.angles, currentAngles(Input.Servos), FloorOf(Input))
-    ?? UnreliableReason(Target, Input)
-    ?? (OverBasket(Target) !== OverBasket(Input.Requested) ? "it is on the other side of the basket rim" : null)
-    ?? GraspGuardReason(Target, Preview.angles, currentAngles(Input.Servos), Target.z - Input.Anchor.z, Input.Grasp ?? null);
+    ?? (OverBasket(Target) !== OverBasket(Input.Requested) ? "it is on the other side of the basket rim" : null);
 }
 
 function DescribeNearest(Target: TargetPose, Requested: TargetPose, Descent: boolean, Rules: AiSnapRules): SnapNearest {

@@ -103,6 +103,22 @@ export function OriginRefusal(Headers: Headers): string | null {
   return null;
 }
 
+// Aaran 2026-11-21 ("i dont want a remote password, nobody els is using this"): a device on his own Wi-Fi or tailnet
+// is let in like one that gave the password (back end/RemoteAccess.py IsTrustedNetwork, the same ranges). Rule 1 still
+// applies first, a proxied request is never trusted, PC-only routes stay PC-only. SO101_TRUST_NETWORK=0 turns it off.
+export function IsTrustedNetwork(Client: string | undefined, Headers: Headers): boolean {
+  if (process.env.SO101_TRUST_NETWORK === "0" || ProxyHeaders.some(Name => Headers[Name] !== undefined)) return false;
+  let Address = String(Client ?? "").toLowerCase();
+  if (Address.startsWith("::ffff:")) Address = Address.slice(7);
+  const V4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(Address);
+  if (V4) {
+    const [A, B] = [Number(V4[1]), Number(V4[2])];
+    return A === 10 || (A === 172 && B >= 16 && B <= 31) || (A === 192 && B === 168) || (A === 169 && B === 254)
+      || (A === 100 && B >= 64 && B <= 127);
+  }
+  return /^(fd7a:115c:a1e0:|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)/.test(Address);
+}
+
 // Rule 2: this PC itself, asking by a loopback name, not through a proxy.
 export function IsLocal(Client: string | undefined, Headers: Headers): boolean {
   return IsLoopbackClient(Client) && IsLoopbackName(HostName(Header(Headers, "host")))
@@ -296,6 +312,7 @@ export function RemoteAccessMiddleware(BackendRoot: string, AppRoot = Path.resol
     const Problem = OriginRefusal(Headers);
     if (Problem) { Note("refused", Client, "cross_site", `${Where}: ${Problem}`); Refuse(Response, "cross_site", Problem); return; }
     if (Local) { Next(); return; }
+    if (IsTrustedNetwork(Client, Headers)) { Next(); return; }
     void CheckPassword(Candidate, Client, PasswordPath(BackendRoot)).then(([Ok, Code]) => {
       if (!Ok) { Note("refused", Client, Code!, Where); Refuse(Response, Code!); return; }
       Note("let in", Client, "password", Where);

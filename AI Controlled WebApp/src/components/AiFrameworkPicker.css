@@ -1,0 +1,53 @@
+/* The AI tab's framework picker (AiFrameworkPicker.tsx): a compact pill in the task box's grid (.ai-input-row), on its
+   own line under the box; when the column is short (--fit-tight, before anything would scale down) it moves beside the
+   box instead, so it costs no height. Its menu is fixed to it. */
+.ai-input-row .ai-framework-picker { display: flex; grid-column: 1 / -1; grid-row: 2; min-width: 0; }
+.ai-framework-pill {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; height: 24px; padding: 0 8px;
+  color: var(--muted); border: 1px solid var(--line-strong, #ffffff24); border-radius: var(--radius-sm, 2px);
+  background: transparent; font: inherit; font-size: 11px; cursor: pointer;
+}
+@container panel-column style(--fit-tight: 1) {
+  .dashboard-app .dashboard-layout .ai-panel .ai-input-row { grid-template-columns: minmax(0, 1fr) auto 32px 32px; }
+  .dashboard-app .dashboard-layout .ai-panel .ai-input-row .ai-framework-picker { grid-column: 2; grid-row: 1; max-width: 170px; }
+  .dashboard-app .dashboard-layout .ai-panel .ai-framework-pill { height: 32px; }
+  .dashboard-app .dashboard-layout .ai-panel .ai-framework-sub { display: none; }
+  .dashboard-app .dashboard-layout .ai-panel .ai-framework-pill .ai-framework-tag { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
+.ai-framework-pill:hover { color: var(--text); background: var(--surface-hover, #292e37); }
+.ai-framework-pill:focus-visible { outline: none; border-color: var(--lamp, var(--accent)); box-shadow: 0 0 0 3px var(--lamp-wash, #a2c7fa0b); }
+.ai-framework-pill[aria-expanded="true"] { color: var(--text); border-color: var(--lamp-line, var(--accent)); }
+.ai-framework-pill svg { flex: none; }
+.ai-framework-name { flex: none; color: var(--text); font-weight: 600; white-space: nowrap; }
+.ai-framework-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.ai-framework-tag {
+  flex: none; padding: 0 5px; margin-left: 6px; border: 1px solid currentColor; border-radius: var(--radius-sm, 2px);
+  font-size: 11px; font-weight: 500; line-height: 14px; white-space: nowrap;
+}
+.ai-framework-pill .ai-framework-tag { margin-left: 0; }
+.ai-framework-tag.warn { color: var(--caution, #e6c587); }
+.ai-framework-tag.info { color: var(--lamp, var(--accent)); }
+.ai-framework-tag.ok { color: var(--go, #99d6b6); }
+
+.ai-framework-menu {
+  position: fixed; z-index: 220; /* over the floating camera window (210) */ display: flex; flex-direction: column; gap: 2px; padding: 4px;
+  border: 1px solid var(--line-strong, #ffffff24); border-radius: var(--radius, 2px);
+  background: var(--surface-2, #20242c); box-shadow: 0 12px 40px #0008;
+}
+.ai-framework-option {
+  display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 6px; align-items: start; width: 100%; padding: 7px 8px;
+  color: var(--text); border: 0; border-radius: var(--radius-sm, 2px); background: transparent; font: inherit; text-align: left; cursor: pointer;
+}
+.ai-framework-option:hover, .ai-framework-option:focus-visible { outline: none; background: var(--surface-hover, #292e37); }
+.ai-framework-option[aria-checked="true"] b { color: var(--lamp, var(--accent)); }
+.ai-framework-check { display: flex; padding-top: 1px; color: var(--lamp, var(--accent)); }
+.ai-framework-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ai-framework-copy b { display: flex; align-items: center; font-size: 12px; font-weight: 600; }
+.ai-framework-copy small { color: var(--muted); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
+.ai-framework-foot { margin: 2px 0 0; padding: 6px 8px 4px; border-top: 1px solid var(--line, #ffffff10); color: var(--dim); font-size: 11px; line-height: 1.4; }
+.ai-framework-link { padding: 0; color: var(--lamp, var(--accent)); border: 0; background: none; font: inherit; text-decoration: underline; cursor: pointer; }
+/* Auto-approve (App.tsx): its own line under the task box. */
+.ai-panel .ai-auto-approve { display: flex; align-items: center; gap: 8px; margin: 2px 0 6px; color: var(--muted);
+  font-size: 12px; cursor: pointer; user-select: none; }
+.ai-panel .ai-auto-approve input[type="checkbox"] { width: 14px; height: 14px; min-width: 0; padding: 0; margin: 0;
+  flex: none; accent-color: var(--lamp, var(--accent)); }

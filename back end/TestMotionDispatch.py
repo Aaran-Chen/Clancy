@@ -91,6 +91,61 @@ class MotionDispatchTests(Unittest.TestCase):
                         break
                 Self.assertTrue(Finished, "both models must finish")
 
+    def TestANewMoveDuringAHoldCorrectionKeepsTheParkedJointsGoals(Self):
+        """2026-11-11 16:10: a send_ik arrived while the lift streamed a hold correction and the pan, elbow and wrist were
+        parked a few steps off their goals, which their position holds held against the load. HoldIfNearlyThere stopped
+        the motion with StopMotion, which re-held every joint where it stood: the parked joints lost those offsets, sagged
+        8 and 4 steps while the move planned, and it was refused ("Arm moved during planning"). Now only the streaming
+        joint stops, held at its target; the parked joints keep their goals and the move starts.
+
+        The servos here rest, in position mode, as far off their goal as they are now (the load against their P term):
+        a goal moved to where a joint stands lets it sag that far again."""
+        from feetech_simple import OperatingMode
+        from TestFlyByRoutes import FlyByRouteTests, JitterStartRaw, JitterGoalRaw
+        Controller, Bus = FlyByRouteTests.PlaceRaw(Bridge.DefaultMotionSpeedPercent, JitterGoalRaw)
+        Off = {"shoulder_pan": 9, "shoulder_lift": 16, "elbow_flex": -9, "wrist_flex": 9, "wrist_roll": 0, "gripper": 0}
+        with Controller.lock:
+            for Name, Joint in Controller.servos.items():
+                Joint.Holding = True
+                Joint.target_raw = JitterGoalRaw[Name]
+                Controller._stop_slider_velocity_locked(Joint, hold_target=True)
+                Bus.position[Name] = (JitterGoalRaw[Name] + Off[Name]) % 4096
+        Controller.refresh()  # the lift, 16 off (past the tolerance), re-arms; the others are parked within it
+        Lift = Controller.servos["shoulder_lift"]
+        Self.assertIsNotNone(Lift.command_raw)
+        Self.assertEqual(Bus.reg("shoulder_lift", "Operating_Mode"), OperatingMode.VELOCITY.value)
+        Parked = [Name for Name in Bridge.MOTOR_NAMES if Name != "shoulder_lift"]
+        Self.assertTrue(all(Controller.servos[Name].command_raw is None for Name in Parked))
+        Goals = {Name: Bus.reg(Name, "Goal_Position") for Name in Parked}
+        Self.assertEqual(Goals, {Name: JitterGoalRaw[Name] for Name in Parked})
+        Plan = Controller.PlanIkRoute
+        Before, Planning = len(Bus.writes), {}
+
+        def PlanWhileSagging(*Arguments, **Options):
+            # As the move plans (HoldIfNearlyThere has run): the goals written since the send, and where they stand.
+            Planning["Writes"] = [Write for Write in Bus.writes[Before:] if Write[0] == "Goal_Position"]
+            Planning["Goals"] = {Name: Bus.reg(Name, "Goal_Position") for Name in Bridge.MOTOR_NAMES}
+            Planning["Holding"] = {Name: Joint.Holding for Name, Joint in Controller.servos.items()}
+            Path = Plan(*Arguments, **Options)
+            for Name in Bridge.MOTOR_NAMES:
+                if Bus.reg(Name, "Operating_Mode") == OperatingMode.POSITION.value:
+                    Bus.position[Name] = (Bus.reg(Name, "Goal_Position") + Off[Name]) % 4096
+            return Path
+        Angles = {Name: Controller._ik_angle_from_raw(Controller.servos[Name], JitterStartRaw[Name]) for Name in Bridge.MOTOR_NAMES}
+        Target = {**Bridge.forward_tip_position(Controller.arm_geometry, Angles),
+                  "wrist_pitch": Bridge.wrist_tip_pitch_degrees(Controller.arm_geometry, Angles)}
+        with Patch.object(Controller, "PlanIkRoute", PlanWhileSagging):
+            Ok, Message = Controller.send_ik(Target=Target)
+        Self.assertTrue(Ok, Message)
+        Self.assertNotIn("moved during planning", Message)
+        Self.assertIsNotNone(Controller.MotionRoute)
+        # The stop wrote the lift's goal alone, at its target; the parked joints kept theirs, and their Holding.
+        Self.assertEqual({Name for _, Name, _ in Planning["Writes"]}, {"shoulder_lift"})
+        Self.assertEqual(Planning["Goals"], dict(JitterGoalRaw))
+        Self.assertTrue(all(Planning["Holding"].values()), Planning["Holding"])
+        for Name in Parked:
+            Self.assertEqual(Controller.MotionRoute["Start"][Name], (JitterGoalRaw[Name] + Off[Name]) % 4096, Name)
+
 
 def load_tests(Loader, Tests, Pattern):
     Prefixed = Unittest.TestLoader()

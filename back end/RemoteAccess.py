@@ -175,6 +175,26 @@ def IsLocal(Client: str | None, Headers: dict[str, str]) -> bool:
             and not any(Name in Headers for Name in ProxyHeaders))
 
 
+TrustedNetworks = tuple(ipaddress.ip_network(Net) for Net in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",   # home LAN, link-local
+    "100.64.0.0/10", "fd7a:115c:a1e0::/48",                             # Tailscale
+    "fc00::/7", "fe80::/10"))                                           # IPv6 private, link-local
+# Aaran 2026-11-21 ("i dont want a remote password, nobody els is using this"): a device on his own Wi-Fi or tailnet
+# is let in like one that gave the password. Rule 1 (other sites, DNS rebinding) still applies first, a proxied
+# request is never trusted, and the bridge still connects the arm from another device only on a Connect click.
+# SO101_TRUST_NETWORK=0 turns this off (back to the password).
+def IsTrustedNetwork(Client: str | None, Headers: dict[str, str]) -> bool:
+    if os.environ.get("SO101_TRUST_NETWORK", "1") == "0" or any(Name in Headers for Name in ProxyHeaders):
+        return False
+    try:
+        Ip = ipaddress.ip_address(Client or "")
+    except ValueError:
+        return False
+    if Ip.version == 6 and Ip.ipv4_mapped is not None:
+        Ip = Ip.ipv4_mapped
+    return any(Ip.version == Net.version and Ip in Net for Net in TrustedNetworks)
+
+
 # --- The remote password ---------------------------------------------------------------------------------------------
 
 def ValidPasswordProblem(Password: str) -> str | None:
@@ -372,6 +392,10 @@ class Middleware:
             return
         if IsLocal(Client, Headers):
             Scope[AccessKey] = "local"
+            await Self.App(Scope, Receive, Send)
+            return
+        if IsTrustedNetwork(Client, Headers):
+            Scope[AccessKey] = "password"  # Aaran 2026-11-21: his own Wi-Fi and tailnet need no password
             await Self.App(Scope, Receive, Send)
             return
         Method = Scope.get("method", "GET")

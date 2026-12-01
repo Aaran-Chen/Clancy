@@ -1,0 +1,57 @@
+# QLoRA fine-tune of a ~8B Qwen vision model into Clancy's pointer, with LLaMA-Factory, on the RTX 5090 (32 GB).
+# NOT RUN: needs llamafactory, bitsandbytes and the base model (back end/training/README.md, awaiting Aaran's approval).
+#   llamafactory-cli train "back end/training/recipes/pointer_8b_qlora.yaml"
+# Replace <EXPORT> with an ExportPointingSft.py output folder (it holds llamafactory/dataset_info.json).
+# Key names follow LLaMA-Factory's examples as of late 2025; check them against the installed version.
+# Memory: the 8B in 4-bit is about 6 GB; with batch 2, gradient checkpointing and ~400k-pixel images, expect 14-20 GB.
+
+### model
+model_name_or_path: Qwen/Qwen3-VL-8B-Instruct   # or Qwen/Qwen2.5-VL-7B-Instruct with template qwen2_vl
+trust_remote_code: true
+image_max_pixels: 409600            # the 1280x720 captures go in at about 853x480: the grid points stay sharp
+quantization_bit: 4
+quantization_method: bnb
+double_quantization: true
+
+### method
+stage: sft
+do_train: true
+finetuning_type: lora
+lora_rank: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target: all
+freeze_vision_tower: true           # the language side learns the JSON and the grid; the vision tower stays as trained
+freeze_multi_modal_projector: true
+
+### dataset
+dataset_dir: <EXPORT>/llamafactory
+dataset: clancy_pointing_train      # add more with commas, e.g. robopoint_rows after registering them in dataset_info.json
+eval_dataset: clancy_pointing_test
+template: qwen3_vl                  # qwen2_vl for Qwen2.5-VL
+cutoff_len: 2048
+preprocessing_num_workers: 4
+dataloader_num_workers: 0           # Windows
+
+### output
+output_dir: <EXPORT>/runs/pointer-8b-qlora
+logging_steps: 10
+save_steps: 200
+plot_loss: true
+overwrite_output_dir: false
+report_to: none
+
+### train
+per_device_train_batch_size: 2
+gradient_accumulation_steps: 8
+learning_rate: 1.0e-4
+num_train_epochs: 3.0
+lr_scheduler_type: cosine
+warmup_ratio: 0.05
+bf16: true
+gradient_checkpointing: true
+
+### eval
+per_device_eval_batch_size: 2
+eval_strategy: steps
+eval_steps: 200

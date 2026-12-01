@@ -108,6 +108,39 @@ export const PinnedHome = { name: "pinned-home", setup(Builder) {
   Builder.onLoad({ filter: /home_preset\.json$/ }, () => ({ loader: "json", contents: Fs.readFileSync(Fixture("HomePreset.json"), "utf8") }));
 } };
 
+/**
+ * An esbuild plugin that bundles the app with the STOCK SO-101 gripper (as at 11496b1), for the suites that replay what the
+ * planner did while the arm wore it (since b6329b9, 2026-11-07, it wears the soft TPU gripper). As the back end's
+ * StockGripperGeometry.py: back end/TestFixtures/StockGripperGeometry-11496b1 holds 11496b1's CadModel.json,
+ * CollisionModel.json, GripperParts.json, GripperHull.json and ReachEnvelope.json (the IK's cached reach), and the stock
+ * calibration (gui_limits.json, gripper max 2242, and home_preset.json, as at e7fcef3: 2c7e4b4 recalibrated both for the soft
+ * gripper; a suite's own home pin listed before this plugin still wins), loaded here in place of the live ones, and
+ * src/lib/GripperProfile.ts's choice becomes GripperProfiles.stock (the jaw table on, the stock pad and constants).
+ * Only the bundle that lists it changes; the live app and every other suite keep the soft gripper.
+ */
+export const StockGripper = { name: "stock-gripper", setup(Builder) {
+  const Stock = Name => () => ({ loader: "json", contents: Fs.readFileSync(Fixture("StockGripperGeometry-11496b1", Name), "utf8") });
+  for (const Name of ["CadModel.json", "CollisionModel.json", "GripperParts.json", "GripperHull.json", "ReachEnvelope.json", "gui_limits.json", "home_preset.json"]) {
+    Builder.onLoad({ filter: new RegExp(`[\\\\/]${Name.replace(".", "\\.")}$`) }, Stock(Name));
+  }
+  Builder.onLoad({ filter: /[\\/]GripperProfile\.ts$/ }, Args => {
+    const Source = Fs.readFileSync(Args.path, "utf8"), Live = "export const Gripper: GripperProfile = GripperProfiles.soft;";
+    if (!Source.includes(Live)) throw new Error("GripperProfile.ts no longer picks GripperProfiles.soft: StockGripper cannot swap it");
+    return { loader: "ts", contents: Source.replace(Live, "export const Gripper: GripperProfile = GripperProfiles.stock;") };
+  });
+} };
+
+/**
+ * An esbuild plugin that bundles the app with the CAD alignment a replay was recorded with, as the back end's
+ * RecordedAlignment.py: d2bbaa3 (2026-11-10) committed CAD alignment v6 (the zero pose moved by up to 67 steps, the wrist
+ * roll's by half a turn), so servo steps recorded under v4 (everything up to 2026-11-07) put the arm and its gripper where
+ * they were not when read through v6. back end/TestFixtures/CadAlignment-v4-0f36327 holds 0f36327's CadAlignment.json, the
+ * one live from 2026-09-30. Only the bundle that lists it changes; the live app and every other suite keep the live alignment.
+ */
+export const RecordedAlignment = { name: "recorded-alignment", setup(Builder) {
+  Builder.onLoad({ filter: /[\\/]CadAlignment\.json$/ }, () => ({ loader: "json", contents: Fs.readFileSync(Fixture("CadAlignment-v4-0f36327", "CadAlignment.json"), "utf8") }));
+} };
+
 export function CheckedUrl(Text) {
   const Url = new URL(Text);
   const Port = Number(Url.port || (Url.protocol === "https:" ? 443 : 80));

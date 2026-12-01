@@ -22,13 +22,13 @@ export default function AiReply({ Text }: { Text: string }) {
       <span className="ai-reply-label">AI</span>
       <span className="ai-reply-text" ref={TextRef}>{Text}</span>
       {Truncated ? (
-        <button type="button" className="ai-reply-more" popoverTarget={FullId} aria-label="Show the whole AI reply" title="Show the whole reply">
+        <button type="button" className="ai-reply-more" popoverTarget={FullId} aria-label="Show the whole AI reply" data-tip="Opens the whole AI reply in a larger panel.">
           <Maximize2 size={13} />
         </button>
       ) : null}
       <div className="ai-reply-full" id={FullId} popover="auto" role="dialog" aria-label="AI reply">
         <header><span>AI reply</span>
-          <button type="button" popoverTarget={FullId} popoverTargetAction="hide" aria-label="Close the AI reply"><X size={15} /></button>
+          <button type="button" popoverTarget={FullId} popoverTargetAction="hide" aria-label="Close the AI reply" data-tip="Closes the full AI reply."><X size={15} /></button>
         </header>
         {Text}
       </div>

@@ -134,7 +134,8 @@ class CadExactContactTests(Unittest.TestCase):
         World = Controller.CollisionWorld()
         Start = Angles(Controller)
         Into = None
-        for Joint, Sign in ((Collision.Names.index(Name), Sign) for Name in ("wrist_flex", "elbow_flex", "shoulder_lift") for Sign in (1, -1)):
+        # Re-picked for the soft gripper on 2026-11-07: its wrist_flex turn first grazes the cart by less than a servo step.
+        for Joint, Sign in ((Collision.Names.index(Name), Sign) for Name in ("elbow_flex", "shoulder_lift", "wrist_flex") for Sign in (1, -1)):
             for Step in range(1, 121):
                 Pose = Start.copy()
                 Pose[Joint] += Sign * Step * 0.5

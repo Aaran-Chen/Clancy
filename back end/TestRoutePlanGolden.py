@@ -8,15 +8,16 @@ PathScout; BasketSurface's answer memo; RouteCheckPool's WorldRef). Here that is
 - the same routes: ce62ab9's planner (`git archive ce62ab9 "back end"`, in a process of its own) and this checkout's
   plan every recorded request with the clock stopped, so no deadline decides and both search to the end: Home to where
   each recorded route ended (every route_timing.jsonl record, the jaws as Home moves them), and every recorded tip move
-  of the app (ai.jsonl approvals, its own gripper goal). Waypoints, tight, arrive and reach, or the refusal and its
-  words, must be equal case for case. This checkout plans them with a worker pool, so the workers' answers are tested
+  of the app (ai.jsonl approvals, its own gripper goal). Waypoints, tight and arrive, or the refusal and its words, must
+  be equal case for case (the reach was widened on purpose since: WithoutReach). This checkout plans them with a worker pool, so the workers' answers are tested
   too;
 - the same checks: on poses, intervals and edges along those routes, with and without the measured cabinet scene
   (TestFixtures/CabinetScene-2026-10-06: 1292 obstacles, 562 observed boxes, TestAutomaticScene's 2026-10-06 15:01 capture), with the start pose's relief and the
   waypoint reaches the bridge gives, the old EdgeReason and IntervalReason give the very reasons this one does, and
   IntervalBlocked and EdgeBlocked agree with them;
 - the time: the two slow Home presses, on the bridge's pool of 8 workers and the real clock, plan in under 1.5 s each
-  (they took 5.7 and 5.9 s live, 2.7 and 5.0 s offline before), to the very route the old planner finds with no clock.
+  (they took 5.7 and 5.9 s live, 2.7 and 5.0 s offline before), to the very route the old planner finds with no clock;
+  since 82c66e9 that is the route less its reach pass, which has its own budget (ROUTE_REACH_ASSIGN_SECONDS, 4 s).
 
 The recordings stay where they are (RecordedCaptures: in a git worktree, the main checkout's); without them this fails,
 RECORDING MISSING, and without git (the old commit's code) it fails too.
@@ -51,6 +52,8 @@ SceneFile = RC.Fixture("CabinetScene-2026-10-06", "Scene.json")
 # The two slow Home presses of 2026-10-25 (route_timing.jsonl): the plan seconds they took live.
 Slow = {"2026-10-25T22:14:58.874Z": 5.672, "2026-10-26T02:05:35.224Z": 5.86}
 SlowBoundSeconds = 1.5
+# The reach pass stops at its deadline between checks: the check under way when it passes may still finish.
+ReachPassOverrunSeconds = 0.5
 
 # The planning and checking both checkouts run: this text runs in the old one's process (argv: back end, spec, out)
 # and is imported here for this one, so both plan each case the same way.
@@ -199,6 +202,25 @@ def OldBackend() -> Path | None:
     return Target / "back end"
 
 
+# The arm's gripper geometry and joint limits are this checkout's, on both sides: the golden compares the planners, not the
+# grippers or the calibration (the soft gripper since 2026-11-07, its jaw recalibrated to raw 642-1957; ce62ab9 shipped the
+# stock jaws, raw 642-2242, and reads the same collision-model and limit versions). The CAD alignment too: its ReferenceRaw
+# is the pose every joint angle is counted from (Home's, home_preset.json, where it has none), so a realignment (2026-11-10:
+# version 6, the gripper's reference 700 -> 681) changed where this checkout put the jaws and not where ce62ab9 did.
+GeometryFiles = ("CadModel.json", "CollisionModel.json", "gui_limits.json", "CadAlignment.json", "home_preset.json")
+
+
+def ShareGeometry(Backend: Path) -> str:
+    """Copy this checkout's arm geometry over the old back end; return its text for the golden's cache key."""
+    Here = Path(__file__).resolve().parent
+    Text = ""
+    for Name in GeometryFiles:
+        Data = (Here / Name).read_bytes()
+        (Backend / Name).write_bytes(Data)
+        Text += Data.decode("utf-8")
+    return Text
+
+
 def RecordedCases() -> list[dict]:
     """Every recorded route (Home to where it ended) and every recorded tip move, oldest first."""
     Cases = []
@@ -271,6 +293,38 @@ def CheckQueries(Cases) -> list[dict]:
     return Queries
 
 
+def ReadGolden(Golden: Path) -> dict | None:
+    """The old planner's cached answers, or None when there are none to trust: no file, or one an interrupted run left
+    empty or cut short (2026-11-03: a 0-byte Old_*.json made every later run fail on json.loads)."""
+    try:
+        Old = json.loads(Golden.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return Old if isinstance(Old, dict) and "plans" in Old and "checks" in Old else None
+
+
+def PlanOld(Backend: Path, Key: str, Text: str, Golden: Path) -> dict:
+    """Run the old commit's planner on the spec in a process of its own and cache its answers at Golden. The process
+    writes to a file of its own beside Golden, which replaces Golden only once it is complete and reads back, so a run
+    stopped part way (Ctrl+C, a timeout, a crash) leaves no cache behind, never an empty or partial one."""
+    Spec, Partial = Work / f"Spec_{Key}.json", Golden.with_name(f"{Golden.stem}.{os.getpid()}.partial")
+    Spec.write_text(Text, encoding="utf-8")
+    (Work / "OldRunner.py").write_text(Runner, encoding="utf-8")
+    try:
+        Done = subprocess.run([sys.executable, str(Work / "OldRunner.py"), str(Backend), str(Spec), str(Partial)],
+                              capture_output=True, text=True, cwd=str(Work), timeout=7200,
+                              env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", SO101_DEPTH_CAMERA="0"))
+        if Done.returncode != 0:
+            raise AssertionError(f"{OldCommit}'s planner failed:\n{Done.stderr[-4000:]}")
+        Old = ReadGolden(Partial)
+        if Old is None:
+            raise AssertionError(f"{OldCommit}'s planner wrote no answers to read back ({Partial.name})")
+        os.replace(Partial, Golden)
+        return Old
+    finally:
+        Partial.unlink(missing_ok=True)
+
+
 def Namespace():
     Space = {"__name__": "RoutePlanRunner"}
     exec(compile(Runner, "RoutePlanRunner", "exec"), Space)
@@ -292,23 +346,18 @@ class RoutePlanGoldenTests(unittest.TestCase):
         Class.Backend = OldBackend()
         if Class.Backend is None:
             raise AssertionError(f"git archive {OldCommit} failed: this replay needs git and that commit of this repo")
+        Geometry = ShareGeometry(Class.Backend)
         Class.Cases = RecordedCases()
         Class.Spec = {"cases": Class.Cases, "queries": CheckQueries(Class.Cases), "scenes": {"cabinet": str(SceneFile)}}
         Text = json.dumps(Class.Spec, sort_keys=True)
-        Key = hashlib.sha256((Text + Runner + SceneFile.read_text(encoding="utf-8")).encode("utf-8")).hexdigest()[:16]
+        Key = hashlib.sha256((Text + Runner + SceneFile.read_text(encoding="utf-8") + Geometry).encode("utf-8")).hexdigest()[:16]
         Work.mkdir(parents=True, exist_ok=True)
         Golden = Work / f"Old_{OldCommit}_{Key}.json"
-        if not Golden.is_file():
-            (Work / f"Spec_{Key}.json").write_text(Text, encoding="utf-8")
-            (Work / "OldRunner.py").write_text(Runner, encoding="utf-8")
+        Class.Old = ReadGolden(Golden)
+        if Class.Old is None:
             Started = time.time()
-            Done = subprocess.run([sys.executable, str(Work / "OldRunner.py"), str(Class.Backend), str(Work / f"Spec_{Key}.json"), str(Golden)],
-                                  capture_output=True, text=True, cwd=str(Work), timeout=7200,
-                                  env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", SO101_DEPTH_CAMERA="0"))
-            if Done.returncode != 0:
-                raise AssertionError(f"{OldCommit}'s planner failed:\n{Done.stderr[-4000:]}")
+            Class.Old = PlanOld(Class.Backend, Key, Text, Golden)
             print(f"  {OldCommit} planned {len(Class.Cases)} cases from {len(Timings)} days in {time.time() - Started:.0f} s")
-        Class.Old = json.loads(Golden.read_text(encoding="utf-8"))
         Class.Runner = Namespace()
         Class.Scenes = {"cabinet": json.loads(SceneFile.read_text(encoding="utf-8"))}
         Class.Guards = (patch.object(Bridge.depth_camera, "Opener", lambda: (_ for _ in ()).throw(RuntimeError("offline: no camera"))),
@@ -338,21 +387,26 @@ class RoutePlanGoldenTests(unittest.TestCase):
         Self.assertTrue(any(not Result["ok"] for Result in Self.Old["plans"].values()), "some recorded requests are refused")
         for Case in Self.Cases:
             with Self.subTest(case=Case["name"]):
-                Self.assertEqual(Self.New["plans"][Case["name"]], Self.Old["plans"][Case["name"]])
+                Self.assertEqual(WithoutReach(Self.New["plans"][Case["name"]]), WithoutReach(Self.Old["plans"][Case["name"]]))
         print(f"  {len(Self.Cases)} recorded requests: {Planned} routes and {len(Self.Cases) - Planned} refusals, as {OldCommit}")
 
     def TestTheChecksGiveTheOldReasons(Self):
         Count = 0
         for Query in Self.Spec["queries"]:
             Old = Self.Old["checks"][Query["name"]]
-            with patch.object(RouteCheckPool, "_Pool", None):
+            # The old checks' reasons are for link boxes at their full size: since 2026-11-01 a box is taken SceneBoxInsetCm in
+            # against the scene (below: what the old checks refuse is still refused, often for the check after).
+            with patch.object(RouteCheckPool, "_Pool", None), patch.object(Collision, "SceneBoxInsetCm", 0.0):
                 New = Self.Runner["Plain"](Self.Runner["Checks"](Query, Self.Scenes, Words=False))
+            with patch.object(RouteCheckPool, "_Pool", None):
+                Inset = Self.Runner["Plain"](Self.Runner["Checks"](Query, Self.Scenes, Words=False))
             for Name, Reason in Old.items():
                 Count += 1
                 with Self.subTest(query=Query["name"], check=Name):
                     Self.assertEqual(New[Name], Reason)
                     if f"{Name} blocked" in New:
                         Self.assertEqual(New[f"{Name} blocked"], Reason is not None)
+                    Self.assertEqual(Inset[Name] is not None, Reason is not None, (Inset[Name], Reason))
         Self.assertTrue(any(Reason for Answers in Self.Old["checks"].values() for Reason in Answers.values()))
         Self.assertTrue(any(Reason is None for Answers in Self.Old["checks"].values() for Reason in Answers.values()))
         Self.assertTrue(any("observed" in str(Reason) or "environment" in str(Reason)
@@ -362,25 +416,54 @@ class RoutePlanGoldenTests(unittest.TestCase):
     def TestTheSlowHomePressesPlanInUnderASecondAndAHalf(Self):
         """On the bridge's pool (RouteCheckPool.MaximumWorkers, whatever SO101_TEST_ROUTE_WORKERS says: this is the time the
         bridge takes) and the real clock, to the route the old planner finds with no clock at all. Each time as the
-        request's first: no answers remembered from planning it before (BasketSurface's memo), here or in a worker."""
+        request's first: no answers remembered from planning it before (BasketSurface's memo), here or in a worker.
+
+        The bound is on the route: the plan less its reach pass (AssignRouteReach). That pass only widens the reach of a
+        route already found, and since 82c66e9 (2026-11-10, Aaran: "planning time does not matter", flying fast does) it
+        tries the run reach and the wider reaches with no cap on misses, for up to ROUTE_REACH_ASSIGN_SECONDS (4 s, was
+        1.2). Measured 2026-11-18 on one PC, 8 workers, best of two, the two slow Homes: the route 1.16 / 0.68 s at
+        9e04c65 (before it) and 1.14 / 0.67 s at HEAD, the reach pass 0.57 / 0.45 s and 2.65 / 3.23 s; 82c66e9 is where the
+        whole plan went from 1.7 / 1.1 s to 4.0 / 4.0 s. So the route keeps its 1.5 s and the reach pass its own budget."""
         Cases = [Case for Case in Self.Cases if Case["kind"] == "home" and Case["name"][5:] in Slow]
         Self.assertEqual(len(Cases), 2)
+        Original, Spent = Bridge.BridgeController.AssignRouteReach, []
+
+        def TimedReach(Controller, *Arguments, **Keywords):
+            Began = time.perf_counter()
+            try:
+                return Original(Controller, *Arguments, **Keywords)
+            finally:
+                Spent.append(time.perf_counter() - Began)
+
         for Case in Cases:
-            Best = None
+            Best = BestReach = None
             for _ in range(2):  # The faster of two: a plan another program on the PC interrupted is not its cost.
                 Pool = StartedPool(RouteCheckPool.MaximumWorkers)
                 Self.addCleanup(Pool.Close)
                 for Surface in [*Collision.Surfaces.values(), *Collision.BodySurfaces.values()]:
                     Surface.Memo = {}
-                with patch.object(RouteCheckPool, "_Pool", Pool):
+                Spent.clear()
+                with patch.object(RouteCheckPool, "_Pool", Pool), patch.object(Bridge.BridgeController, "AssignRouteReach", TimedReach):
                     Began = time.perf_counter()
                     Result = Self.Runner["Plain"](Self.Runner["Plan"](Case, {}))
                     Seconds = time.perf_counter() - Began
                 Pool.Close()
-                Best = Seconds if Best is None else min(Best, Seconds)
-                Self.assertEqual(Result, Self.Old["plans"][Case["name"]], Case["name"])
-            print(f"  {Case['name']}: {Best:.2f} s (live {Slow[Case['name'][5:]]} s)")
+                Self.assertEqual(len(Spent), 1, "one reach pass per plan")
+                if Best is None or Seconds - Spent[0] < Best:
+                    Best = Seconds - Spent[0]
+                BestReach = Spent[0] if BestReach is None else min(BestReach, Spent[0])
+                Self.assertEqual(WithoutReach(Result), WithoutReach(Self.Old["plans"][Case["name"]]), Case["name"])
+            print(f"  {Case['name']}: the route {Best:.2f} s, its reach pass {BestReach:.2f} s (live {Slow[Case['name'][5:]]} s in all)")
             Self.assertLess(Best, SlowBoundSeconds, Case["name"])
+            Self.assertLess(BestReach, Bridge.ROUTE_REACH_ASSIGN_SECONDS + ReachPassOverrunSeconds, Case["name"])
+
+
+def WithoutReach(Plan):
+    """A plan as compared with ce62ab9's: without its waypoints' reach. 9e04c65 and 82c66e9 (2026-11-10) widened the reach
+    on purpose ("waypoints that certify it get the full reach", "the wider reaches at every throttle"), after ce62ab9, so
+    every one of the 250 planned cases' reach differed since. TestFlyByRoutes holds the reach the bridge gives now; here
+    the routes themselves (waypoints, tight and arrive) and every refusal's words must still be ce62ab9's."""
+    return {Key: Value for Key, Value in Plan.items() if Key != "reach"}
 
 
 def load_tests(Loader, Tests, Pattern):

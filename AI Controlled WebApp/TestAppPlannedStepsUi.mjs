@@ -17,6 +17,9 @@ const Root = Path.dirname(FilePath(import.meta.url)), Backend = Path.resolve(Roo
 const Python = BackendPython();
 const State = JSON.parse(Execute(Python, ["-c", "import json, bridge_server; print(json.dumps(bridge_server.BridgeController().state_snapshot()))"], { cwd: Backend, encoding: "utf8" }));
 Object.assign(State, { arm_connected: true, torque: true, port: "FAKE", motion_epoch: 5, motion_route: null, motion_fault: null });
+// This suite runs the hover and descent, as a bridge without the contact advance gets them: the push-in approach (GraspPlan.ts
+// GraspRules.PushIn), which the page plans for a bridge that reports contact_stop_version, has its own suite (TestPushInUi.mjs).
+delete State.contact_stop_version;
 for (const Servo of Object.values(State.servos)) Servo.moving = false;
 const HomeJoints = structuredClone(State.joint_positions);
 const Output = Path.join(Backend, "TestArtifacts"); MakeDirectory(Output, { recursive: true });
@@ -42,6 +45,8 @@ await Page.route("**/ollama/**", async Route => {
   if (Url.pathname.endsWith("/ps")) return Route.fulfill({ json: { models: [{ name: "PlannedStepsTest", context_length: 32768 }] } });
   if (!Url.pathname.endsWith("/api/chat")) return Route.fulfill({ json: { data: [{ id: "PlannedStepsTest" }] } });
   const Body = Route.request().postDataJSON();
+  // The check-in prefix warm-up (App.tsx warmAiPromptPrefix): one token, its reply thrown away; not a model ask.
+  if (Body.options?.num_predict === 1 && Body.messages.at(-1)?.role === "assistant") return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "length" } });
   if (Body.messages.length === 0) return Route.fulfill({ json: { model: Body.model, message: { role: "assistant", content: "" }, done: true, done_reason: "load" } });
   const Text = LastUserText(Body);
   Completions.push({ At: Date.now(), Body, Text });
@@ -114,6 +119,14 @@ await Page.routeWebSocket("**/ws", Connected => {
   Connected.onClose(() => { clearInterval(Timer); Timers.delete(Timer); });
   Connected.onMessage(Message => { CommandQueue = CommandQueue.then(() => RunCommand(Connected, JSON.parse(String(Message)))); });
 });
+
+// The scene, as TestObjectBoxUi reads it: the measured task object's box (MeasuredObject).
+await Page.route("**/src/components/CadCanvas.tsx*", async Route => {
+  const Response = await Route.fetch(), Original = await Response.text();
+  const Modified = Original.replace("const Scene = new Three.Scene();", "const Scene = window.HudScene = new Three.Scene();");
+  Assert.notEqual(Modified, Original); await Route.fulfill({ response: Response, body: Modified });
+});
+const BoxShown = () => Page.evaluate(() => Boolean(window.HudScene?.getObjectByName("MeasuredObject")?.visible)).catch(() => true);
 
 const Approve = Page.getByRole("button", { name: "Approve", exact: true });
 const Strip = Page.locator(".ai-task-strip");
@@ -206,10 +219,19 @@ try {
   {
     const Seen = await StartGrab("Grab the eraser");
     const Asked = Completions.length;
+    await WaitFor(BoxShown, "the eraser's measured box shows");
     const First = await ApproveNow();
+    // The measured box stays in the 3D view through the motion, its settle and the check-in (it used to go
+    // at every check-in's start, 2026-11-10), until the app offers the next step.
+    const Hidden = [];
+    let Sampling = true;
+    const Sampler = (async () => { while (Sampling) { if (!(await BoxShown())) Hidden.push(Date.now() - First); await Pause(40); } })();
     await WaitFor(async () => MovesSince(First).length === 1, "the open-and-hover motion is sent");
     const Sent1 = MovesSince(First)[0];
     Assert.equal(Sent1.gripper_raw != null, true, "One motion: the tip move carrying the opening");
+    await WaitFor(async () => Since("task_check_in", First).length >= 1 && Since("result", First).length >= 1, "the check-in after the motion answers");
+    Sampling = false; await Sampler;
+    Assert.deepEqual(Hidden, [], "The measured box never left the 3D view between the motions");
     // The descent: the plan's step exactly.
     const Descend = await AppStep(Asked, "the descent");
     Assert.match(await ReplyText(), /The app's next GRASP PLAN step \(the AI was not asked: nothing unexpected happened\): .*descend straight down to the GRASP POINT Z -?[\d.]+\. Approve it to go on, or Block to stop the task\./);
@@ -267,7 +289,8 @@ try {
     Assert.match(Seen.Next, /- Motion 3 \(chained, the app's planned NEXT STEP, proposed by the app without asking you\): gripper to raw \d+, then tip to X /);
     Assert.match(Seen.Next, /That motion was the app's own NEXT STEP from the GRASP PLAN, proposed by the app without asking you and approved by the user/);
     Assert.doesNotMatch(Seen.Next, /because your proposals did not follow it/);
-    Assert.equal(Since("reply", Seen.At).at(-1).model_call_reason, Note.Because);
+    // The model's reply is recorded a moment after the request this test read.
+    await WaitFor(async () => Since("reply", Seen.At).at(-1).model_call_reason === Note.Because, "the reply is recorded with why the model was called");
     Assert.equal(Since("reply", Seen.At).at(-1).app_steps_told, 2);
     await WaitFor(async () => await Strip.count() === 0, "the model's ask ends the task");
   }
@@ -401,7 +424,7 @@ try {
   }
 
   Assert.deepEqual(Errors, []);
-  console.log("PASS: a grab with a kept GRASP PLAN runs open-and-hover, descend and close-and-lift with one model call (the start): each later step is the plan's own, sent exactly as planned, labelled as the app's and sent only after Approve, and the grab-only task ends after the lift with the jaws holding it; the model is called, told of the app's steps, for a request that asks for more, an object that moved, a refused step, a step that fell short, a lost object, a fault and Stop task (the next task's first call, once); Stop task between the app's steps sends nothing more.");
+  console.log("PASS: the measured box stays shown between motions; a grab with a kept GRASP PLAN runs open-and-hover, descend and close-and-lift with one model call (the start): each later step is the plan's own, sent exactly as planned, labelled as the app's and sent only after Approve, and the grab-only task ends after the lift with the jaws holding it; the model is called, told of the app's steps, for a request that asks for more, an object that moved, a refused step, a step that fell short, a lost object, a fault and Stop task (the next task's first call, once); Stop task between the app's steps sends nothing more.");
 } finally {
   for (const Timer of Timers) { clearInterval(Timer); clearTimeout(Timer); }
   await Browser.close(); await Server.Close();

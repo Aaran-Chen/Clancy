@@ -1,0 +1,19 @@
+{
+  "Version": 1,
+  "Note": "Which arm each servo bus adapter drives, by its USB serial number (ArmPorts.py). Windows numbers the COM ports as it likes: an arm is the port whose adapter has its serial, never a COM number or the order ports are listed in. An automatic connect connects only the Primary arm, and only on its own adapter; a port no arm here claims is connected only by a Connect click. A new adapter (or a swapped board) needs its serial here: python \"back end\\ArmPorts.py\" lists every port with its serial.",
+  "Primary": "right",
+  "Motion": "concurrent",
+  "MotionNote": "Both arms at once (TwoArmMotion.py): \"concurrent\" lets a route start while the other arm runs one, when their stage boxes are certified apart; either arm leaving its route or its timeline holds both. \"one-at-a-time\" is the fallback: a move waits until the other arm stands still. Read when the bridge starts.",
+  "Arms": {
+    "right": {
+      "Label": "right arm",
+      "UsbSerial": "5AE6083452",
+      "Note": "The calibrated arm the app was built around (home_preset.json, gui_limits.json, CadAlignment.json). COM4 on 2026-11-17."
+    },
+    "left": {
+      "Label": "left arm",
+      "UsbSerial": "5AE6085304",
+      "Note": "The second arm, plugged into the same USB hub on 2026-11-17 (COM3 that day). Which side it is mounted on is Aaran's to confirm: left is the default."
+    }
+  }
+}
