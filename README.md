@@ -4,10 +4,79 @@ Control stack for a 6-joint **SO-101 / LeRobot SO-100** robotic arm. A browser U
 drives the arm either by hand (per-joint sliders, XYZ target) or by chatting with
 a local AI model that proposes motions you approve before anything moves.
 
+## Clancy picking things up
+
+Clancy is the white robot in the grey hoodie. Click a picture to open its video (real time, no sound).
+
+[![Clancy closes its gripper on a yellow tape measure and lifts it off the table](docs/media/grabs/clancy-grabs-tape-measure-preview.gif)](docs/media/grabs/clancy-grabs-tape-measure.mp4)
+
+Clancy picks a tape measure up off the table and holds it in front of its chest (21 s).
+
+| A puzzle cube (video, 29 s) | Holding the tape measure |
+| --- | --- |
+| [![Clancy holds a puzzle cube in its gripper](docs/media/grabs/clancy-holding-puzzle-cube.jpg)](docs/media/grabs/clancy-grabs-puzzle-cube.mp4) | ![Clancy holding the tape measure in front of its hoodie](docs/media/grabs/clancy-holding-tape-measure.jpg) |
+
+Footage: Julia Fedorin (the two videos above and their pictures)
+
+## Clearing a desk
+
+Both clips are from Clancy's own camera, shortened and played at 4x speed.
+
+| Candy wrapper into the basket | Crumpled paper into the basket |
+| --- | --- |
+| ![Clancy picks up a red candy wrapper and drops it in its basket](docs/media/tasks/wrapper-into-basket-4x.gif) | ![Clancy picks up crumpled paper and drops it in its basket](docs/media/tasks/paper-into-basket-4x.gif) |
+| Cut together from two recordings. | The $20 bill and the snack bar stay on the desk. |
+
+## How it sees
+
+An Orbbec Gemini 335L depth camera on the mast gives a color picture plus the distance to the surfaces in it.
+
+![Depth colors over a desk, with the positions of a keyboard, phone, pill bottle and gripper](docs/media/vision/depth-map-of-desk.jpg)
+
+The AI model boxes the objects in the picture, and the bridge turns the depth inside each box into a position and size. Below is one measured desk as a point cloud, with a 3D model of Clancy beside it. Click it to see the model replay a recorded grab (13 s).
+
+[![Point cloud of a desk with labelled boxes around the measured objects and a model of Clancy beside it](docs/media/vision/point-cloud-with-measured-objects.jpg)](docs/media/vision/grab-replayed-in-point-cloud.mp4)
+
+## How it moves
+
+The AI model replies with a target for the gripper, and inverse kinematics works out the joint angles that reach it. These two show the same target: X 34, Y 22, Z 9 cm, wrist pitch -30 degrees.
+
+| The AI's reply | Inverse kinematics |
+| --- | --- |
+| ![Terminal drawing with a JSON reply that gives a target position for the arm](docs/media/motion/qwen-reply-to-arm-target.gif) | ![3D model of the arm moving its gripper to the typed target](docs/media/motion/inverse-kinematics-target.gif) |
+| A drawn terminal, not a screen recording. The JSON is a real reply from `qwen3.8:27b`, run locally on a shortened version of the app's prompt, with one repeated field left out. | An animation that uses the web app's own kinematics code and Target panel. |
+
+Manual mode in the web app shows the arm's joints, gripper position and target. Here it is replaying recorded poses, with no arm connected.
+
+![Web app with a 3D view of Clancy, six joint sliders, the current position and the target](docs/media/motion/web-app-manual-mode.jpg)
+
+## The hardware
+
+| Clancy raising an arm | The CAD model |
+| --- | --- |
+| ![Clancy raising one arm and opening its soft gripper](docs/media/hardware/clancy-waving.gif) | ![Turntable of the CAD model: cart, mast, camera and two arms](docs/media/hardware/clancy-cad-turntable.gif) |
+
+<img src="docs/media/hardware/clancy-arm-and-camera-mast.jpg" width="440" alt="The arm and the depth camera on its printed mast">
+
+An earlier build, with tape on the original SO-101 jaws.
+
+The soft gripper has flexible TPU fingers on PLA sockets and opens to 110 mm between the fingertips. `Cad/PrepareSoftGripper.py` builds its parts, and a simple beam model (`Cad/SoftFingerFrame.py`) helped choose the thickness of the finger walls.
+
+| Soft gripper CAD | Beam model of one finger gripping 50, 100 and 10 mm objects |
+| --- | --- |
+| ![CAD render of the soft gripper, open](docs/media/hardware/soft-gripper-cad.jpg) | ![Three plots of a finger bending around round objects](docs/media/hardware/soft-finger-load-model.jpg) |
+
+![Stock SO-101 gripper, the larger gripper, and the two overlaid](docs/media/hardware/large-gripper-vs-stock.jpg)
+
+An earlier design with larger, stiff jaws: the stock SO-101 gripper (left), the larger one (middle), and both overlaid (right).
+
+The arms are based on [SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100) by TheRobotStudio, and the cart, mast and camera head on [XLeRobot](https://github.com/Vector-Wangel/XLeRobot) by Vector-Wangel. Both are Apache 2.0 (see [NOTICE](NOTICE)).
+
 ## About this public repository
 
 Clancy is a whole XLeRobot: an SO-101 arm on a cart with an Orbbec depth camera, driven by a local Ollama vision model
-through the web app and the Python bridge below. This repository is code only. Images, recorded and measured data
+through the web app and the Python bridge below. This repository is code only, apart from the
+pictures and clips in `docs/media`. Other images, recorded and measured data
 (camera calibration, servo backups, recorded poses and replay fixtures) and the generated display meshes are left out.
 The collision surfaces and a home pose are included, so the app builds and the bridge starts from a fresh clone. Before
 using it on your own arm:
