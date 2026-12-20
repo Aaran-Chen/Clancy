@@ -198,8 +198,8 @@ Test("the status line and the sign-off phrase", () => {
 });
 
 Test("AiFramework: four choices under Clancy's name, Base stays the default, and the stored skills value still means SmolVLA", () => {
-  Assert.deepEqual(Framework.AiFrameworks.map(Each => Each.Value), ["base", "spatial", "skills", "pi05"]);
-  Assert.deepEqual(Framework.AiFrameworks.map(Each => Each.Label), ["Base Clancy", "Clancy + Spatial", "Clancy + SmolVLA", "Clancy + π0.5"]);
+  Assert.deepEqual(Framework.AiFrameworks.map(Each => Each.Value), ["base", "spatial", "skills", "pi05", "quick", "dual"]);
+  Assert.deepEqual(Framework.AiFrameworks.map(Each => Each.Label), ["Base Clancy", "Clancy + Spatial", "Clancy + SmolVLA", "Clancy + π0.5", "Clancy Quick", "Clancy Dual"]);
   Assert.equal(Framework.AiFrameworkLabel("skills"), "Clancy + SmolVLA");
   Assert.equal(Framework.AiFrameworkLabel("pi05"), "Clancy + π0.5");
   Assert.equal(Framework.AiFrameworkLabel("nothing we know"), "Base Clancy");

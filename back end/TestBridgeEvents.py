@@ -55,6 +55,23 @@ class BridgeEventTests(unittest.TestCase):
         Self.assertEqual(Event["details"]["servos"]["elbow_flex"]["target_raw"], Servo.present_raw - 200)
         Self.assertEqual(set(Event), {"kind", "reason", "joint", "details", "t", "time"})
 
+    def TestAJointAFewTensOfStepsShortUnderLoadIsNoStall(Self):
+        """Live 2026-12-16 05:07:05 (Aaran: no actual fault): the shoulder lift lifting a held ball sagged 34 steps short of
+        its target and the stall trip coasted the arm. Within StallNearRaw it is no stall; farther out it still trips."""
+        Controller, Bus = MakeController()
+        Events = Recording(Controller)
+        Servo = Controller.servos["shoulder_lift"]
+        Controller._send_slider_target_locked(Servo, Servo.present_raw - 34)
+        Controller.LastProtectionPoll = time.monotonic()
+        Controller.ProtectionProgress["shoulder_lift"] = (34.0, time.monotonic() - Bridge.ProtectionStallSeconds - 1)
+        Controller.CheckMotorProtection()
+        Self.assertFalse([E for E in Events if E["kind"] == "protection_trip"], Events)
+        Self.assertIsNone(Controller.ProtectionTrip)
+        Controller._send_slider_target_locked(Servo, Servo.present_raw - (Bridge.StallNearRaw + 40))
+        Controller.ProtectionProgress["shoulder_lift"] = (Bridge.StallNearRaw + 40.0, time.monotonic() - Bridge.ProtectionStallSeconds - 1)
+        Controller.CheckMotorProtection()
+        Self.assertIn("shoulder_lift stalled", (Controller.ProtectionTrip or {}).get("reason", ""))
+
     def TestHoldDriftIsRecordedAsAMotionFault(Self):
         Controller, Bus = MakeController()
         Events = Recording(Controller)

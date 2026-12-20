@@ -111,6 +111,26 @@ def DecodeRegisters(Data: list[int], Start: int = 0) -> dict[str, int]:
     return Out
 
 
+# Servo tuning registers (BridgeController.SetServoTuning, the arm tests in MotionTuningTest.py). They lie in the EEPROM
+# area: written only while the servo's Lock reads 1, a write changes the working value and is not saved, so a power cycle
+# brings back what was burned (factory on this arm, read 2026-12-04 from a wrist_flex register dump: P 32, D 32, I 0,
+# dead zones 1/1, startup force 16, velocity loop P 10 and I 200). Kept out of CONTROL_TABLE so nothing else writes them.
+TUNING_REGISTERS: dict[str, tuple[int, int]] = {
+    "P_Coefficient":          (21, 1),
+    "D_Coefficient":          (22, 1),
+    "I_Coefficient":          (23, 1),
+    "Minimum_Startup_Force":  (24, 2),
+    "CW_Dead_Zone":           (26, 1),
+    "CCW_Dead_Zone":          (27, 1),
+    "Velocity_P_Coefficient": (37, 1),
+    "Velocity_I_Coefficient": (39, 1),
+}
+# What a tuning write may set: a typo cannot give a joint a wild loop.
+TUNING_RANGES: dict[str, tuple[int, int]] = {
+    "P_Coefficient": (4, 64), "D_Coefficient": (0, 128), "I_Coefficient": (0, 32), "Minimum_Startup_Force": (0, 64),
+    "CW_Dead_Zone": (0, 4), "CCW_Dead_Zone": (0, 4), "Velocity_P_Coefficient": (1, 64), "Velocity_I_Coefficient": (0, 254),
+}
+
 MODEL_NUMBER: dict[str, int] = {"sts3215": 777}
 MODEL_RESOLUTION: dict[str, int] = {"sts3215": 4096}
 
@@ -146,7 +166,8 @@ HARD_GOAL_SPEED          = 1750  # Top 100% route ceiling (bridge: 70 x MotionSp
 # command is never clipped here. Provisional, from the ST3215 spec at the ~8.9 V the servos
 # report (Cad/MotionSpeed.md): elbow and wrist flex sit about 15% under the speed they keep
 # at their worst static load; shoulder lift stays at the 1050 already run on the arm; the
-# gripper stays at 1050 because it closes onto objects.
+# gripper stays at 1050 because it closes onto objects. Raising them was tried offline on 2026-12-02
+# (1.75 times each): the routes were no faster, braking sets their pace (Cad/MotionSpeed.md).
 JOINT_GOAL_SPEED_LIMITS  = {"shoulder_lift": 1050, "elbow_flex": 1250, "wrist_flex": 1650, "gripper": 1050}
 HARD_MAX_ACCELERATION    = max(1, round(_FULL_ACC   * _FRACTION))  # 51
 HARD_MAX_VELOCITY_LIMIT  = max(1, round(_FULL_VEL   * _FRACTION))  # 51
@@ -557,6 +578,41 @@ class FeetechMotorsBus:
                    normalize: bool = False, num_retry: int = 0) -> None:
         for name, value in values.items():
             self.write(reg, name, value, normalize=normalize, num_retry=num_retry)
+
+    def read_tuning(self, reg: str, name: str, *, num_retry: int = 1) -> int:
+        """One TUNING_REGISTERS value of joint name."""
+        Address, Length = TUNING_REGISTERS[reg]
+        motor_id = self.motors[name].id
+        comm = error = 0
+        for _ in range(num_retry + 1):
+            value, comm, error = self._raw_read(motor_id, Address, Length)
+            if comm == scs.COMM_SUCCESS and error == 0:
+                return int(value)
+        raise ConnectionError(f"Read {reg} from {name} failed: {self._packet_handler.getTxRxResult(comm)} "
+                              f"{self._packet_handler.getRxPacketError(error)}")
+
+    def write_tuning_ram(self, reg: str, name: str, value: int, *, num_retry: int = 1) -> int:
+        """Set a TUNING_REGISTERS value without saving it: refused unless the joint's Lock reads 1 (an EEPROM-area write
+        then changes only the working value) and the value is inside TUNING_RANGES. Read back; returns what it reads."""
+        Low, High = TUNING_RANGES[reg]
+        if not Low <= int(value) <= High:
+            raise ValueError(f"{reg} {value} for {name} is outside {Low}-{High}")
+        if int(self.read("Lock", name, num_retry=num_retry)) != 1:
+            raise ConnectionError(f"{name} Lock does not read 1: a {reg} write would be saved, not sent")
+        Address, Length = TUNING_REGISTERS[reg]
+        motor_id = self.motors[name].id
+        comm = error = 0
+        for _ in range(num_retry + 1):
+            comm, error = self._raw_write(motor_id, Address, Length, int(value))
+            if comm == scs.COMM_SUCCESS and error == 0:
+                break
+        else:
+            raise ConnectionError(f"Write {reg}={value} to {name} failed: {self._packet_handler.getTxRxResult(comm)} "
+                                  f"{self._packet_handler.getRxPacketError(error)}")
+        Read = self.read_tuning(reg, name, num_retry=num_retry)
+        if Read != int(value):
+            raise ConnectionError(f"{name} {reg} read back {Read}, not {value}")
+        return Read
 
     # ------------------------------------------------------------------
     # Calibration

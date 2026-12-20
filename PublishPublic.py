@@ -39,7 +39,8 @@ ZeroSha = "0" * 40
 PublicNote = """## About this public repository
 
 Clancy is a whole XLeRobot: an SO-101 arm on a cart with an Orbbec depth camera, driven by a local Ollama vision model
-through the web app and the Python bridge below. This repository is code only. Images, recorded and measured data
+through the web app and the Python bridge below. This repository is code only, apart from the
+pictures and clips in `docs/media`. Other images, recorded and measured data
 (camera calibration, servo backups, recorded poses and replay fixtures) and the generated display meshes are left out.
 The collision surfaces and a home pose are included, so the app builds and the bridge starts from a fresh clone. Before
 using it on your own arm:
@@ -76,6 +77,8 @@ def ParsePatterns(Text):
 
 
 def IsExcluded(PathName, Patterns):
+    if "!" + PathName in Patterns:
+        return False  # an approved file, listed by its exact path
     Lower = PathName.lower()
     for Pattern in Patterns:
         Pattern = Pattern.lower()

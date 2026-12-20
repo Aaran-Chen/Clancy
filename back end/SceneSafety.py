@@ -27,6 +27,12 @@ _generation = 0
 _clock: dict[str, tuple[float, float]] = {}
 
 
+class StaleScene(ValueError):
+    """The named scene is the latest and the camera unchanged, but older than MaximumAgeSeconds. Callers that plan a
+    move plan it against the certain geometry alone (the robot's body, the other arm, the basket), with a warning,
+    instead of refusing it (Aaran, 2026-12-03: an age is no collision)."""
+
+
 def CameraRevision(model: dict | None) -> str:
     if not model:
         raise ValueError("Camera alignment is unavailable; measure the scene again after alignment.")
@@ -112,10 +118,10 @@ def Check(scene_id: str | None, model: dict | None) -> None:
         scene = _scenes.get(scene_id) if isinstance(scene_id, str) else None
         if scene is None or scene_id != _latest:
             raise ValueError("The measured scene changed or is missing; capture and approve a new plan.")
-        if _Age(scene_id) > MaximumAgeSeconds:
-            raise ValueError("The measured scene is stale; capture and approve a new plan.")
         if scene["camera_revision"] != CameraRevision(model):
             raise ValueError("Camera alignment changed; capture and approve a new plan.")
+        if _Age(scene_id) > MaximumAgeSeconds:
+            raise StaleScene("The measured scene is stale; capture and approve a new plan.")
 
 
 def GetValid(scene_id: str | None, model: dict | None) -> dict:

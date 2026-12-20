@@ -71,7 +71,7 @@ try {
   const Ai = Page.getByRole("button", { name: "AI control mode", exact: true });
   const Emergency = Page.getByRole("button", { name: "Emergency stop", exact: true });
   Assert.equal(await Manual.getAttribute("aria-pressed"), "true");
-  Assert.equal(await Page.getByRole("separator").count(), 2);
+  Assert.equal(await Page.locator(".dashboard-divider").count(), 2);
   Assert.equal(await Page.locator('[data-section="AiControl"]').isVisible(), false);
   await Page.screenshot({ path: Path.join(Output, "MinimalManualDashboard.png"), animations: 'disabled' });
   const Sizes = () => Page.locator(".workspace > aside:visible, .workspace > section:visible").evaluateAll(Elements => Elements.sort((A, B) => A.getBoundingClientRect().x - B.getBoundingClientRect().x).map(Element => Element.getBoundingClientRect().width));
@@ -84,7 +84,7 @@ try {
     Assert.ok(Math.abs(Actual.Zoom - Expected.Zoom) < 1e-9);
   };
   const OriginalCamera = await CameraPose();
-  const Divider = Page.getByRole("separator").first();
+  const Divider = Page.locator(".dashboard-divider").first();
   const Bounds = await Divider.boundingBox();
   await Page.mouse.move(Bounds.x + Bounds.width / 2, Bounds.y + 180); await Page.mouse.down();
   await Page.mouse.move(Bounds.x + Bounds.width / 2 + 60, Bounds.y + 180, { steps: 20 }); await Page.mouse.up();
@@ -119,7 +119,7 @@ try {
   await Ai.click();
   await Page.waitForTimeout(100);
   SameCamera(await CameraPose(), BeforeModeCamera);
-  Assert.equal(await Page.getByRole("separator").count(), 1);
+  Assert.equal(await Page.locator(".dashboard-divider").count(), 1);
   Assert.equal(await Page.locator(".slider-column").isVisible(), false);
   Assert.equal(await Page.locator('[data-section="AiStatistics"]').isVisible(), true);
   const AiPanelBounds = await Page.locator('[data-section="AiControl"]').boundingBox();

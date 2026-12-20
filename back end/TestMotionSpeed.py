@@ -8,6 +8,15 @@ from test_bridge_home import make_controller as MakeController, displace as Disp
 from TestBasketCollision import LowController
 
 
+def setUpModule():
+    # Routes here fly velocity flight, as contact advances, calibration routes, stages across the encoder wrap and
+    # set_motion_tuning {"flight": "velocity"} still do; stream flight (opt-in since the 2026-12-04 arm trip) is
+    # TestStreamFlight's.
+    VelocityFlight = Patch.dict(Bridge.MotionTuningDefaults, {"flight": "velocity"})
+    VelocityFlight.start()
+    Unittest.addModuleCleanup(VelocityFlight.stop)
+
+
 class MotionSpeedTests(Unittest.TestCase):
     def TestValidationAndCapabilities(Self):
         Controller = Bridge.BridgeController()

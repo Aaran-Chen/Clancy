@@ -105,6 +105,12 @@ def setUpModule():
     Clock = Patch.object(Bridge, "ROUTE_REACH_ASSIGN_SECONDS", 60.0)
     Clock.start()
     Unittest.addModuleCleanup(Clock.stop)
+    # Routes here fly velocity flight, as contact advances, calibration routes, stages across the encoder wrap and
+    # set_motion_tuning {"flight": "velocity"} still do; stream flight (opt-in since the 2026-12-04 arm trip) is
+    # TestStreamFlight's.
+    VelocityFlight = Patch.dict(Bridge.MotionTuningDefaults, {"flight": "velocity"})
+    VelocityFlight.start()
+    Unittest.addModuleCleanup(VelocityFlight.stop)
 
 
 def V7ContactAllowance():
@@ -1556,6 +1562,10 @@ class FlyByRouteTests(Unittest.TestCase):
         First = next(Frame for Frame, Mode in Modes[Name] if Mode == OperatingMode.POSITION.value)
         return [Frame for Frame, Mode in Modes[Name] if Mode == OperatingMode.VELOCITY.value and Frame > First]
 
+    # The bounded re-arm chase (hold-settle-v2) as it runs without the hold integral and the gravity feedforward
+    # (gravity-ff-v1, which keep a joint resting within the band from re-arming at all: TestGravityHold).
+    @Patch.object(Bridge, "HoldIntegral", False)
+    @Patch.object(Bridge, "GravityFeedforward", False)
     def TestAJointSpringingBackAtEveryStopSettlesInsteadOfBeingChasedForEver(Self):
         """2026-11-11 16:08-16:10 (JitterStartRaw): at a far, level-wrist hover the lift and the pan sprang back after every
         stop, the hold re-armed them, they lurched back to the edge of the tolerance and stopped, and round again: a
@@ -1588,6 +1598,10 @@ class FlyByRouteTests(Unittest.TestCase):
         Self.assertEqual(Controller.state_snapshot()["hold_settle_version"], "hold-settle-v2")
         Self.assertEqual(Bridge.health()["hold_settle_version"], "hold-settle-v2")
 
+    # The bounded re-arm chase (hold-settle-v2) as it runs without the hold integral and the gravity feedforward
+    # (gravity-ff-v1, which keep a joint resting within the band from re-arming at all: TestGravityHold).
+    @Patch.object(Bridge, "HoldIntegral", False)
+    @Patch.object(Bridge, "GravityFeedforward", False)
     def TestASettledJointDriftingPastTheBandIsReArmed(Self):
         """A settled joint stays in its position hold only within HOLD_SETTLED_BAND_RAW: pushed 40 steps off (beyond the
         band), the hold re-arms it as before, and it settles again."""
@@ -1754,8 +1768,9 @@ class FlyByRouteTests(Unittest.TestCase):
         """Sprung back past 30 raw of error (ProtectionStallSeconds' threshold), the same stuck lift at the floor trips
         the stall protection after 3 s and coasts the arm. The breakaway frees it first; it still stops inside the
         route end's room when it lurches free at twice its command."""
+        # 2026-12-16 (StallNearRaw): stuck 40 steps short is no stall any more (a held load's sag tripped a healthy arm).
         Model, Frames, Fault, Errors, Stuck, Allowance = Self.SprungBack(40, 90.0, Breakaway=False)
-        Self.assertIn("shoulder_lift stalled", Fault or "")
+        Self.assertNotIn("stalled", Fault or "")
         Model, Frames, Fault, Errors, Stuck, Allowance = Self.SprungBack(40, 90.0)
         Self.assertIsNone(Fault)
         Self.assertGreater(Self.SprungBy(Errors), 40, "it sprang back past the stall threshold")

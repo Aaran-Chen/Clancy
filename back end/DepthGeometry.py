@@ -1035,7 +1035,8 @@ def _Level(Points) -> bool:
     Counted on a grid of LevelCellCm cells: at least LevelMinInteriorCells with all four neighbours covered."""
     if len(Points) < RingMinPoints:
         return False
-    Cells = {(int(X), int(Y)) for X, Y in np.floor(Points[:, :2] / LevelCellCm)}
+    # The distinct cells first (np.unique), then the set: the same cells as a set built over every point, far faster.
+    Cells = {(int(X), int(Y)) for X, Y in np.unique(np.floor(Points[:, :2] / LevelCellCm), axis=0)}
     Interior = sum(1 for X, Y in Cells if {(X - 1, Y), (X + 1, Y), (X, Y - 1), (X, Y + 1)} <= Cells)
     return Interior >= LevelMinInteriorCells
 

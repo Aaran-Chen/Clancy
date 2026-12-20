@@ -143,7 +143,7 @@ export function HandGuideExitNote(Previous: HandGuideExit | null, Next: HandGuid
 
 /** Whether a command must wait while hand guiding or its calibration runs (the bridge refuses them too). */
 export function BlockedWhileGuiding(Command: string): boolean {
-  return ["send_ik", "move_servo", "go_home", "set_home", "set_servo_limits", "set_gui_angle", "set_target", "bottle_demo"].includes(Command);
+  return ["send_ik", "move_servo", "go_home", "set_home", "set_servo_limits", "set_gui_angle", "set_target", "bottle_demo", "wave_demo"].includes(Command);
 }
 
 /** Whether a bridge refusal says hand guiding needs calibrating (again): its calibration is missing, from another version,

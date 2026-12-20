@@ -7,7 +7,8 @@ an already-running bridge.
 
 A latched motion fault now coasts all motors. Sources include hardware status
 bits (including unrecognized bits), lost encoder or protection feedback,
-unexpected torque loss, failed motion/hold writes, checked-route departures,
+unexpected torque loss, failed motion/hold writes, checked-route departures (only a
+warning while `ContactRefusals` in `RouteRunner.py` is `False`, as at present),
 motion timeout, excessive holding drift, and an interrupted control heartbeat
 while anything moves (below, Delayed control frames).
 An uncaught control-loop exception also attempts coast instead of being ignored.

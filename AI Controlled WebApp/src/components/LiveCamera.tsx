@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
-import { Bot, Ghost, Layers } from "lucide-react";
+import { Bot, Ghost, Hand, Layers } from "lucide-react";
 import FloatingCameraWindow from "./FloatingCameraWindow";
 import HoverLoupe from "./HoverLoupe";
 import { DepthReadingText, VideoPixelAt, type DepthReading } from "../lib/LiveViewDepth";
@@ -16,6 +16,38 @@ export function CameraConstraints(Profile: "Smooth" | "Detail"): MediaStreamCons
 // The bridge streams the Orbbec depth camera itself, so a browser webcam must
 // never open it: Windows lets only one program stream a camera.
 export function IsDepthCameraLabel(Label: string) { return /orbbec|gemini/i.test(Label); }
+
+// The wrist camera (C920 on the right gripper) as an inset in the live view (Aaran 2026-12-17: "make its i can also
+// see a feed of the wrist cam"). Long-polls the bridge's /wristcam/frame.jpg (after=<last seq>), one frame at a time.
+function WristInset({ FrameUrl }: { FrameUrl: string }) {
+  const [Src, SetSrc] = useState<string | null>(null);
+  const [Note, SetNote] = useState("Wrist camera: connecting");
+  useEffect(() => {
+    let Cancelled = false; let Seq = 0; let Url: string | null = null; const Abort = new AbortController();
+    (async () => {
+      while (!Cancelled) {
+        try {
+          const Response = await fetch(`${FrameUrl}?after=${Seq}`, { cache: "no-store", signal: Abort.signal });
+          if (Response.status === 200) {
+            Seq = Number(Response.headers.get("X-Frame-Seq") ?? Seq);
+            const Next = URL.createObjectURL(await Response.blob());
+            if (Url) URL.revokeObjectURL(Url);
+            Url = Next; if (!Cancelled) { SetSrc(Next); SetNote(""); }
+          } else if (Response.status === 503) { if (!Cancelled) SetNote("Wrist camera: no frames"); await new Promise(R => setTimeout(R, 1000)); }
+          else if (Response.status !== 204) await new Promise(R => setTimeout(R, 1000));
+        } catch { if (Cancelled) break; SetNote("Wrist camera: bridge unreachable"); await new Promise(R => setTimeout(R, 1500)); }
+      }
+    })();
+    return () => { Cancelled = true; Abort.abort(); if (Url) URL.revokeObjectURL(Url); };
+  }, [FrameUrl]);
+  return <div className="wrist-inset" onPointerMove={Event => Event.stopPropagation()}
+    style={{ position: "absolute", right: 8, bottom: 8, width: "32%", aspectRatio: "16 / 9", zIndex: 3, borderRadius: 6, overflow: "hidden",
+      border: "1px solid rgba(255,255,255,0.6)", background: "#111", boxShadow: "0 2px 8px rgba(0,0,0,0.4)" }}>
+    {Src && <img src={Src} alt="Wrist camera" draggable={false} style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />}
+    {Note && <span style={{ position: "absolute", inset: 0, display: "grid", placeItems: "center", color: "#ddd", fontSize: 11 }}>{Note}</span>}
+  </div>;
+}
+const WristInsetKey = "SO101.WristInset";
 
 // In depth mode the <video> plays a canvas stream fed by bridge frames. The
 // canvas holds exactly the frame whose depth the bridge can look up, so
@@ -71,6 +103,7 @@ export default memo(function LiveCamera({ VideoRef, Profile, Source, DepthFrameU
   DepthOverlay, DepthOverlayUrl, OnDepthOverlayChange }: LiveCameraProps) {
   const [State, SetState] = useState("Connecting"), [Active, SetActive] = useState(false);
   const [Expanded, SetExpanded] = useState(false);
+  const [WristOn, SetWristOn] = useState(() => localStorage.getItem(WristInsetKey) !== "0");
   const [Onion, SetOnion] = useState(LoadOnionSkin);
   useEffect(() => { try { localStorage.setItem(OnionSkinKey, JSON.stringify(Onion)); } catch { /* storage blocked: the choice lasts this session */ } }, [Onion]);
   const LastFrame = useRef(0);
@@ -263,7 +296,10 @@ export default memo(function LiveCamera({ VideoRef, Profile, Source, DepthFrameU
   const OnionToggle = <button type="button" aria-label="Onion skin" aria-pressed={Onion.On}
     data-tip={Onion.On ? "Hides the onion skin reference frame." : "Onion skin: shows a reference frame over the live view, to move objects back to exactly where they were."}
     onClick={() => SetOnion(Previous => ({ ...Previous, On: !Previous.On }))}><Ghost size={16} /></button>;
-  return <FloatingCameraWindow Expanded={Expanded} OnExpandedChange={SetExpanded} Actions={<>{OverlayToggle}{OnionToggle}</>}>
+  const WristToggle = <button type="button" aria-label="Wrist camera" aria-pressed={WristOn}
+    data-tip={WristOn ? "Hides the wrist camera inset." : "Shows the wrist camera (on the gripper) as an inset in the live view."}
+    onClick={() => SetWristOn(Value => { const Next = !Value; localStorage.setItem(WristInsetKey, Next ? "1" : "0"); return Next; })}><Hand size={16} /></button>;
+  return <FloatingCameraWindow Expanded={Expanded} OnExpandedChange={SetExpanded} Actions={<>{OverlayToggle}{OnionToggle}{WristToggle}</>}>
     <div ref={FrameRef} className="video-frame" data-depth-hover={ShowOverlay} onPointerMove={ShowOverlay ? TrackHover : undefined} onPointerLeave={EndHover}>
       <video ref={VideoRef} autoPlay playsInline muted />
       {/* With the depth readout on, a magnifier follows the pointer too (the exact frame, from the depth canvas). */}
@@ -285,6 +321,7 @@ export default memo(function LiveCamera({ VideoRef, Profile, Source, DepthFrameU
         {HoverText ?? OverlayNote ?? (Near && Far ? `Depth: blue ${Near} cm to red ${Far} cm` : "Depth overlay")}</div>}
       {!Active && <div className="video-placeholder robot-avatar"><Bot size={50} strokeWidth={1.2} /><span>{State}</span></div>}
       {Countdown !== null && <div className="countdown-overlay"><span>{Countdown}</span></div>}
+      {WristOn && <WristInset FrameUrl={DepthFrameUrl.replace("/depthcam/frame.jpg", "/wristcam/frame.jpg")} />}
     </div>
   </FloatingCameraWindow>;
 });

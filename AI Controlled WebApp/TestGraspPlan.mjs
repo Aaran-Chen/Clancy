@@ -537,8 +537,11 @@ Test('the GRASP PLAN line: the verbatim plan, then one step at a time from where
   Assert.deepEqual(MotionIn(OpenHover), { target_cm: UsbPlan.Hover, wrist_pitch_degrees: UsbPlan.HoverPitch, gripper_before: UsbPlan.OpenFraction });
   Assert.deepEqual(MotionIn(Line(HomeTip, UsbOpen)), { target_cm: UsbPlan.Hover, wrist_pitch_degrees: UsbPlan.HoverPitch });
   const Descend = Line(UsbPlan.Hover, UsbOpen);
-  Assert.match(Descend, /the tip is above the grasp point: descend straight down to the GRASP POINT Z -0\.8: "motion_proposal":\{"move_delta_cm":\{"left":0,"farther":0,"up":-6\.0\},"wrist_pitch_degrees":-53\.6\}\./);
-  Assert.deepEqual(MotionIn(Descend), { move_delta_cm: { left: 0, farther: 0, up: -6 }, wrist_pitch_degrees: UsbPlan.Pitch });
+  // THREE-LEG CHAIN (lib/AiChain.ts, 2026-12-04): the descent, the close and the lift as ONE motion.
+  Assert.match(Descend, /the tip is above the grasp point: descend straight down to the GRASP POINT Z -0\.8, then close the gripper and lift 6 cm straight up, as ONE chained motion of three parts: "motion_proposal":\{"first_target_cm":\{"x":7\.1,"y":32\.0,"z":-0\.8\},"first_wrist_pitch_degrees":-53\.6,"move_delta_cm":\{"left":0,"farther":0,"up":6\},"gripper_before":0\.0\}\. Copy it exactly: it is ONE motion_proposal of three parts/);
+  const Tenth = Value => Number(Value.toFixed(1));
+  Assert.deepEqual(MotionIn(Descend), { first_target_cm: { x: Tenth(UsbPlan.Grasp.x), y: Tenth(UsbPlan.Grasp.y), z: Tenth(UsbPlan.Grasp.z) },
+    first_wrist_pitch_degrees: Tenth(UsbPlan.Pitch), move_delta_cm: { left: 0, farther: 0, up: 6 }, gripper_before: 0 });
   // Closed at the hover point it opens alone: the step after it is the descent, never chained. (To the plan's 50%, soft gripper.)
   Assert.deepEqual(MotionIn(Line(UsbPlan.Hover, 0.034)), { direct_servo_targets: [{ name: 'gripper', target_fraction: UsbPlan.OpenFraction }] });
   const CloseLift = Line(UsbPlan.Grasp, UsbOpen);

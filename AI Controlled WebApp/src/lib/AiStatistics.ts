@@ -1,4 +1,6 @@
-export type AiUsage = { Model: string; InputTokens: number | null; OutputTokens: number | null; TotalTokens: number | null; DurationMs: number };
+// ReplyModel: the "model" field of the reply itself (Ollama names the model that answered), so the AI panel can say what
+// actually ran rather than what was asked for (lib/AiInUse.ts); null when the reply names none.
+export type AiUsage = { Model: string; ReplyModel?: string | null; InputTokens: number | null; OutputTokens: number | null; TotalTokens: number | null; DurationMs: number };
 export type AiStatistics = { Responses: number; Failures: number; ReportedTokens: number | null; UnreportedResponses: number; Last: AiUsage | null };
 export const EmptyAiStatistics: AiStatistics = { Responses: 0, Failures: 0, ReportedTokens: null, UnreportedResponses: 0, Last: null };
 
@@ -9,7 +11,8 @@ export function ReadAiUsage(Data: Record<string, unknown>, DurationMs: number, M
   const Count = (Value: unknown) => typeof Value === "number" && Number.isSafeInteger(Value) && Value >= 0 ? Value : null;
   const InputTokens = Count(Usage.prompt_tokens) ?? Count(Data.prompt_eval_count), OutputTokens = Count(Usage.completion_tokens) ?? Count(Data.eval_count);
   const TotalTokens = Count(Usage.total_tokens) ?? (InputTokens !== null && OutputTokens !== null ? Count(InputTokens + OutputTokens) : null);
-  return { Model, InputTokens, OutputTokens, TotalTokens, DurationMs: Math.max(0, DurationMs) };
+  const ReplyModel = typeof Data.model === "string" && Data.model.trim() ? Data.model.trim() : null;
+  return { Model, ReplyModel, InputTokens, OutputTokens, TotalTokens, DurationMs: Math.max(0, DurationMs) };
 }
 
 export function AddAiUsage(Previous: AiStatistics, Usage: AiUsage): AiStatistics {

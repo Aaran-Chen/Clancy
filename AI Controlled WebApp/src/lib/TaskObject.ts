@@ -247,6 +247,15 @@ const TrackBaseCm = 3;
 
 const Xy = (A: Point, B: Point) => Math.hypot(A.x - B.x, A.y - B.y);
 /**
+ * TARGET LOCK (2026-12-03 15:28): once a typed task's object was measured clean, nothing farther than RebindGateCm from
+ * that spot (Anchor, the AI's frame) is taken as it for the rest of the typed task, its auto-answered go-aheads
+ * included. That day the arm hid the red wrapper, the binding moved to a "red" thing 57 cm out, and the model inched the
+ * arm 8 motions toward it. A generic phrase ("the trash", "a thing") is not locked: it may mean the next one.
+ */
+export function WithinTaskAnchor(Object_: Point, Anchor: Point | null, Query: Pick<TaskObjectQuery, "Generic"> | null | undefined): boolean {
+  return !Anchor || !Query || Query.Generic || Xy(Object_, Anchor) <= RebindGateCm;
+}
+/**
  * Whether a measured object stands where the task says: on the desk (not in the bin, not on a shelf or platform), in
  * the bin, or on a shelf or platform (a declared surface, back end/DeclaredSurfaces.json). With nothing measured on a
  * declared surface (none declared), "on the shelf" picks among them all, as before such surfaces were measured.

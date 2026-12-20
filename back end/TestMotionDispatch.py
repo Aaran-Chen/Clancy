@@ -14,6 +14,12 @@ def setUpModule():
                   Patch.object(Bridge, "ROUTE_REACH_ASSIGN_SECONDS", 60.0)):
         Guard.start()
         Unittest.addModuleCleanup(Guard.stop)
+    # Routes here fly velocity flight, as contact advances, calibration routes, stages across the encoder wrap and
+    # set_motion_tuning {"flight": "velocity"} still do; stream flight (opt-in since the 2026-12-04 arm trip) is
+    # TestStreamFlight's.
+    VelocityFlight = Patch.dict(Bridge.MotionTuningDefaults, {"flight": "velocity"})
+    VelocityFlight.start()
+    Unittest.addModuleCleanup(VelocityFlight.stop)
 
 
 class MotionDispatchTests(Unittest.TestCase):

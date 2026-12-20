@@ -1,6 +1,7 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { ReadDashboardSetting, SaveDashboardSetting, type DashboardMode } from "../lib/DashboardLayout";
+import ResizeHandle, { UseSavedHeight } from "./ResizeHandle";
 
 type DashboardSectionProps = {
   SectionId: string;
@@ -22,12 +23,17 @@ export default function DashboardSection({ SectionId, Title, Mode, Detail, Actio
     Ai: ReadDashboardSetting(`Ai.${SectionId}.Collapsed`) === true,
   }));
   const Minimized = Collapsed[Mode];
+  // Drag the bottom edge to any height (kept per mode); double-click it for the fitted height again.
+  const SectionRef = useRef<HTMLElement>(null);
+  const [Height, SetHeight, ResetHeight] = UseSavedHeight(`${Mode}.${SectionId}.Height`);
+  const Sized = Height !== null && !Minimized;
   const Toggle = () => {
     SetCollapsed(Previous => ({ ...Previous, [Mode]: !Minimized }));
     SaveDashboardSetting(`${Mode}.${SectionId}.Collapsed`, !Minimized);
   };
   return (
-    <section className={`dashboard-section command-panel ${ClassName}`} data-section={SectionId} data-minimized={Minimized} data-stale={Stale || undefined} hidden={Hidden}>
+    <section ref={SectionRef} className={`dashboard-section command-panel ${ClassName}`} data-section={SectionId} data-minimized={Minimized} data-stale={Stale || undefined} hidden={Hidden}
+      data-user-height={Sized || undefined} style={Sized ? { height: Height, maxHeight: "none", minHeight: 0, flex: "none" } : undefined}>
       <div className="panel-heading">
         <button className="section-toggle" type="button" onClick={Toggle} aria-expanded={!Minimized}
           aria-controls={ContentId} aria-label={`${Minimized ? "Restore" : "Minimize"} ${Title}`}
@@ -40,6 +46,7 @@ export default function DashboardSection({ SectionId, Title, Mode, Detail, Actio
         {Actions}
       </div>
       <div id={ContentId} className="dashboard-section-content" hidden={Minimized}>{children}</div>
+      {Minimized ? null : <ResizeHandle Label={`the ${Title} panel`} Target={() => SectionRef.current} OnResize={SetHeight} OnReset={ResetHeight} />}
     </section>
   );
 }

@@ -3,6 +3,28 @@
 # A pattern ending in / is a folder: everything under it is left out.
 # Otherwise * matches any characters (slashes too) and ? matches one.
 # Text after " # " on a line is a comment.
+# A line starting with ! is an exception: that exact path is published.
+
+# Approved pictures and clips: !path keeps exactly that file, whatever the patterns below say (no wildcards)
+!docs/media/grabs/clancy-grabs-puzzle-cube.mp4
+!docs/media/grabs/clancy-grabs-tape-measure-preview.gif
+!docs/media/grabs/clancy-grabs-tape-measure.mp4
+!docs/media/grabs/clancy-holding-puzzle-cube.jpg
+!docs/media/grabs/clancy-holding-tape-measure.jpg
+!docs/media/hardware/clancy-arm-and-camera-mast.jpg
+!docs/media/hardware/clancy-cad-turntable.gif
+!docs/media/hardware/clancy-waving.gif
+!docs/media/hardware/large-gripper-vs-stock.jpg
+!docs/media/hardware/soft-finger-load-model.jpg
+!docs/media/hardware/soft-gripper-cad.jpg
+!docs/media/motion/inverse-kinematics-target.gif
+!docs/media/motion/qwen-reply-to-arm-target.gif
+!docs/media/motion/web-app-manual-mode.jpg
+!docs/media/tasks/paper-into-basket-4x.gif
+!docs/media/tasks/wrapper-into-basket-4x.gif
+!docs/media/vision/depth-map-of-desk.jpg
+!docs/media/vision/grab-replayed-in-point-cloud.mp4
+!docs/media/vision/point-cloud-with-measured-objects.jpg
 
 # Images: the public repo is code only (no tracked SVG is used by the app)
 *.png  # screenshots, depth frames
@@ -25,6 +47,7 @@
 
 # Agent workspace and private notes (they stay in the private repo)
 .claude/  # agent scratch, repro scripts, launch config
+CLAUDE.md  # agent team notes
 PROGRESS.md  # private progress log
 Demos/  # demo material, if any
 

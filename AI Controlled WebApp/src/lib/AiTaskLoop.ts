@@ -37,8 +37,13 @@ export type AiChatMessage = { role: "user" | "assistant"; content: string; turn?
 // allowed motion, so the task ends once the last leg is sent. Every task end clears the wait, so a stop
 // between the legs drops the second one. First: the leg being waited on; StartRaw: every servo's present
 // raw when the chain was approved (a gripper leg must leave the arm joints there).
-export type TaskSettleChain = { Part: 1 | 2; Next: ChainLeg | null; CheckIn: boolean; EndsTask: boolean;
-  First?: ChainLeg | null; StartRaw?: Partial<Record<ServoName, number>> | null };
+// A THREE-LEG CHAIN (AiChain.ts) waits the same way for each of its legs: Part counts up to Of, Rest holds the legs
+// after Next, and StartRaw is where every servo was when the leg waited on was sent. Close gate (AiChain.ts
+// ChainCloseGateIssue): Next is the close after the chain's first move, the descent, checked from the gripper's reading;
+// Mark: the bridge's last event when the leg waited on was sent (a motion abort since then stopped it).
+export type TaskSettleChain = { Part: number; Next: ChainLeg | null; CheckIn: boolean; EndsTask: boolean;
+  First?: ChainLeg | null; StartRaw?: Partial<Record<ServoName, number>> | null; Rest?: ChainLeg[]; Of?: number; CloseGate?: boolean;
+  Mark?: BridgeEventMark | null };
 // StartedEpoch: the bridge's motion epoch when the motion was seen to start. A bridge motion
 // starts or stops only with a new epoch, so a later one while a chain's first leg runs means
 // something else moved or stopped the arm (Coast, Hold, Home, a slider, a stop).
@@ -46,6 +51,19 @@ export type TaskSettleChain = { Part: 1 | 2; Next: ChainLeg | null; CheckIn: boo
 // jaws to hold still (ChainGripperStill).
 export type TaskSettleWait = { approvedAt: number; epoch: number; startedAt: number | null; StartedEpoch?: number | null;
   Chain?: TaskSettleChain | null; SettledAt?: number | null };
+// A CHAIN LEG THE BRIDGE CALLED BUSY (Q22 2026-12-04 09:05:15): the close had settled for the app, but the bridge's
+// position hold re-armed the gripper (resting 10 steps open of its 595 hold point, GRIPPER_GOAL_TOLERANCE_RAW 8) at the
+// very moment the lift leg arrived, and refused it: "Wait for this motion to finish, or press Stop before another move".
+// That refusal moved nothing and a re-arm lasts well under a second, so a later leg it refused is sent again after
+// ChainBusyRetryMs, up to ChainBusyRetries times, through the same checks; then it is refused as before.
+export const ChainBusyRetries = 3;
+export const ChainBusyRetryMs = 800;
+const BridgeBusyPattern = /wait for this motion to finish/i;
+/** The wait before sending again a chain leg the bridge refused, or null: only a later leg (Part 2 on), only the bridge's
+ * busy refusal, and only ChainBusyRetries times (Tries: how many times it was sent again already). */
+export function ChainBusyRetryDelay(Text: string, Part: number, Tries: number): number | null {
+  return Part >= 2 && BridgeBusyPattern.test(Text) && Tries < ChainBusyRetries ? ChainBusyRetryMs : null;
+}
 export type TaskSettleBridge = { Epoch: number; StateAgeMs: number; RouteActive: boolean; Moving: boolean;
   WithinTolerance: boolean; MotionTimeoutMs: number };
 export type TaskSettleVerdict = "waiting" | "started" | "settled" | "not-started" | "timeout";
@@ -84,6 +102,26 @@ export function TaskSettleVerdictFor(Wait: TaskSettleWait, Now: number, Bridge: 
  */
 export function ChainLegInterrupted(Wait: TaskSettleWait, Epoch: number) {
   return Boolean(Wait.Chain?.Next) && Wait.startedAt !== null && Wait.StartedEpoch != null && Epoch !== Wait.StartedEpoch;
+}
+
+// A close's jaws read stopped on the object when they stand this far (fraction) short of where they were sent.
+export const ChainContactShortFraction = 0.02;
+// How far (raw) the arm's joints may have been pushed by a close that met the object, for the lift to still follow.
+export const ChainContactDriftRaw = 40;
+/**
+ * Whether a chain's interrupted first leg is a close the bridge stopped holding on contact: a closing gripper leg, a
+ * motion_abort newer than the one when the motion was sent (Sent), torque on, no latched fault, and the jaws stopped
+ * short of their goal (on the object). Then the close is done where the jaws met it and the lift follows (Q10, Q12, Q13,
+ * 2026-12-04: squeezing the crushed cup pushed shoulder_pan about 20 steps, the bridge stopped holding, "left the checked
+ * basket route", and the task ended with the cup in the jaws). The bridge's stop itself is unchanged.
+ */
+export function ChainCloseHeldOnContact(Wait: TaskSettleWait, Sent: BridgeEventMark | null, Now: BridgeEventMark | null,
+  Arm: { Torque: boolean; Fault: boolean; StartFraction: number; PresentFraction: number }): boolean {
+  const First = Wait.Chain?.First;
+  if (!First || First.Kind !== "gripper" || !Wait.Chain?.Next) return false;
+  if (!(First.Fraction < Arm.StartFraction - 0.05)) return false;
+  if (!Arm.Torque || Arm.Fault || !BridgeStoppedSince(Sent, Now)) return false;
+  return Arm.PresentFraction > First.Fraction + ChainContactShortFraction;
 }
 
 // A chain's gripper leg reads settled within the settle tolerance while the jaws can still creep
@@ -347,6 +385,8 @@ export type TaskEndSource = "stop_task" | "stop_and_hold" | "emergency_stop" | "
   | "self_calibration" | "disconnect" | "manual_mode" | "block" | "new_task" | "arm_moving" | "timeout" | "error"
   | "camera_gate" | "bridge_refused" | "step_limit" | "motion_not_started" | "motion_timeout" | "app"
   | "model_done" | "model_ask" | "model_no_motion" | "context_reset" | "chain_interrupted"
+  // The model said done twice on a close that held nothing (lib/AiMeasurements.ts EmptyCloseNote): ended not done.
+  | "empty_close"
   // The app ended a grab-only task itself after its GRASP PLAN's lift with the jaws holding the object (lib/AppPlannedSteps.ts).
   | "app_done"
   // Not ready for a task: the running bridge is not the code this page expects, or a joint reading is overridden.
@@ -377,6 +417,15 @@ export function ArmNotStillReason(State: ArmMotionState): string | null {
   if (State.RouteActive || State.Moving || State.StillForMs < ArmStillHoldMs) return "the arm is moving";
   if (State.StateAgeMs >= TaskStateFreshMs) return `the bridge has sent no arm state for ${(State.StateAgeMs / 1000).toFixed(1)} s, as it does while it plans a motion`;
   return null;
+}
+
+// AUTO-APPROVE: how long an offered move shows on the card before Auto-approve approves it. A task's auto check-in
+// waits AutoApproveCheckInMs (the per-step speed-up, 2026-12-04: the 800 ms pause was 0.8 s of every ~9 s step); a
+// typed prompt's first move keeps the full AutoApproveTypedMs. Approve's own checks run the same either way.
+export const AutoApproveCheckInMs = 200;
+export const AutoApproveTypedMs = 800;
+export function AutoApproveDelayMs(CheckIn: boolean): number {
+  return CheckIn ? AutoApproveCheckInMs : AutoApproveTypedMs;
 }
 
 // Time limits for the network steps of one task step. A hung call used to

@@ -249,6 +249,44 @@ class SingleCallLocateTests(unittest.TestCase):
         Self.assertFalse(any(Item["task_match"] for Item in Result["objects"]))
         Self.assertIn("scene_error", Result)
 
+    def TestTheStrictQueryRunsWhileTheRowsAreMeasured(Self):
+        # SPEED (2026-12-04): the query's model call (1.4-2.1 s live) used to start after every row was measured from
+        # depth (0.3-0.7 s). It now starts as soon as it is known to be needed, and its answer is read where it was.
+        Events = []
+        Measure = DG.MeasureBox
+
+        def Timed(*Arguments, **Keywords):
+            Result_ = Measure(*Arguments, **Keywords)
+            time.sleep(0.05)  # depth work as slow as a real frame's, so the order does not hang on thread start-up
+            Events.append("measured")
+            return Result_
+
+        class SlowQuery(FakeOllama):
+            def __call__(Self_, Url, Payload=None, timeout=10):
+                Prompt = Payload["messages"][0]["content"]
+                Query = "The image may NOT contain it" in Prompt and "complete inventory" not in Prompt
+                if Query:
+                    Events.append("query started")
+                    time.sleep(0.3)
+                Answer = super().__call__(Url, Payload, timeout)
+                if Query:
+                    Events.append("query answered")
+                return Answer
+
+        for Name, Rows, Task in (("no task row", [["eraser", *Grid(Tight(Eraser))], ["can", *Grid(Tight(DeskCan))]], None),
+                                 ("an empty task box", [["can", *Grid(Tight(Empty))], ["eraser", *Grid(Tight(Eraser))]], 1)):
+            with Self.subTest(Name):
+                Events.clear()
+                Fake = SlowQuery(Single(Rows, Task), Query=json.dumps([{"label": "can", "box": Grid(Tight(DeskCan))}]))
+                with patch.object(DG, "MeasureBox", side_effect=Timed):
+                    Result, _ = Locate(Fake)
+                Self.assertEqual(Result["model_calls"], 2)
+                # Rows were measured while the query's call ran, not all before it started.
+                Self.assertIn("measured", Events[Events.index("query started"):Events.index("query answered")])
+                Self.assertIn("measure", Result["timing_ms"])
+                Self.assertIsNotNone(Result["timing_ms"]["task_query_wait"])
+                Self.assertEqual([Item["label"] for Item in Result["objects"] if Item["task_match"]], ["can"])
+
     def TestAQueryBoxOnAMeasuredObjectMarksIt(Self):
         Fake = FakeOllama(Single(Self.Rows(), None), Query=json.dumps([{"label": "can", "box": Grid(Tight(DeskCan))}]))
         Result, _ = Locate(Fake)

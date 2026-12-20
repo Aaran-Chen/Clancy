@@ -1,13 +1,15 @@
 # AI Controlled Arm — Web GUI
 
+> **Safety warning:** In the default mode (Base Clancy), the AI moves the arm on its own, without waiting for approval. Collision and contact checks at most warn about or score the risk of a move, and most do not block it, so the arm can hit its basket, its body, the other arm, or you. Some collision and contact tests currently fail. Keep people clear, start at low speed, and stay within reach of the emergency stop.
+
 A browser app for driving a 6-joint **SO-101 robotic arm** by chatting with a
 local AI model. You type something like *"move 5 cm to the left and open the
-gripper"*; the AI proposes a motion; you see it previewed on a 3D model, and
-**nothing moves until you click Approve.**
+gripper"*; the AI proposes a motion and you see it on a 3D model. **In the
+default mode (Base Clancy) the arm then moves without waiting for approval.**
 
 This is the AI version of the SO-101 web controller. It reuses the same 3D
-preview, joint sliders, and target controls, and adds an AI chat panel with a
-human-in-the-loop approval step.
+preview, joint sliders, and target controls, and adds an AI chat panel with an
+approval step that Base Clancy, Clancy Quick and Clancy Dual skip.
 
 > **New here? Read [docs/HOW_IT_WORKS.txt](docs/HOW_IT_WORKS.txt) first.** It is a
 > hyper-detailed, top-to-bottom walkthrough of exactly how this version works:
@@ -84,7 +86,8 @@ AI Controlled WebApp/
    remembers it in `.backend-python.txt`, so it only searches once.
    The packages are `fastapi`, `uvicorn`, `pyserial`, and `scservo_sdk`.
 3. **Ollama** running somewhere reachable, with a vision model pulled: the app
-   tries `qwen3.8:27b` first (`ollama pull qwen3.8:27b`). See *Configuration* below.
+   tries `muse-glimmer-1.5:30b-q4_K` first (`ollama pull muse-glimmer-1.5:30b-q4_K`,
+   Ollama 0.40.25 or newer). See *Configuration* below.
 4. *(Optional)* the **SO-101 arm** plugged in over USB. Without it, the app still
    runs in **local preview** mode — you can move the on-screen model and chat
    with the AI, but no hardware moves.
@@ -136,7 +139,7 @@ npm run dev
 ```
 
 How a model is chosen, in order:
-1. The model `back end/OllamaOptions.json` names (`"model"`: `qwen3.8:27b`), if it
+1. The model `back end/OllamaOptions.json` names (`"model"`: `muse-glimmer-1.5:30b-q4_K`), if it
    is installed and its `/api/show` capabilities include `vision`.
 2. Otherwise the largest installed model whose `/api/show` capabilities include
    `vision`.
@@ -295,8 +298,9 @@ re-read its whole ~9000-token prompt (3.0-3.5 s). With it a check-in reads only
 its own ~4300 new tokens (see `docs/HOW_IT_WORKS.txt` STEP 2). A model call has
 120 s and `/locate` 60 s; at the limit the task ends with the reason.
 
-Recommended model: `qwen3.8:27b`, the one the app tries first (`"model"` in
-`back end/OllamaOptions.json`). In the 2026-10-01 replay of 20 recorded check-ins
+Recommended model: `muse-glimmer-1.5:30b-q4_K`, the one the app tries first (`"model"` in
+`back end/OllamaOptions.json`), with Ollama 0.40.25 or newer. An earlier default was
+`qwen3.8:27b`: in the 2026-10-01 replay of 20 recorded check-ins
 it copied the app's NEXT STEP exactly 93% of the time against `qwen3.6:latest`'s
 71%, and invented 2 moves in 40 against 10, at about 3.8 s a call against 1.7 s
 (16 GiB of VRAM against 22 at `num_ctx` 32768). `qwen3.6:latest` (Qwen3.6-35B-A3B,
@@ -325,7 +329,7 @@ The full rules are in [docs/HOW_IT_WORKS.txt](docs/HOW_IT_WORKS.txt), section 8.
   back with the nearest possible target.
 - **Desk floor.** Outside the top tray's open top (Y less than 23.3, inside its
   front rim), an AI target and the gripper's lowest point may not go more than
-  1 cm below the desk. The whole cart's bounds reach Y 29.1 over the desk and
+  1 cm below the desk (in Base Clancy this only warns). The whole cart's bounds reach Y 29.1 over the desk and
   are not used for this.
 - **Bridge refusals.** The first refusal of an approved move goes back to the
   model with the bridge's reason (for IK: how close the closest pose came and
@@ -357,19 +361,25 @@ another device" in the repo's README.
 
 ## Safety
 
-- **The AI never moves the arm on its own.** Every proposed motion waits in an
-  approval box for you to click **Approve** or **Block**.
-- Before approving, the app runs the proposal through its own inverse-kinematics
+- **In the default mode (Base Clancy) the AI moves the arm on its own**, without
+  approval, and so do Clancy Quick and Clancy Dual. In Clancy + Spatial each proposed
+  motion waits in an approval box for you to click **Approve** or **Block**, unless
+  Auto-approve is on. The SmolVLA and π0.5 modes run their own moves only after your
+  typed sign-off.
+- Before sending a move, the app runs the proposal through its own inverse-kinematics
   check. An unreachable target is moved to the nearest reachable one within the
   snap's caps, and shown as such; otherwise it is refused and the AI is asked
   to revise (up to 4 times).
 - AI targets, and the gripper's lowest point, stay above a floor 1 cm under the
-  desk everywhere outside the top tray's open top.
+  desk everywhere outside the top tray's open top, except in Base Clancy, where going
+  below it only warns.
 - A gripper that closes on an object holds it with a bounded squeeze instead of
   tripping stall protection and coasting the arm (`back end/MotorProtection.md`).
 - Poses and routes that would hit the cart, mast or camera head, or put any
-  part of the arm behind the rearward limit (display Y -30), are refused before
-  any motor is written. There is no centre-of-mass or tipping check (replaced by
+  part of the arm behind the rearward limit (display Y -30), are **not** refused at
+  present: `ContactRefusals` in `back end/RouteRunner.py` is `False`. Clancy Quick and
+  Clancy Dual routes get a contact risk score, and in Base Clancy the page only logs a
+  warning. There is no centre-of-mass or tipping check (replaced by
   the rearward limit on 2026-09-28) and no shoulder-load limit (removed
   2026-10-03).
 - Object positions come only from a capture whose camera check passed. With no

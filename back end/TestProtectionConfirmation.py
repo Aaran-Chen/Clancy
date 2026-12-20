@@ -75,6 +75,12 @@ def setUpModule():
                   patch.object(Bridge, "RaiseProcessPriority", lambda: HardwareCalls.append("priority raised") or "normal")):
         Patch.start()
         unittest.addModuleCleanup(Patch.stop)
+    # Routes here fly velocity flight, as contact advances, calibration routes, stages across the encoder wrap and
+    # set_motion_tuning {"flight": "velocity"} still do; stream flight (opt-in since the 2026-12-04 arm trip) is
+    # TestStreamFlight's.
+    VelocityFlight = patch.dict(Bridge.MotionTuningDefaults, {"flight": "velocity"})
+    VelocityFlight.start()
+    unittest.addModuleCleanup(VelocityFlight.stop)
 
 
 def CorruptReads(Device: FakeServoDevice, Id: int, Changes: dict[int, bytes], Times: int) -> list[int]:

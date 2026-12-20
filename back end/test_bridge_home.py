@@ -371,7 +371,12 @@ def test_hold_locks_where_the_arm_is_not_a_stale_goal():
     ok, _ = controller.toggle_torque()
     assert ok and controller.torque_enabled
 
-    assert bus.reg("elbow_flex", "Goal_Position") == posed, "Hold must target the live position"
+    # The live position, past it only by the gravity feedforward (bs.GravityFeedforward, gravity-ff-v1): its target is it.
+    elbow = controller.servos["elbow_flex"]
+    assert elbow.target_raw == posed, "Hold must target the live position"
+    assert bus.reg("elbow_flex", "Goal_Position") == posed + elbow.HoldFfRaw + elbow.HoldIntegralRaw, \
+        "Hold must target the live position"
+    assert abs(elbow.HoldFfRaw + elbow.HoldIntegralRaw) <= bs.HoldOffsetLimitRaw
     assert bus.reg("elbow_flex", "Goal_Speed") != 0, "Hold must arm the motion profile"
     assert bus.reg("elbow_flex", "Operating_Mode") == OperatingMode.POSITION.value
 

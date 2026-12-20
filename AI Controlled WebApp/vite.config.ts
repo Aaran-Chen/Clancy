@@ -15,6 +15,9 @@ import { StartNimbleWarmer, WarmOptionsFrom } from "./scripts/NimbleWarmup";
 // Default to the Ollama instance on THIS machine. Override the target with the
 // OLLAMA_BASE_URL environment variable to point at a different host.
 const ollamaBaseUrl = process.env.OLLAMA_BASE_URL ?? "http://127.0.0.1:11434";
+function OllamaHostOf(BaseUrl: string): string | null {
+  try { return new URL(BaseUrl).host || null; } catch { return null; }
+}
 
 // The UniDepth depth server (see "back end/Depth Server.py") runs on the GPU PC.
 // Proxy it here too so the browser avoids CORS. Override with DEPTH_BASE_URL.
@@ -418,6 +421,8 @@ export function bridgeSavedFilesPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), bridgeLauncherPlugin(), bridgeSavedFilesPlugin()],
+  // The AI panel says which Ollama host the model calls go to (src/lib/AiInUse.ts); only the dev server knows it.
+  define: { __SO101_OLLAMA_HOST__: JSON.stringify(OllamaHostOf(ollamaBaseUrl)) },
   server: {
     // Clancy's port, also for a bare `npm run dev:web` (Vite's default 5173 is no dashboard port: the bridge refuses
     // its pages, audit 2 L3). Taken, it fails instead of drifting to 5182 beside a running app.

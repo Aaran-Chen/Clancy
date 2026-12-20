@@ -250,6 +250,33 @@ def OtherArmBoxes(Geometry, Angles, Side, OtherSide, MotionDegrees=0.0, Label="o
     return Out
 
 
+# CONTACT RISK (CollisionWorld.ContactRisk): a link box farther than RiskNearCm from everything scores 0; touching 0.5 (the
+# old refusal: ClearanceCm is 0); RiskFullDepthCm or more inside 1. Linear between.
+RiskNearCm = 2.0
+RiskFullDepthCm = 2.0
+RiskBisections = 7
+
+
+def RiskOfDistance(Distance):
+    """The contact risk (0..1) of a signed distance (cm): clearance positive, depth into the obstacle negative."""
+    if Distance >= RiskNearCm:
+        return 0.0
+    if Distance >= 0:
+        return 0.5 * (1.0 - Distance / RiskNearCm)
+    return min(1.0, 0.5 + 0.5 * (-Distance) / RiskFullDepthCm)
+
+
+class _NoSurface:
+    """A basket surface nothing overlaps (Frame["NoBasket"])."""
+
+    @staticmethod
+    def Overlaps(*Args, **Fields):
+        return False
+
+
+NoBasket = _NoSurface()
+
+
 class CollisionWorld:
     def __init__(Self, Geometry, Frame):
         Side = Frame.get("RobotFrame", {}).get("ControlledArm", "Right")
@@ -257,8 +284,15 @@ class CollisionWorld:
         # A callable answering whether the planning this world serves was cancelled (PlanningCancelled); None: never.
         Self.Cancel = None
         Self.Bounds = BasketBounds(Frame)
-        Self.Surface = Surfaces[Side]
-        Self.BodySurface = BodySurfaces[Side]
+        # Frame["NoBasket"] (CLANCY QUICK's /run_route moves only, RouteRunner.Basket, Aaran 2026-12-11 "the basket check is
+        # too safe, just remove it for now"): no basket surface. The body, camera head, other arm and scene stay.
+        Self.Surface = NoBasket if Frame.get("NoBasket") or Frame.get("NoContact") else Surfaces[Side]
+        # Frame["NoContact"] (CLANCY QUICK's /run_route, RouteRunner.ContactRefusals False, Aaran 2026-12-14: "just remove
+        # all preemptive contact issues and simply do a risk score"): nothing to contact at all: no basket, body, camera
+        # head, other arm, solids, measured scene or rearward limit. The route's risk is scored on the full world
+        # (ContactRisk) instead; joint limits, reach and every motion-time stop are not this world's and stay.
+        Self.NoContact = bool(Frame.get("NoContact"))
+        Self.BodySurface = NoBasket if Self.NoContact else BodySurfaces[Side]
         # The other arm where it stands (PeerArms; only while both arms are connected): its CAD, exact, like the basket
         # and the body (ArmSurface.PeerArm, no padding), which no relief for a held object or a measured scene's inset
         # ever shrinks. OtherArmBoxes: solids given as boxes (the bottle demo's bottle and desk; NearMissWorld's padded
@@ -299,6 +333,11 @@ class CollisionWorld:
                     Self.MountReason = f"Shoulder mounting collar intersects the {Reason}"
                 continue
             Self.Boxes.append((Box["Name"], Box["Link"], Bounds.mean(axis=0), (Bounds[1] - Bounds[0]) / 2, Radii))
+        if Self.NoContact:
+            Self.Peers, Self.OtherArm, Self.SceneObstacles, Self.SceneFree = [], [], [], None
+            Self.IndexScene()
+            Self.MinimumY = -Math.inf
+            Self.MountReason = None
         # Subdivide the joint whose travel moves the arm furthest first.
         Self.SplitWeights = Np.max([Box[4] for Box in Self.Boxes], axis=0)
         if Carried:
@@ -375,6 +414,52 @@ class CollisionWorld:
             if BoxesOverlap(Center, Rotation, Half, Bounds, Padding):
                 return Label
         return None
+
+    def ContactRisk(Self, Angles):
+        """CONTACT RISK (Aaran 2026-12-14): how likely a pose (joint angles, degrees) is to touch what this world holds, as
+        {"risk" 0..1, "distance_cm" (signed: the nearest link box's clearance, negative its depth into the obstacle,
+        None when nothing is within RiskNearCm), "part", "what"}. Each link box at the pose, static (no motion envelope
+        or tracking allowance), is grown until it meets something (clearance) or shrunk until it clears (depth), both by
+        bisection; the rearward limit counts its excess as depth. RiskOfDistance maps the nearest to the score: 0.5 is
+        touching (the old refusal, ClearanceCm 0), 1 is RiskFullDepthCm or more inside. Data only."""
+        Values = {Name: float(Angles.get(Name, 0.0)) for Name in Names}
+        Links, _ = Cad.Forward(Self.Geometry, Values)
+        Best = {"risk": 0.0, "distance_cm": None, "part": None, "what": None}
+
+        def Note(Distance, Part, What):
+            Risk = RiskOfDistance(Distance)
+            if Best["distance_cm"] is None or Distance < Best["distance_cm"]:
+                Best.update(risk=round(Risk, 3), distance_cm=round(Distance, 2), part=Part, what=What)
+        for Name, Link, Center, Half, _ in Self.Boxes:
+            Transform = Links[Link]
+            Place = (Transform[:3, :3] @ Center + Transform[:3, 3], Transform[:3, :3])
+            Scene = not Self.HoldingBox(Name, Link)
+            Hit = lambda Grow: Self.ObstacleReason(*Place, Np.maximum(Half + Grow, 0.0), 0.0, Scene)
+            Far = Hit(RiskNearCm)
+            if not Far:
+                continue
+            Part = Name.split("__")[0].replace("_", " ")
+            Inside = Hit(0.0)
+            if Inside:
+                if Hit(-RiskFullDepthCm):
+                    Note(-RiskFullDepthCm, Part, Inside)
+                    continue
+                Clear, Blocked = RiskFullDepthCm, 0.0  # shrink that clears / that still touches
+                for _ in range(RiskBisections):
+                    Middle = (Clear + Blocked) / 2
+                    Clear, Blocked = (Middle, Blocked) if not Hit(-Middle) else (Clear, Middle)
+                Note(-Clear, Part, Inside)
+            else:
+                Clear, Blocked = 0.0, RiskNearCm  # growth still clear / growth that touches
+                for _ in range(RiskBisections):
+                    Middle = (Clear + Blocked) / 2
+                    Clear, Blocked = (Middle, Blocked) if not Hit(Middle) else (Clear, Middle)
+                Note(Clear, Part, Far)
+        if Math.isfinite(Self.MinimumY):
+            Excess = Self.RearwardExcess(Links)
+            if Excess > -RiskNearCm:
+                Note(-Excess, "arm", "rearward limit")
+        return Best
 
     def TargetReason(Self, Point):
         Value = Np.array([Point[Axis] for Axis in ("x", "y", "z")], dtype=float)
@@ -894,6 +979,45 @@ class CollisionWorld:
             Middle = (First + Last) // 2
             return Span(First, Middle) + Span(Middle, Last)
         return Span(0, len(Gates))
+
+    def StraightLeg(Self, StartAngles, GoalAngles, StepsDegrees, Snap=None):
+        """The straight joint-space line from StartAngles to GoalAngles as a certified route (excluding the start), or
+        None when no gate spacing in StepsDegrees (degrees, tried in order) certifies it.
+
+        For a move that must run straight (the bridge's contact advance, ContactStop.StraightRun). An edge is certified
+        over its independent-progress box: every pose with each joint anywhere between the edge's two ends. PlanFrom
+        gates a leg every GateStepDegrees, and beside the cart those boxes can touch it where the line itself never
+        does (2026-12-02 18:56: the open jaws level at the desk, 6 cm in front of the tray, pushing in toward a paper
+        ball: every 6 degree gate "could contact the basket", every pose on the line clear, and the detour the planner
+        took instead was refused as not straight). Finer gates shrink each box toward the line. Every edge passes the
+        very check a planned leg's gates pass (EdgeBlocked, the same budget), start and goal included: nothing is
+        loosened, only the spacing. A start pose inside the allowance (StartRelief) is left to the planner's escape.
+        """
+        Snap = Snap or (lambda Values: Values)
+        Start = Np.array([StartAngles[Name] for Name in Names], dtype=float)
+        Goal = Np.array([GoalAngles[Name] for Name in Names], dtype=float)
+        if not Np.all(Np.isfinite([Start, Goal])) or Self.StartRelief(Start) is not None or Self.IntervalReason(Goal, Goal):
+            return None
+        Longest = float(Np.max(Np.abs(Goal - Start)))
+        if Longest <= 1e-9:
+            return None
+        Tried = set()
+        for Step in StepsDegrees:
+            Count = max(1, Math.ceil(Longest / float(Step) - 1e-9))
+            if Count in Tried:
+                continue
+            Tried.add(Count)
+            First = Snap(Start)
+            Gates = [Snap(Start + (Goal - Start) * (Index / Count)) for Index in range(1, Count)] + [Snap(Goal)]
+            Previous, Clear = First, True
+            for Point in Gates:
+                if Self.EdgeBlocked(Previous, Point, Budget=64):
+                    Clear = False
+                    break
+                Previous = Point
+            if Clear:
+                return Self.RouteDicts(Self.CoarsenLeg(First, Gates))
+        return None
 
     @staticmethod
     def RouteDicts(Points):

@@ -10,25 +10,30 @@ import {
   BestEffortNote, BindFromEstimate, BuildGraspGuard, CameraGateFailure, ClosedJawDescentReason, CameraMovedError, DeskRemeasuredNote, GripperClosedAfter, HeldFraction, IsUnreliable, MeasuredObjectsSummary, NextStepOf,
   NamesQuery, NoTaskObjectLine, ParseTaskObject, ReachFactsText, ReadLocateResponse, ResolveTaskObject, RobotCheckNote, TapeCorrectedReach, TaskFloor, TaskIntent, TaskNeedsPositions, TaskObjectLine, TaskObjectReachability, TaskSupport, UnreliableMeasurements,
   WithheldTaskObject, WithheldTaskStop, WithheldStopsTask, KeptDeskFloor, PlanSource, CloseTargetFraction,
-  UnreliableTargetReason, ClosedOnNothing, NextStepReminder, NoteGripperMove, PlannedStepOf, MeasuredObjectBox,
+  UnreliableTargetReason, ClosedOnNothing, EmptyCloseNote, EmptyCloseDonePrompt, type CloseLoad, NextStepReminder, NoteGripperMove, PlannedStepOf, MeasuredObjectBox,
   type CameraGate, type GraspState, type LocateResult, type LocatedObject, type ReachContext, type ReachPlanned, type TaskClose, type TaskObjectBinding,
   type TaskObjectQuery, type TaskObjectState, type TaskReachability,
 } from "./lib/AiMeasurements";
 import { GraspGuardReason, GraspPlanKey, GripperNear, GripperSweepReason, WristRollTurnReason, KeepOrReplan, NeighbourObjects, NextStepRefusalLead, ObjectPrism,
   OpeningOnTheWayReason, type GraspGuard, type GraspPlan } from "./lib/GraspPlan";
-import { GraspRules, IsPushInAdvance, KeepMissed, OnPushInLine, WristPresetWords, type WristPresetName, type WristPresetSetting } from "./lib/GraspPlan";
+import { GraspRules, IsPushInAdvance, KeepMissed, OnPushInLine, SoftCloseFraction, WristPresetWords, type WristPresetName, type WristPresetSetting } from "./lib/GraspPlan";
+import { IsSoftObject } from "./lib/SoftClose";
 import { ContactAdvanceFact, ContactAdvanceNote, ContactStopVersion, ReadContactAdvance, StoppedOnContact, type BridgeContactAdvance } from "./lib/ContactAdvance";
 import {
-  AiModelTimeoutMs, AiStepTimeoutError, ArmMovedDuringCaptureCm, ArmNotStillReason, ArmStillJitterRaw, ArmStillWaitMs, LocateTimeoutMs, BridgeStoppedSince, MarkFinalTarget, MarkStoppedShort, ReadBridgeEvent, RepeatShortNote, RepeatsLastTarget, WithTimeout,
+  AiModelTimeoutMs, AiStepTimeoutError, ArmMovedDuringCaptureCm, AutoApproveDelayMs, ArmNotStillReason, ArmStillJitterRaw, ArmStillWaitMs, LocateTimeoutMs, BridgeStoppedSince, MarkFinalTarget, MarkStoppedShort, ReadBridgeEvent, RepeatShortNote, RepeatsLastTarget, WithTimeout,
   BuildAiFeasibilityFeedbackPrompt, BuildTaskCheckInPrompt, ChangingServoTargets, CompactTurn, DescribeBridgeRefusal, DescribeMotionFact, MAX_AI_TASK_STEPS, NoOpFeedbackPrompt, NoOpReason,
   NoMotionFeedbackPrompt, NoMotionTwiceReason, NotSentFeedbackPrompt, PlannedStepNote, PlannedStepReply, SliceWholeTurns, SnapMotionNote, SnapNoOpReason,
-  ChainGripperStill, ChainLegInterrupted, TargetKey, TaskSettleVerdictFor, TaskStartLimitMs, TaskStopAdvice, type AiChatMessage, type BridgeEventMark, type FinalTargetMark, type TaskEndSource, type TaskMotionSnap, type TaskSettleWait,
+  ChainBusyRetryDelay, ChainCloseHeldOnContact, ChainContactDriftRaw, ChainContactShortFraction, ChainGripperStill, ChainLegInterrupted, TargetKey, TaskSettleVerdictFor, TaskStartLimitMs, TaskStopAdvice, type AiChatMessage, type BridgeEventMark, type FinalTargetMark, type TaskEndSource, type TaskMotionSnap, type TaskSettleWait,
   RepairReplyJson,
 } from "./lib/AiTaskLoop";
 import type { TargetWorkspaceContext } from "./lib/TargetWorkspace";
 import type { PitchGuideSegment } from "./lib/PitchGuide";
-import { ContinueAskedTask, type AskedTask } from "./lib/TaskObject";
-import { JudgeArmOcclusion, PartlyMeasured } from "./lib/ArmOcclusion";
+import { ContinueAskedTask, WithinTaskAnchor, type AskedTask } from "./lib/TaskObject";
+import { ArmOver, JudgeArmOcclusion, PartlyMeasured } from "./lib/ArmOcclusion";
+import { StablePosition } from "./lib/StablePosition";
+import { LiftNestedMotionFields } from "./lib/NestedMotionFields";
+import { ApplyLastPosition, CleanMeasurementOf, LastPositionLine, LastPositionPrompt, LastPositionPromptRule, OfferLastPosition, PinnedOcclusion, ReadUseLastPosition, Restore,
+  TrackClean, type LastPositionOffer } from "./lib/LastPosition";
 import { BeginRetreat, DetectGraspFailure, FreshFrame, GraspRetryPromptRule, HomeNotOfferedIssue, HomeReached, HomeSent, IsAtHome, NewGraspRetry, NextRetreat,
   HomeRefused, NoteAttempt, RecoveryApproved, RemeasureTold, RetreatLine, RetriesUsed, RetryNote, RetryRunReason, RetryStepNote, RetryStepReply, RetryStop, RiseOffered, TaskMotionLimit,
   type GraspRetryState, type RetreatAction } from "./lib/GraspRetry";
@@ -37,6 +42,7 @@ import { AppDoneReply, AppRunReason, AppRunStepNote, AppRunStepReply, AppStepRul
 import { JoinQueuedMessages, QueueAfterEnd, QueuedMessagesBlock, QueueRefusal, WithQueuedMessages, type QueuedMessage } from "./lib/QueuedMessages";
 import { WithoutArmMade, type ArmClearReadings } from "./lib/ArmMadeObjects";
 import { ChainedFraction, ChainGripperHereReason, ChainGripperKind, ChainPartIsTip, ChainGripperText, ChainOrderText, ChainRefusalReason, ChainRules, ChainRunsTogether, DescribeChainRun, ReadChainGripper,
+  ChainCloseGateIssue, ChainLastTipPart, ChainPartWord, FirstLegRefusalReason,
   ReadHeldObject, type ChainGripper, type ChainHeld, type ChainLeg, type ChainLegResult, type ChainRun } from "./lib/AiChain";
 import {
   Activity,
@@ -74,6 +80,8 @@ import AiCompanion from "./components/AiCompanion";
 import AiReply from "./components/AiReply";
 import SettingsPanel from "./components/SettingsPanel";
 import AiFrameworkPicker from "./components/AiFrameworkPicker";
+import { AiInUseLines } from "./lib/AiInUse";
+import { UseAiFramework, UseSpatialModel } from "./lib/UseAiFramework";
 import ButtonTooltips from "./components/ButtonTooltips";
 import AccessCard from "./components/AccessCard";
 import { AccessCloseCodes, AccessRefusedEvent, AccessText, AuthMessage, IsAccessCode, IsLoopbackHost, StoredPassword, StorePassword,
@@ -101,7 +109,16 @@ import { CloseGrip, GripChoiceText, GripStrengthLimits, NormalizeGripStrength, R
 import { GraspChoiceRule, GraspChoiceText, NoGraspChoice, PlannedWithPreset, ReadGraspChoice, WristChoiceVerdict, WristReplanPrompt, type GraspChoice } from "./lib/GraspChoice";
 import { AddAiUsage, EmptyAiStatistics, ReadAiUsage, type AiUsage } from "./lib/AiStatistics";
 import { AiHistoryTurns, AutoCompact, BuildContextUsage, ReadAutoCompact, SaveAutoCompact, WithReportedUsage, type AutoCompactChoice, type Compaction, type ContextMarks, type ContextUsage } from "./lib/AiContext";
-import { AiMaxOutputTokens, OllamaOptions, BuildOllamaChatBody, BuildOllamaPrefixWarmBody, BuildOllamaPreloadBody, CanWarmPrefix, OllamaChatUrl, PreferredModel, ReadOllamaChatReply, RewarmAfterMs } from "./lib/OllamaChat";
+import { MarkStep, PageStepTimer } from "./lib/StepTiming";
+import { PushAiReasoning, ReasoningFromLogLine } from "./lib/AiReasoning";
+import AiReasoningLog from "./components/AiReasoningLog";
+import { ShowcaseCadPose, ShowcaseSayLine, ShowcaseSessionEvent } from "./lib/Showcase";
+import { ClassifiedItemOf, ClassifyTrash as ClassifyTrashWith, CrushableTrashGrip, ExtractReasoning, IsTrashSortTask, TrashListLines, TrashLocateLabel, TrashLockAllows, TrashLockCm, TrashLockViolation, type TrashList } from "./lib/TrashSort";
+import { KeepOutAllows, KeepOutPromptLine, KeepOutViolation } from "./lib/KeepOut";
+import { BaseAutoRunDelayMs, BaseAutoRuns, BaseContactAdvisory, BaseFindsLikeQuick, KeepOutLineFor, QuickFindLocate } from "./lib/BaseLikeQuick";
+import { BasketDropOpenFraction, BasketDropPoint, HeldHeightCm, InBasketNow } from "./lib/BasketDrop";
+import { GripperLoadLine, HeldPromptLine, ReadGripperLoad, StagedLiftRule, type GripperLoad } from "./lib/HoldPrompt";
+import { AiMaxOutputTokens, OllamaOptions, BuildOllamaChatBody, BuildOllamaPrefixWarmBody, BuildOllamaPreloadBody, CanWarmPrefix, OllamaChatUrl, PreferredModel, ReadOllamaChatReply } from "./lib/OllamaChat";
 import { AiPromptRouter, AnswerRoute, CaptureCountdownSeconds, PromptRouterOptions, RouteRecord, RouteStatusText, RouterActiveMs } from "./lib/AiPromptRouter";
 import { ConnectPort, NextSelectedPort, PortOptionLabel, PrimaryMissingNote, ReadPortListing, type PortListing } from "./lib/ArmPorts";
 import { ConnectLines, ConnectSummary, ConnectWord, type ConnectReplies } from "./lib/ConnectArms";
@@ -111,8 +128,16 @@ import { ArmAngleNote, ArmAngleTiles, ArmMoveBlock, ArmName, ArmServoStates, Arm
 import ArmSetupDrawer, { ArmSetupLinks } from "./components/ArmSetupDrawer";
 import ArmDeck, { ArmScopeChip, ArmSide } from "./components/ArmDeck";
 import { AsksForBottleDemo, BottleDemoLine, ReadBottleDemo, type BottleDemoState } from "./lib/BottleDemo";
+import { AsksForWave, ReadWaveDemo, WaveDemoLine, type WaveDemoState } from "./lib/WaveDemo";
 import { ReadSkills, SkillOutcome, SkillPhasesRecord, SkillPolicyLabels, SkillsFor, SkillsLine, SkillStartWaitMs, SkillStateLostMs, type SkillsState } from "./lib/Skills";
 import SkillView from "./components/SkillView";
+import { QuickLoopVersion, QuickReasoning, RunClancyQuick, WaypointsLine, type QuickEvent } from "./lib/ClancyQuick";
+import { FetchWristFrame } from "./lib/WristCameraFrame";
+// The wrist image's label in Base Clancy's move prompt: the camera images above it keep their roles and coordinates.
+const BaseWristImageLabel = "Last image: the wrist camera on the right gripper, mounted on the jaw side and looking along the jaws (a close-up of what the gripper holds or is about to grab). Evidence only: every coordinate and measurement still comes from the camera image(s) before it and the measurements in the text.";
+import { CreateMockQuickBridge, CreateQuickBridge, type QuickBridge } from "./lib/ClancyQuickBridge";
+import { DualLoopVersion, PlanLines, RunClancyDual, type DualBridge, type DualEvent } from "./lib/ClancyDual";
+import { CreateDualBridge, CreateMockDualBridge } from "./lib/ClancyDualBridge";
 import SkillPhases from "./components/SkillPhases";
 import SkillDetail from "./components/SkillDetail";
 import {
@@ -144,6 +169,7 @@ import {
   forwardKinematics,
   fractionToRaw,
   mirrorDisplayPoint,
+  rawFromAngle,
   RobotFrame,
   modelPointFromDisplayPoint,
   rawToFraction,
@@ -193,6 +219,9 @@ type AiMotionProposal = {
   // A CHAINED MOTION (lib/AiChain.ts): one gripper action run before or after
   // the tip move, on the same approval. Null for a single move.
   chain?: ChainGripper | null;
+  // A THREE-LEG CHAIN (lib/AiChain.ts): the tip move run before the chain's gripper action and tip move (first_target_cm,
+  // model frame), its move_delta_cm read from here. Null or absent: the chain starts where the arm is.
+  chainFirst?: { target: TargetPose } | null;
   // The object the jaws held when the proposal was made, whichever task closed them (HeldObjectNow):
   // an opening gripper_before is never chained with a move then (lib/AiChain.ts HELD).
   held?: ChainHeld | null;
@@ -251,6 +280,8 @@ type AiParsedResponse = {
   taskStatus: AiTaskStatus | null;
   // GRASP CHOICES (lib/GraspChoice.ts): the reply's wrist_preset and grip_strength for the object, null where it named none.
   graspChoice: GraspChoice;
+  // LAST POSITION (lib/LastPosition.ts): the reply chose the task object's last clean position ("use_last_position": true).
+  useLastPosition: boolean;
   // One plain line saying what the AI is doing (its action_line, else the first part of its reply), for the AI card.
   actionLine: string | null;
 };
@@ -274,7 +305,6 @@ type AiProposalValidation = {
   preview: IkPreview | null;
 };
 // The demo's basket drop point (display frame, cm; Aaran 2026-11-20 "y=20 and z=0"): inside the tray, 21.5 cm from the right arm's pan.
-const BasketDropCm = { x: -8, y: 20, z: 0 };
 
 // How a warning shows beside the issues on the approval card.
 const WarningText = (Warning: string) => `Warning (your call, not a refusal): ${Warning}`;
@@ -387,6 +417,10 @@ const ConnectClickMs = 15000;
 // connects from its setup, or with the next Connect, so it is never energised out of the blue).
 const ArmJoinMs = 15000;
 // The dev server starts a local Ollama on request (vite.config.ts).
+// Ollama's host:port as the dev server proxies /ollama (vite.config.ts define, from OLLAMA_BASE_URL). Read with typeof:
+// a page served by a dev server started before the define existed has no such name, and then says "host unknown".
+declare const __SO101_OLLAMA_HOST__: string | undefined;
+const OllamaHost = typeof __SO101_OLLAMA_HOST__ === "string" && __SO101_OLLAMA_HOST__ ? __SO101_OLLAMA_HOST__ : null;
 const OLLAMA_LAUNCH_URL = "/bridge-launch/ollama";
 // While no model is found, look again this often (and whenever the tab regains focus).
 const MODEL_RETRY_MS = 4000;
@@ -451,11 +485,11 @@ const AiSystemPromptBase = (Floor: AiFloor = DeskFloor) => [
     : "If your target cannot be reached exactly, the app refuses it and tells you why.",
   "You may add direct_servo_targets inside motion_proposal for slider-level actions.",
   "direct_servo_targets entries use slider names: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper. Use target_fraction from 0.0 to 1.0 or target_raw.",
-  "The arm runs one move at a time: a motion_proposal changes either the tip (move_delta_cm or target_cm, with wrist_pitch_degrees) or ONE slider in direct_servo_targets, never both. The one exception is a CHAINED MOTION: one gripper action chained with one tip move.",
+  "The arm runs one move at a time: a motion_proposal changes either the tip (move_delta_cm or target_cm, with wrist_pitch_degrees) or ONE slider in direct_servo_targets, never both. The one exception is a CHAINED MOTION: one gripper action chained with one tip move (and, for the GRASP PLAN's descent, close and lift, a first tip move before them).",
   // lib/AiChain.ts: the format, the order, and what is never chained (ChainRefusalReason).
-  "CHAINED MOTION: to move the gripper and the tip with ONE motion_proposal, add \"gripper_before\" (the gripper moves first, then the tip; a gripper_before that OPENS the gripper opens it WHILE the tip moves, as one motion) or \"gripper_after\" (the tip moves first, then the gripper) beside its target_cm or move_delta_cm, with the gripper fraction (0.0 closed, 0.8 open). The human approves both at once and the app runs them in that order, the second only once the first has finished (an opening gripper_before: both at once), each checked with the gripper as it will be then; you are re-prompted after both. So \"gripper_before\":0.8 added to a target_cm move opens the gripper to 80% while the tip moves there; {\"move_delta_cm\":{\"left\":0,\"farther\":0,\"up\":6},\"gripper_before\":0.0} closes the gripper and then lifts straight up; \"gripper_after\":0.8 added to a move opens the gripper where the move ends. Never chained (the app warns the human about them): the descent to an object's grasp point (always its own motion, so the next image shows the open jaws beside it before the close, unless the gripper hides it there), a close after a tip move, a close followed by anything but a straight lift, and opening or narrowing the gripper beside an object below its top (not one the jaws hold: putting a held object down and letting go may be chained). A chained open goes to at most 0.8: a chained fraction above 0.8 runs to 0.8. A chained motion counts as ONE of your motions.",
+  "CHAINED MOTION: to move the gripper and the tip with ONE motion_proposal, add \"gripper_before\" (the gripper moves first, then the tip; a gripper_before that OPENS the gripper opens it WHILE the tip moves, as one motion) or \"gripper_after\" (the tip moves first, then the gripper) beside its target_cm or move_delta_cm, with the gripper fraction (0.0 closed, 0.8 open). The human approves both at once and the app runs them in that order, the second only once the first has finished (an opening gripper_before: both at once), each checked with the gripper as it will be then; you are re-prompted after both. So \"gripper_before\":0.8 added to a target_cm move opens the gripper to 80% while the tip moves there; {\"move_delta_cm\":{\"left\":0,\"farther\":0,\"up\":6},\"gripper_before\":0.0} closes the gripper and then lifts straight up; \"gripper_after\":0.8 added to a move opens the gripper where the move ends. THREE PARTS: \"first_target_cm\":{\"x\":..,\"y\":..,\"z\":..} with \"first_wrist_pitch_degrees\" adds a tip move run BEFORE the gripper action and the tip move (whose move_delta_cm is then from first_target_cm); it is only for the GRASP PLAN's descent, close and lift, exactly as the NEXT STEP gives it: the app sends the close only if the gripper reads its open jaws untouched and unloaded where the descent ends, and you judge the image after the lift. Never chained otherwise (the app warns the human about them): the descent to an object's grasp point (its own motion unless the NEXT STEP gives it as first_target_cm), a close after a tip move, a close followed by anything but a straight lift, and opening or narrowing the gripper beside an object below its top (not one the jaws hold: putting a held object down and letting go may be chained). A chained open goes to at most 0.8: a chained fraction above 0.8 runs to 0.8. A chained motion counts as ONE of your motions.",
   "During a task with a task object, never change wrist_roll: the GRASP PLAN and the camera's check of the tip tape assume it stays where it is, and the app warns the human about it. The one exception: a NEXT STEP that gives the GRASP PLAN's wrist_roll turn; copy it exactly.",
-  "GRASP SEQUENCE: open the gripper and go to the GRASP PLAN's hover point (one chained motion), descend straight down to its grasp point with the jaws open (always its own motion), then close the gripper (the moving jaw pushes the object against the fixed jaw) and lift (one chained motion: the gripper closes first, then the tip rises). You do not pick these steps: the NEXT STEP gives the one for the arm as it is now, chained or not, and repeats or corrects a step when the arm stopped off its point (the hover point aimed past it, a rise first). Never descend onto an object with the jaws closed. Report done only after lifting with the object held. To put a held object somewhere (the basket, a cup), move above that place and open the gripper there in one chained motion (\"gripper_after\":0.8 with that move) to release it, then lift.",
+  "GRASP SEQUENCE: open the gripper and go to the GRASP PLAN's hover point (one chained motion), descend straight down to its grasp point with the jaws open, then close the gripper (the moving jaw pushes the object against the fixed jaw) and lift (the NEXT STEP gives the descent, close and lift as ONE chained motion of three parts; after a descent run alone, the close and lift are one chained motion: the gripper closes first, then the tip rises). You do not pick these steps: the NEXT STEP gives the one for the arm as it is now, chained or not, and repeats or corrects a step when the arm stopped off its point (the hover point aimed past it, a rise first). Never descend onto an object with the jaws closed. Report done only after lifting with the object held. To put a held object somewhere (the basket, a cup), move above that place and open the gripper there in one chained motion (\"gripper_after\":0.8 with that move) to release it, then lift.",
   // lib/GraspPlan.ts GraspRules.PushIn (2026-11-13, Aaran: "start by getting to the object's Y level and then pushing into the object ... instead of going above and then down").
   "PUSH-IN APPROACH: when the TASK OBJECT line gives a PUSH-IN APPROACH, the grasp does not come down at the grasp point. Its NEXT STEPS are: open the gripper and go above the APPROACH POINT (one chained motion), descend straight down to the APPROACH POINT (its own motion; it is short of the object, toward the arm), then push in level along the fingers with \"until_contact\":true in the motion_proposal (its own motion: the bridge moves slowly and stops by itself where the arm meets the object, at the latest at the PUSH STOP), then close and lift (one chained motion) wherever the arm stopped. The object being pushed a little along that move, or the tip stopping short of the PUSH STOP, is the plan working, not a failure: do not retry, re-aim or back off because of it. Copy \"until_contact\":true exactly when the NEXT STEP has it, and never add it to any other move.",
   "GRASP CLOSE: grab objects close. Use the GRASP PLAN's grasp point exactly as given: never add standoff, clearance or \"safety\" offsets of your own to it or its hover point (the plan already keeps the gripper's margins). Never go deeper into the object than the plan either: how deep it sits in the jaws is the plan's, and with a PUSH-IN APPROACH it is set by the contact the bridge feels, not by you.",
@@ -465,6 +499,8 @@ const AiSystemPromptBase = (Floor: AiFloor = DeskFloor) => [
   "For the gripper, target_fraction 1.0 means open and target_fraction 0.0 means closed.",
   // lib/GraspRetry.ts: a failed grasp attempt goes back to Home and is measured again from there.
   GraspRetryPromptRule,
+  // lib/LastPosition.ts: the model may keep the task object's last clean position while the arm hides it.
+  LastPositionPromptRule,
   "The UI accepts one motion_proposal at a time.",
   "Whenever you can tell where the target object is (especially from the camera image), set target_estimate_cm to your best guess of its ABSOLUTE position in the SAME X/Y/Z frame as the current arm position you are given (left positive, farther positive, up positive). Use null if you cannot tell. This only marks the target on screen with a blue box; it does NOT move the arm.",
   "",
@@ -481,7 +517,7 @@ const AiSystemPromptBase = (Floor: AiFloor = DeskFloor) => [
   "You have at most 8 motions per task (a chained motion counts as one), so make each one count.",
   "",
   // No wrist pitch in the examples: the model copied the -45 into grasps the arm could not reach.
-  "Reply with only JSON in this shape: {\"action_line\":\"Opening the gripper above the wrapper\",\"response_to_user\":\"short conversational response\",\"task_status\":\"continue\",\"motion_proposal\":{\"move_delta_cm\":{\"left\":3.0,\"farther\":-5.0,\"up\":2.0}},\"target_estimate_cm\":{\"left\":12.0,\"farther\":20.0,\"up\":5.0},\"notepad_update\":\"optional — only include if you have something new to write\"}.",
+  "Reply with only JSON in this shape: {\"reasoning\":\"1-3 short sentences: what you see, which object you target and why, and what this move should do\",\"action_line\":\"Opening the gripper above the wrapper\",\"response_to_user\":\"short conversational response\",\"task_status\":\"continue\",\"motion_proposal\":{\"move_delta_cm\":{\"left\":3.0,\"farther\":-5.0,\"up\":2.0}},\"target_estimate_cm\":{\"left\":12.0,\"farther\":20.0,\"up\":5.0},\"notepad_update\":\"optional — only include if you have something new to write\"}.",
   "Add \"wrist_pitch_degrees\" inside motion_proposal only to set the wrist: the value the TASK OBJECT line gives, or the current wrist pitch plus the change you want (the app takes the nearest pitch that works, WRIST RULE).",
   "A gripper-only step is its own motion_proposal: {\"direct_servo_targets\":[{\"name\":\"gripper\",\"target_fraction\":0.0}]}. To chain the gripper with a tip move, put gripper_before or gripper_after in that move's motion_proposal instead of direct_servo_targets.",
   "You may use any decimal precision in move_delta_cm; multiples of 0.5 cm work best (e.g. 1.0, 3.5, -7.0).",
@@ -857,7 +893,18 @@ function archiveCapture(imageDataUrl: string, kind: string, mirrored: boolean, A
 // recorded by the dev server's /ollama proxy. Automated test browsers stay out
 // of the record. Fire-and-forget: recording never delays or breaks the AI.
 function recordSessionEvent(type: string, details: Record<string, unknown> = {}): void {
-  if (navigator.webdriver) return;
+  // Every framework's reasoning event also feeds the AI card's reasoning list (lib/AiReasoning.ts).
+  if (type === "reasoning" && typeof details.text === "string") PushAiReasoning(details.text, {
+    Source: typeof details.framework === "string" ? details.framework : typeof details.source === "string" ? details.source : undefined,
+    Task: typeof details.task === "string" ? details.task : null, Step: typeof details.task_step === "number" ? details.task_step : null });
+  // The demo booth's read-only display windows (lib/Showcase.ts) follow the same events.
+  ShowcaseSessionEvent(type, details);
+  // A headless runner that drives a real task (not a test) opts in with localStorage SO101.RecordAutomated = "1"
+  // (2026-12-15: a Playwright deck runner's Clancy Quick run left no "clancy_quick" records).
+  if (navigator.webdriver && localStorage.getItem("SO101.RecordAutomated") !== "1") return;
+  // STEP TIMING (lib/StepTiming.ts): where a task step's time went, recorded with its approve.
+  const StepTiming = PageStepTimer.NoteEvent(type, performance.now());
+  if (StepTiming) recordSessionEvent("step_timing", StepTiming);
   // The same event for the bridge's training-data episode (lib/TrainingData.ts; fire and forget).
   ForwardDatasetEvent(API_URL, { type, client_time: new Date().toISOString(), ...details });
   try {
@@ -887,6 +934,8 @@ function motionRecord(motion: AiMotionProposal | null): Record<string, unknown> 
     servo_targets: motion.servoTargets.map((item) => ({ name: item.name, raw: item.targetRaw })),
     // A chained motion's gripper action and its order (lib/AiChain.ts).
     chain: motion.chain ? { order: motion.chain.Order, gripper_raw: motion.chain.TargetRaw, gripper_fraction: motion.chain.Fraction } : null,
+    // A three-leg chain's first move (lib/AiChain.ts THREE-LEG CHAIN).
+    ...(motion.chainFirst ? { first_target_cm: mirrorDisplayPoint(motion.chainFirst.target), first_wrist_pitch_degrees: motion.chainFirst.target.wristPitch } : {}),
     constraint_issues: motion.constraintIssues,
     snap: snapRecord(motion.snap ?? null),
     // A contact advance (lib/ContactAdvance.ts).
@@ -945,15 +994,21 @@ function aiSnapContextKey(servos: Record<ServoName, ServoState>, limits: IkAngle
 // move even when the snap lands on the current tip (a no-op, caught later).
 function applyAiSnap(motion: AiMotionProposal, snap: SnapResult): AiMotionProposal {
   if (snap.Kind !== "pitch" && snap.Kind !== "position") return { ...motion, snap };
-  const target = snap.Target;
+  const target = snap.Target, from = moveStart(motion);
   return {
     ...motion,
     snap,
     target,
-    relativeInches: { left: motion.anchor.x - target.x, farther: target.y - motion.anchor.y, up: target.z - motion.anchor.z },
+    relativeInches: { left: from.x - target.x, farther: target.y - from.y, up: target.z - from.z },
     wristPitchTarget: target.wristPitch,
-    wristPitchDelta: target.wristPitch - motion.anchor.wristPitch,
+    wristPitchDelta: target.wristPitch - from.wristPitch,
   };
+}
+
+// Where a proposal's tip move starts: a three-leg chain's first target (lib/AiChain.ts THREE-LEG CHAIN), else the
+// pose it was planned from.
+function moveStart(motion: AiMotionProposal): TargetPose {
+  return motion.chainFirst?.target ?? motion.anchor;
 }
 
 // The approval card's line for a snapped target, in the visual frame of the
@@ -982,7 +1037,49 @@ function approvalSnapNote(motion: AiMotionProposal): string | null {
 // meanwhile and Stop ends it at once. A worker that cannot start plans here as before; one that fails or times out,
 // or a task stopped meanwhile (Signal), resolves null.
 const GRASP_PLAN_TIMEOUT_MS = 180000;
+// How long a typed task waits for the model to load before it measures the scene (sendAiPrompt).
+const MODEL_WARM_WAIT_MS = 90000;
+// NEIGHBOURS AS WARNINGS (Aaran, 2026-12-03): a grasp is planned twice at once, clear of every neighbour (as before) and
+// with a neighbour the jaws may touch as a warning (GraspPlan.ts GraspContext.NeighboursWarn). The clear plan is taken
+// when it is found within GRASP_PLAN_CLEAR_MS; the other when the clear search finds none, or takes longer (the crushed can
+// beside the Barebells bar: 144 s to a "neighbour" refusal, then again at every check-in).
+const GRASP_PLAN_CLEAR_MS = 20000;
 function PlanReachability(Object_: LocatedObject, Context: ReachContext, Planned?: ReachPlanned, Signal?: AbortSignal): Promise<TaskReachability | null> {
+  if (!Planned) return PlanReachabilityOnce(Object_, Context, Planned, Signal);
+  const Own = [new AbortController(), new AbortController()];
+  const AbortBoth = () => Own.forEach(Controller => Controller.abort());
+  if (Signal?.aborted) AbortBoth();
+  Signal?.addEventListener("abort", AbortBoth);
+  return new Promise((resolve) => {
+    let Done = false, Late = false;
+    let ClearReach: TaskReachability | null | undefined, TouchReach: TaskReachability | null | undefined;
+    const Finish = (Reach: TaskReachability | null) => {
+      if (Done) return;
+      Done = true;
+      window.clearTimeout(Timer);
+      Signal?.removeEventListener("abort", AbortBoth);
+      AbortBoth();
+      resolve(Reach);
+    };
+    const Noted = (Reach: TaskReachability, Why: string): TaskReachability => Reach.Plan
+      ? { ...Reach, Plan: { ...Reach.Plan, Warnings: [...(Reach.Plan.Warnings ?? []), Why] } } : Reach;
+    const Decide = () => {
+      if (Done) return;
+      if (Signal?.aborted) return Finish(null);
+      if (ClearReach?.Plan) return Finish(ClearReach);
+      const ClearDone = ClearReach !== undefined, TouchDone = TouchReach !== undefined;
+      if (TouchDone && TouchReach?.Plan && (ClearDone || Late)) {
+        return Finish(Noted(TouchReach, ClearDone ? "planned with the jaws allowed near a neighbour: no plan keeps clear of every neighbour"
+          : `planned with the jaws allowed near a neighbour: the plan clear of every neighbour took over ${GRASP_PLAN_CLEAR_MS / 1000} s`));
+      }
+      if (ClearDone && TouchDone) Finish(ClearReach ?? TouchReach ?? null);
+    };
+    const Timer = window.setTimeout(() => { Late = true; Decide(); }, GRASP_PLAN_CLEAR_MS);
+    void PlanReachabilityOnce(Object_, Context, Planned, Own[0].signal).then(Reach => { ClearReach = Reach; Decide(); });
+    void PlanReachabilityOnce(Object_, { ...Context, NeighboursWarn: true }, Planned, Own[1].signal).then(Reach => { TouchReach = Reach; Decide(); });
+  });
+}
+function PlanReachabilityOnce(Object_: LocatedObject, Context: ReachContext, Planned?: ReachPlanned, Signal?: AbortSignal): Promise<TaskReachability | null> {
   let worker: Worker;
   try { worker = new Worker(new URL("./lib/GraspPlanWorker.ts", import.meta.url), { type: "module" }); }
   catch { return Promise.resolve(TaskObjectReachability(Object_, Context, Planned)); }
@@ -1054,6 +1151,28 @@ function chainTipServos(motion: AiMotionProposal, servos: Record<ServoName, Serv
   return motion.chain?.Order === "before" && motion.hasTargetMotion ? servosWithGripper(servos, motion.chain.TargetRaw) : servos;
 }
 
+// The servos with the arm joints at Angles (an IK solve's pose) and the gripper as it is: where a three-leg chain's
+// first move leaves the arm, which its later legs' paths start from.
+function servosAtAngles(servos: Record<ServoName, ServoState>, angles: ArmAngles): Record<ServoName, ServoState> {
+  return Object.fromEntries(SERVO_ORDER.map(Name => {
+    const Angle = Name === "gripper" ? undefined : (angles as Partial<Record<ServoName, number>>)[Name];
+    if (Angle == null || !Number.isFinite(Angle)) return [Name, servos[Name]];
+    const Raw = rawFromAngle(servos[Name], Angle);
+    return [Name, { ...servos[Name], presentRaw: Raw, targetRaw: Raw, guiAngleRaw: null }];
+  })) as Record<ServoName, ServoState>;
+}
+
+// A three-leg chain's first move as a proposal of its own (lib/AiChain.ts THREE-LEG CHAIN): the tip from where the
+// arm is to first_target_cm, nothing else, checked like any move.
+function firstLegProposal(motion: AiMotionProposal): AiMotionProposal | null {
+  if (!motion.chainFirst) return null;
+  const F = motion.chainFirst.target, A = motion.anchor;
+  const Delta = { left: A.x - F.x, farther: F.y - A.y, up: F.z - A.z };
+  return { ...motion, target: F, requestedTarget: F, hasTargetMotion: true, constraintIssues: [], servoTargets: [], chain: null, chainFirst: null,
+    snap: null, untilContact: undefined, relative: false, relativeInches: Delta, requestedRelativeInches: Delta,
+    wristPitchTarget: F.wristPitch, requestedWristPitchTarget: F.wristPitch, wristPitchDelta: F.wristPitch - A.wristPitch };
+}
+
 // A proposal as the no-op rule sees it: a chain's gripper action moves a servo.
 // Whether two proposals read from the same anchor ask for the same motion: the same target and wrist (as asked, before
 // any snap), the same servo targets and the same chained gripper action. A model's copy of the NEXT STEP is that step.
@@ -1063,7 +1182,10 @@ function SameStep(A: AiMotionProposal, B: AiMotionProposal) {
   return A.hasTargetMotion === B.hasTargetMotion && (!A.hasTargetMotion || (Near(A.requestedTarget, B.requestedTarget)
       && Math.abs(A.requestedWristPitchTarget - B.requestedWristPitchTarget) <= 0.5))
     && Servos(A.servoTargets) === Servos(B.servoTargets)
-    && (A.chain?.Order ?? null) === (B.chain?.Order ?? null) && Math.abs((A.chain?.Fraction ?? -1) - (B.chain?.Fraction ?? -1)) <= 0.005;
+    && (A.chain?.Order ?? null) === (B.chain?.Order ?? null) && Math.abs((A.chain?.Fraction ?? -1) - (B.chain?.Fraction ?? -1)) <= 0.005
+    // A three-leg chain's first move too (lib/AiChain.ts THREE-LEG CHAIN).
+    && (A.chainFirst && B.chainFirst ? Near(A.chainFirst.target, B.chainFirst.target) && Math.abs(A.chainFirst.target.wristPitch - B.chainFirst.target.wristPitch) <= 0.5
+      : !A.chainFirst && !B.chainFirst);
 }
 
 function noOpView(motion: AiMotionProposal) {
@@ -1074,13 +1196,21 @@ function noOpView(motion: AiMotionProposal) {
 // The legs of an approved chain, in the order they run. Together (the bridge
 // takes a gripper target with a tip move): an opening gripper_before is ONE
 // leg, the tip move whose route opens the jaws on the way.
+// A three-leg chain (lib/AiChain.ts THREE-LEG CHAIN) runs its first move before both, never together.
 function chainLegs(motion: AiMotionProposal, Together = false): ChainLeg[] {
   const Chain = motion.chain;
   if (!Chain) return [];
-  if (Together && Chain.Together) return [{ Kind: "together", Target: motion.target, TargetRaw: Chain.TargetRaw, Fraction: Chain.Fraction }];
+  if (Together && Chain.Together && !motion.chainFirst) return [{ Kind: "together", Target: motion.target, TargetRaw: Chain.TargetRaw, Fraction: Chain.Fraction }];
   const Gripper: ChainLeg = { Kind: "gripper", TargetRaw: Chain.TargetRaw, Fraction: Chain.Fraction };
   const Tip: ChainLeg = { Kind: "tip", Target: motion.target };
-  return Chain.Order === "before" ? [Gripper, Tip] : [Tip, Gripper];
+  const First: ChainLeg[] = motion.chainFirst ? [{ Kind: "tip", Target: motion.chainFirst.target }] : [];
+  return [...First, ...(Chain.Order === "before" ? [Gripper, Tip] : [Tip, Gripper])];
+}
+
+// Whether a chain leg is a three-leg chain's gripper action right after its first move (the close after the descent),
+// sent only through the CLOSE GATE (lib/AiChain.ts ChainCloseGateIssue).
+function closeAfterDescent(motion: AiMotionProposal | null, Leg: ChainLeg | null | undefined) {
+  return Boolean(motion?.chainFirst) && motion?.chain?.Order === "before" && Leg?.Kind === "gripper";
 }
 
 // The bridge command for a tip move (model frame); GripperRaw: the gripper
@@ -1092,12 +1222,17 @@ function ikCommand(pose: TargetPose, GripperRaw: number | null = null, Scene?: S
 }
 
 // The chain's two legs in words (AI display frame), for the approval card, the check-in and the record.
+// First: a three-leg chain's first move (lib/AiChain.ts THREE-LEG CHAIN), else absent.
 function chainTexts(motion: AiMotionProposal, servos: Record<ServoName, ServoState>) {
   const Chain = motion.chain!;
-  const Point = mirrorDisplayPoint(motion.target);
+  const TipText = (Pose: TargetPose) => {
+    const Point = mirrorDisplayPoint(Pose);
+    return `move the tip to X ${formatAiPromptNumber(Number(Point.x.toFixed(2)))}, Y ${formatAiPromptNumber(Number(Point.y.toFixed(2)))}, Z ${formatAiPromptNumber(Number(Point.z.toFixed(2)))} cm, wrist ${formatAiPromptNumber(Number(Pose.wristPitch.toFixed(1)))} deg`;
+  };
   return {
     Gripper: ChainGripperText(rawToFraction(servos.gripper, servos.gripper.targetRaw), Chain.Fraction, Chain.Asked ?? null),
-    Tip: `move the tip to X ${formatAiPromptNumber(Number(Point.x.toFixed(2)))}, Y ${formatAiPromptNumber(Number(Point.y.toFixed(2)))}, Z ${formatAiPromptNumber(Number(Point.z.toFixed(2)))} cm, wrist ${formatAiPromptNumber(Number(motion.target.wristPitch.toFixed(1)))} deg`,
+    Tip: TipText(motion.target),
+    ...(motion.chainFirst ? { First: TipText(motion.chainFirst.target) } : {}),
   };
 }
 
@@ -1109,8 +1244,11 @@ function chainCardSteps(motion: AiMotionProposal, servos: Record<ServoName, Serv
   const Words = ChainGripperText(rawToFraction(servos.gripper, servos.gripper.targetRaw), Chain.Fraction, Chain.Asked ?? null);
   const Gripper = `${Words[0].toUpperCase()}${Words.slice(1)}`;
   const Tip = `Move the tip to X ${formatCm(Visual.x)} Y ${formatCm(Visual.y)} Z ${formatCm(Visual.z)} cm, wrist ${formatTenths(motion.wristPitchTarget)} deg`;
-  if (Together && Chain.Together) return [`${Gripper} while moving the tip to X ${formatCm(Visual.x)} Y ${formatCm(Visual.y)} Z ${formatCm(Visual.z)} cm, wrist ${formatTenths(motion.wristPitchTarget)} deg`];
-  return Chain.Order === "before" ? [Gripper, Tip] : [Tip, Gripper];
+  if (Together && Chain.Together && !motion.chainFirst) return [`${Gripper} while moving the tip to X ${formatCm(Visual.x)} Y ${formatCm(Visual.y)} Z ${formatCm(Visual.z)} cm, wrist ${formatTenths(motion.wristPitchTarget)} deg`];
+  const Two = Chain.Order === "before" ? [Gripper, Tip] : [Tip, Gripper];
+  if (!motion.chainFirst) return Two;
+  const First = proposalDisplayPointCm(motion.chainFirst.target);
+  return [`Move the tip to X ${formatCm(First.x)} Y ${formatCm(First.y)} Z ${formatCm(First.z)} cm, wrist ${formatTenths(motion.chainFirst.target.wristPitch)} deg`, ...Two];
 }
 
 // Ask the bridge to measure object positions in the frame via the calibrated
@@ -1373,11 +1511,12 @@ function homeProposal(parsed: Record<string, unknown>, currentTarget: TargetPose
 
 function parseAiMotionProposalFromObject(
   parsed: Record<string, unknown>,
-  currentTarget: TargetPose,
+  liveTarget: TargetPose,
   rawResponse: string,
   servos: Record<ServoName, ServoState>,
 ): AiMotionProposal | null {
-  const motionSource = firstRecord(
+  // (A wrist pitch or chained gripper the model nested inside target_cm counts as the proposal's: lib/NestedMotionFields.ts.)
+  const motionSource = LiftNestedMotionFields(firstRecord(
     parsed.motion_proposal,
     parsed.motionProposal,
     parsed.movement_proposal,
@@ -1385,9 +1524,23 @@ function parseAiMotionProposalFromObject(
     parsed.movement,
     parsed.motion,
     parsed.proposal,
-  ) ?? parsed;
+  ) ?? parsed).Source;
   // Back to Home (lib/GraspRetry.ts): nothing else of the proposal is read.
-  if (motionSource.go_home === true || motionSource.goHome === true) return homeProposal(parsed, currentTarget, rawResponse, servos);
+  if (motionSource.go_home === true || motionSource.goHome === true) return homeProposal(parsed, liveTarget, rawResponse, servos);
+  // THREE-LEG CHAIN (lib/AiChain.ts): first_target_cm, an absolute X, Y and Z, runs before the chain's gripper action and
+  // tip move; the rest of the proposal (target_cm's missing axes, move_delta_cm) is read from it, not from the tip.
+  const firstRead = firstRecord(motionSource.first_target_cm, motionSource.firstTargetCm, motionSource.first_target);
+  const firstIssues: string[] = [];
+  let chainFirst: { target: TargetPose } | null = null;
+  if (firstRead) {
+    const X = readFirstNumber(firstRead, ["x", "x_cm"]), Y = readFirstNumber(firstRead, ["y", "y_cm"]), Z = readFirstNumber(firstRead, ["z", "z_cm"]);
+    const Wrist = asOptionalNumber(motionSource.first_wrist_pitch_degrees ?? motionSource.firstWristPitchDegrees);
+    if (X == null || Y == null || Z == null) firstIssues.push("first_target_cm must give x, y and z (an absolute point in cm), as the NEXT STEP gives it.");
+    else chainFirst = { target: constrainTargetPose({ ...modelPointFromDisplayPoint({ x: X, y: Y, z: Z }),
+      wristPitch: Wrist ?? asOptionalNumber(motionSource.wrist_pitch_degrees) ?? liveTarget.wristPitch }, liveTarget) };
+  }
+  // Where the proposal's own move starts: the first target of a three-leg chain, else the tip.
+  const currentTarget = chainFirst?.target ?? liveTarget;
   const delta = firstRecord(
     motionSource.move_delta_cm,
     motionSource.moveDeltaCm,
@@ -1527,7 +1680,8 @@ function parseAiMotionProposalFromObject(
     const Commanded = rawToFraction(servos.gripper, servos.gripper.targetRaw);
     const Opens = !Capped || ChainGripperKind(Commanded, Fraction) === "open";
     // An opening gripper_before may run as one motion with the move (lib/AiChain.ts TOGETHER).
-    const Together = ChainRunsTogether(chainRead.Order, Commanded, Fraction);
+    // (Never in a three-leg chain: its legs run one by one.)
+    const Together = !chainFirst && ChainRunsTogether(chainRead.Order, Commanded, Fraction);
     if (Changes(targetRaw) && hasEffectiveMotion) {
       if (Opens && Changes(ChainRaw)) chain = { Order: chainRead.Order, TargetRaw: ChainRaw, Fraction, ...(Capped ? { Asked: chainRead.Fraction } : {}),
         ...(Together ? { Together } : {}) };
@@ -1536,8 +1690,14 @@ function parseAiMotionProposalFromObject(
   const hasServoMotion = servoTargets.some(
     (proposal) => servos[proposal.name].targetRaw !== proposal.targetRaw,
   );
+  constraintIssues.push(...firstIssues);
+  // A first target leads a chain only: a gripper action that changes the jaws and a tip move after it. Anything else
+  // is refused (never run as some other motion than the one asked).
+  if (chainFirst && (!chain || !hasEffectiveMotion)) {
+    constraintIssues.push("first_target_cm runs only as the first part of a chained motion: give it with a gripper_before or gripper_after that changes the gripper and a target_cm or move_delta_cm that moves the tip from first_target_cm, as the NEXT STEP gives it, or propose the move alone.");
+  }
 
-  if (!hasEffectiveMotion && !hasServoMotion && !chain) {
+  if (!hasEffectiveMotion && !hasServoMotion && !chain && !chainFirst && !firstIssues.length) {
     return null;
   }
 
@@ -1567,8 +1727,10 @@ function parseAiMotionProposalFromObject(
     },
     servoTargets,
     chain,
-    anchor: currentTarget,
-    relative: absoluteDisplayX == null || absoluteY == null || absoluteZ == null,
+    ...(chainFirst ? { chainFirst } : {}),
+    anchor: liveTarget,
+    // A three-leg chain's targets are all absolute: its first is, and the rest is read from it.
+    relative: !chainFirst && (absoluteDisplayX == null || absoluteY == null || absoluteZ == null),
     absoluteXY: absoluteDisplayX != null && absoluteY != null,
     // A contact advance (lib/ContactAdvance.ts): a tip move on its own, never chained with the gripper.
     ...(motionSource.until_contact === true && hasEffectiveMotion && !chain && !hasServoMotion ? { untilContact: true } : {}),
@@ -1615,6 +1777,7 @@ function parseAiResponse(
       targetEstimate: null,
       taskStatus: null,
       graspChoice: NoGraspChoice,
+      useLastPosition: false,
       actionLine: ActionLineOf(null, text),
     };
   }
@@ -1637,6 +1800,7 @@ function parseAiResponse(
     targetEstimate: readTargetEstimate(parsed),
     taskStatus: readTaskStatus(parsed),
     graspChoice: ReadGraspChoice(parsed),
+    useLastPosition: ReadUseLastPosition(parsed),
     actionLine: ActionLineOf(parsed, userMessage),
   };
 }
@@ -1822,24 +1986,47 @@ function validateAiMotionProposal(
   // its gripper action leaves them (a gripper_before runs first), and the
   // gripper action where the arm is when it runs.
   const Chain = motion.hasTargetMotion ? motion.chain ?? null : null;
-  const TipServos = chainTipServos(motion, servos), PathAngles = currentAngles(pathFrom ?? TipServos);
+  const TipServos = chainTipServos(motion, servos);
+  let PathAngles = currentAngles(pathFrom ?? TipServos);
+  // A THREE-LEG CHAIN (lib/AiChain.ts): its first move is checked as a move of its own from the arm as it is (its
+  // issues and warnings say "First part"), and the rest from where it ends: their paths, the jaw's swing and the
+  // chain's rules from its pose.
+  const First = Chain ? firstLegProposal(motion) : null;
+  let FirstPose: Record<ServoName, ServoState> | null = null;
+  if (First) {
+    const Checked = validateAiMotionProposal(First, elbowMode, servos, unreliable, limits, grasp, guard, pathFrom);
+    for (const Issue of Checked.issues) issues.push(`First part (first_target_cm): ${Issue}`);
+    for (const Warning of Checked.warnings) warnings.push(`First part (first_target_cm): ${Warning}`);
+    if (Checked.preview?.reachable) {
+      FirstPose = servosAtAngles(servos, Checked.preview.angles);
+      PathAngles = currentAngles(chainTipServos(motion, FirstPose));
+    }
+    const GraspPoint = guard?.Plan && !guard.Held && !guard.Plan.PushIn ? guard.Plan.Grasp : null;
+    const FirstRule = FirstLegRefusalReason({ Start: mirrorDisplayPoint(motion.anchor), End: mirrorDisplayPoint(First.target),
+      GripperKind: ChainGripperKind(rawToFraction(servos.gripper, servos.gripper.targetRaw), Chain!.Fraction), Order: Chain!.Order, GraspPoint,
+      Task: guard?.TaskPrism && !guard.Held ? { Prism: guard.TaskPrism, Label: guard.TaskLabel } : null, Held: motion.held ?? null });
+    if (FirstRule) warnings.push(FirstRule);
+  }
   const CommandedFraction = rawToFraction(servos.gripper, servos.gripper.targetRaw);
   const TipGrasp = Chain?.Order === "before" && grasp
     ? { ...grasp, State: { ...grasp.State, GripperFraction: Chain.Fraction, Closed: GripperClosedAfter(CommandedFraction, Chain.Fraction, grasp.State.Closed) } }
     : grasp;
 
   if (motion.hasTargetMotion) {
-    preview = solveIkPreview(motion.target, elbowMode, TipServos, limits, true);
-    if (preview.collisionReason) issues.push(preview.collisionReason);
+    // Base Clancy like Clancy Quick (lib/BaseLikeQuick.ts): contact (the basket, the desk floor, the jaw's floor) warns, never refuses.
+    const Advisory = BaseContactAdvisory(GetAiFramework());
+    const Contact = Advisory ? warnings : issues;
+    preview = solveIkPreview(motion.target, elbowMode, TipServos, limits, true, Advisory);
+    if (preview.collisionReason) Contact.push(preview.collisionReason);
     // The task's floor (its guard's: the surface the task object stands on), the desk's without one.
     const Floor = guard?.Floor ?? DeskFloor;
     const floorReason = AiTableFloorReason(motion.target, motion.relativeInches.up, Floor);
-    if (floorReason) issues.push(floorReason);
+    if (floorReason) Contact.push(floorReason);
     const closedJawReason = ClosedJawDescentReason(motion.target, motion.relativeInches.up, TipGrasp?.Object ?? null, TipGrasp?.State ?? null, TipGrasp?.Plan ?? null);
     if (closedJawReason) warnings.push(closedJawReason);
     // The floor holds the jaw too, which a flat wrist hangs up to 1.3 cm under the tip.
     const jawReason = preview.reachable ? AiJawFloorReason(motion.target, preview.angles, PathAngles, Floor) : null;
-    if (jawReason) issues.push(jawReason);
+    if (jawReason) Contact.push(jawReason);
     if (!preview.reachable && !preview.collisionReason) issues.push(ikFailureIssue(motion.target, preview));
     // A refused snap refuses the proposal, even when its target passes the
     // normal tolerance: the snap found it only at the edge of the IK's
@@ -1875,14 +2062,14 @@ function validateAiMotionProposal(
   if (Chain) {
     // The chained gripper action swings the moving jaw where the arm is when it
     // runs: here (gripper_before), or at the end of the tip move (gripper_after).
-    const JawFrom = Chain.Order === "before" ? currentAngles(servos)
+    const JawFrom = Chain.Order === "before" ? currentAngles(FirstPose ?? servos)
       : preview?.reachable ? { ...preview.angles, gripper: currentAngles(servos).gripper } : null;
     const ChainSwept = JawFrom ? GripperSweepReason(JawFrom, angleFromRawValue(servos.gripper, Chain.TargetRaw), guard) : null;
     if (ChainSwept && !warnings.includes(ChainSwept)) warnings.push(ChainSwept);
     // Which two steps may follow each other without a model call (the descent never, a close only before a straight lift).
     const ChainRule = ChainRefusalReason({ Order: Chain.Order, FromFraction: CommandedFraction, ToFraction: Chain.Fraction,
-      Start: mirrorDisplayPoint(motion.anchor), End: mirrorDisplayPoint(motion.target), Requested: mirrorDisplayPoint(motion.requestedTarget),
-      WristTurnDeg: Math.abs(motion.requestedTarget.wristPitch - motion.anchor.wristPitch),
+      Start: mirrorDisplayPoint(moveStart(motion)), End: mirrorDisplayPoint(motion.target), Requested: mirrorDisplayPoint(motion.requestedTarget),
+      WristTurnDeg: Math.abs(motion.requestedTarget.wristPitch - moveStart(motion).wristPitch),
       // Held, it is put down and released like any move (as GraspGuardReason skips the plan's rules).
       Task: guard?.TaskPrism && !guard.Held ? { Prism: guard.TaskPrism, Label: guard.TaskLabel } : null,
       // Held, an opening gripper_before would drop it here, before the move (lib/AiChain.ts HELD).
@@ -1932,7 +2119,7 @@ function aiSnapInput(
   limits: IkAngleLimits | undefined,
   unreliable: LocatedObject[],
 ): SnapInput {
-  return { Requested: motion.requestedTarget, Anchor: motion.anchor, Servos: chainTipServos(motion, servos), ElbowMode: elbowMode, Limits: limits,
+  return { Requested: motion.requestedTarget, Anchor: moveStart(motion), Servos: chainTipServos(motion, servos), ElbowMode: elbowMode, Limits: limits,
     AbsoluteXY: motion.absoluteXY, Unreliable: unreliable, Grasp: motion.guard ?? null };
 }
 
@@ -1959,7 +2146,16 @@ async function saveNotepad(content: string): Promise<void> {
 // caller shares (lib/OllamaChat.ts: num_ctx, num_batch, keep_alive from back
 // end/OllamaOptions.json, thinking off). maxTokens is capped at AiMaxOutputTokens,
 // and a reply cut off by it is an error (ReadOllamaChatReply).
+// An empty reply (a model swap on a shared GPU can empty a call) is asked once more before it is an error.
 async function requestAiCompletion(messages: AiApiMessage[], model: string, maxTokens: number,
+  OnUsage?: (Usage: AiUsage) => void, Signal?: AbortSignal) {
+  try { return await requestAiCompletionOnce(messages, model, maxTokens, OnUsage, Signal); }
+  catch (Failure) {
+    if (Signal?.aborted || !(Failure instanceof Error) || !/returned empty text content/.test(Failure.message)) throw Failure;
+    return requestAiCompletionOnce(messages, model, maxTokens, OnUsage, Signal);
+  }
+}
+async function requestAiCompletionOnce(messages: AiApiMessage[], model: string, maxTokens: number,
   OnUsage?: (Usage: AiUsage) => void, Signal?: AbortSignal) {
   const StartedAt = performance.now();
   const response = await fetch(OllamaChatUrl, {
@@ -2301,17 +2497,27 @@ function App() {
   // (contact_advance: null once any other motion started).
   const ContactBridgeRef = useRef(false);
   const ContactAdvanceRef = useRef<BridgeContactAdvance | null>(null);
+  // The gripper's last load reading from the bridge (lib/HoldPrompt.ts): told to the model as a hint, never a gate.
+  const GripperLoadRef = useRef<GripperLoad | null>(null);
   // The bridge's last recorded fault, trip or abort (state.last_bridge_event): a motion_abort newer than the one read when
   // a task motion was sent says the bridge stopped that motion (lib/AiTaskLoop.ts BridgeStoppedSince).
   const LastBridgeEventRef = useRef<BridgeEventMark | null>(null);
   // The grip a gripper move from fraction From to To is sent with (lib/GripStrength.ts CloseGrip): in a task, the task's;
   // outside one, a Settings choice other than Auto. Null for an opening, for no choice, or for a bridge that does not take it.
+  // (A trash sort's crushable trash, a cup, bottle, can or paper, closes gently unless a grip was chosen: CrushableTrashGrip.)
   const GripForMove = (From: number, To: number): GripStrengthName | null => CloseGrip(
-    aiTaskRef.current ? TaskGripRef.current : ResolveGripStrength({ Setting: GripStrengthRef.current }), From, To, BridgeGripVersionRef.current);
+    aiTaskRef.current ? CrushableTrashGrip(TaskGripRef.current, TrashListRef.current,
+      TaskObjectRef.current?.Plan?.Source ?? TaskObjectRef.current?.LastSeen?.Object ?? null) as GripChoice
+      : ResolveGripStrength({ Setting: GripStrengthRef.current }), From, To, BridgeGripVersionRef.current);
   const ChangeDepthOverlay = useCallback((Value: boolean) => SetDisplaySettings(Previous => NormalizeViewSettings({ ...Previous, DepthOverlay: Value })), []);
-  const [ControlMode, SetControlMode] = useState(ReadDashboardMode);
+  // Temporary lite page (Aaran 2026-12-17): ?lite shows only the cameras, Emergency stop, the AI prompt, Hold/Coast and Connect.
+  const LitePage = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("lite");
+  const [ControlMode, SetControlMode] = useState(() => (LitePage ? "Ai" as const : ReadDashboardMode()));
   const ControlModeRef = useRef(ControlMode);
   const [AiStats, SetAiStats] = useState(EmptyAiStatistics);
+  // The AI panel's "which AI is in use" lines (lib/AiInUse.ts); the framework and pointing model update as Settings or
+  // the picker changes them.
+  const InUseFramework = UseAiFramework(), InUseSpatialModel = UseSpatialModel();
   // What filled the model's window on its last call, and auto-compaction (lib/AiContext.ts; the choice is saved in this browser).
   const [AiContextUsage, SetAiContextUsage] = useState<ContextUsage | null>(null);
   const [AutoCompactSetting, SetAutoCompactSetting] = useState(ReadAutoCompact);
@@ -2441,6 +2647,9 @@ function App() {
   // The bottle demo (lib/BottleDemo.ts): the bridge's state of it, or null from a bridge that does not run it.
   const [BottleDemo, SetBottleDemo] = useState<BottleDemoState | null>(null);
   const BottleDemoRef = useRef<BottleDemoState | null>(null);
+  // The wave (lib/WaveDemo.ts): the bridge's state of it, or null from a bridge that does not run it.
+  const [WaveDemo, SetWaveDemo] = useState<WaveDemoState | null>(null);
+  const WaveDemoRef = useRef<WaveDemoState | null>(null);
   // Qwen + Skills (lib/Skills.ts): the bridge's skill run, or null from a bridge that does not run skills.
   const [Skills, SetSkills] = useState<SkillsState | null>(null);
   const SkillsRef = useRef<SkillsState | null>(null);
@@ -2579,9 +2788,22 @@ function App() {
   // With Auto-approve on, a model that stops to ask is answered "go ahead" by the app (Aaran 2026-11-20: "just let anything
   // fly unless the servos are detecting an overload"), at most AutoAnswerLimit times per typed task.
   const AutoApproveRef = useRef(false);
+  // Whether the request that made the offered proposal was a task's auto check-in (its auto-approve waits less: AutoApproveDelayMs).
+  const ProposalFromCheckInRef = useRef(false);
   const AutoAnswersRef = useRef(0);
+  // The reasons a "go ahead" already answered in this typed task (the task object's plan refusal, or that none is
+  // bound): one each, so a refused plan does not restart the task over and over (2026-12-03 15:26: 3 restarts).
+  const AutoAnswerReasonsRef = useRef(new Set<string>());
+  // TARGET LOCK (lib/TaskObject.ts WithinTaskAnchor): where this typed task's object was last measured clean.
+  const TaskAnchorRef = useRef<{ x: number; y: number } | null>(null);
   // Auto-approve: objects a task gave up on (out of reach), so the next check-in picks another one; cleared by a typed task.
   const SkippedObjectsRef = useRef<{ x: number; y: number }[]>([]);
+  // TRASH SORT (lib/TrashSort.ts): the trash list classified and locked at a trash-sorting task's start (null: none).
+  const TrashListRef = useRef<TrashList | null>(null);
+  // TRASH RECHECK: a trash sort said done on an empty list is classified once more on a fresh frame (Q6, 2026-12-03: the
+  // ball and the tilted cube under it were measured as one "tissue box"). Pending: the re-run is under way; Done: it ran.
+  const TrashRecheckPendingRef = useRef(false);
+  const TrashRecheckedRef = useRef(false);
   const LastTypedTaskRef = useRef<string | null>(null);
   const RunAiRequestLatestRef = useRef<(promptText: string, options?: { auto?: boolean; checkIn?: AppCheckIn }) => Promise<void>>(async () => {});
   // A task check-in that came due in Manual mode: sent when the app is back in AI mode with hand guiding off, if its task still runs.
@@ -2590,9 +2812,15 @@ function App() {
   // and hands a refusal of the approved motion to the task through the next.
   const StopTaskWithReasonRef = useRef<(Reason: string, Advice: string) => void>(() => {});
   const BridgeRefusedTaskMotionRef = useRef<(Text: string) => void>(() => {});
+  // The settle wait a chain's later leg was sent from, and how often a busy refusal sent it again (ChainBusyRetryDelay).
+  const ChainLegRetryRef = useRef<{ Wait: TaskSettleWait; Tries: number } | null>(null);
   // Refusals of approved motions by the bridge in this task: the first goes
   // back to the model as a check-in, the second stops the task.
   const BridgeRefusalsRef = useRef(0);
+  // The push-in approach the bridge would not run in this task (its refusal's text): the grasp is planned again
+  // without it, the jaws coming down at the GRASP POINT (2026-12-03 09:53: the open jaws level 6 cm in front of the
+  // cart, the bridge could not certify the straight line in, twice, and the task ended at the approach point).
+  const PushInRefusedRef = useRef<string | null>(null);
   // Camera-to-workspace calibration UI (bridge /calibration endpoints). The user
   // touches the gripper tip to the table, freezes a frame, and clicks the tip
   // pixel — pairing pixels with real FK positions until a homography is fitted.
@@ -2725,6 +2953,9 @@ function App() {
   // sent with: a close chained with its lift is judged a miss where it closed (AiMeasurements
   // ClosedOnNothing), not where the lift left the tip. Null once an approved step opens the gripper.
   const TaskCloseRef = useRef<TaskClose | null>(null);
+  // The task's last close as the bridge reported it while it stood (lib/AiMeasurements.ts EmptyCloseNote): a "done" on
+  // a close that held nothing is looked at again, not taken.
+  const CloseLoadRef = useRef<CloseLoad | null>(null);
   // The task's re-home retries (lib/GraspRetry.ts): a failed grasp attempt goes back to Home and is measured again from there.
   const GraspRetryRef = useRef<GraspRetryState>(NewGraspRetry());
   // The motions the task may make: MAX_AI_TASK_STEPS and the retries' own (each rise and Home, approved); Offering: a retreat's motion is on the card.
@@ -2751,10 +2982,18 @@ function App() {
     const Held = BridgeTargetRef.current;
     // The bridge's last contact advance, while it is the arm's last motion (a push-in's way in: lib/GraspPlan.ts GraspRules.PushIn).
     const Advance = ContactAdvanceRef.current;
+    const Plan = TaskObjectRef.current?.Plan?.Reach.Plan ?? null;
+    // THE SOFT CLOSE (lib/GraspPlan.ts, lib/SoftClose.ts): a soft or crushable task object is closed on partway.
+    // (The trash sort's crushable items close at normal strength, whatever the model chose: lib/TrashSort.ts CrushableTrashGrip.)
+    const Soft = !!Plan && IsSoftObject([TaskObjectRef.current?.Label, TaskObjectRef.current?.Query?.Name, Seen.label],
+      CrushableTrashGrip(TaskGripRef.current, TrashListRef.current, Seen).Level as GripStrengthName | null);
     return { Object: Seen, State: { GripperFraction: rawToFraction(Servos.gripper, Servos.gripper.presentRaw), Closed: TaskGripperClosedRef.current,
       Held: Held ? { Point: mirrorDisplayPoint(Held), Pitch: Held.wristPitch } : null, RollRaw: Servos.wrist_roll.presentRaw,
-      Advance: Advance ? { Target: mirrorDisplayPoint(Advance.Target), Contact: Advance.Contact } : null },
-      Plan: TaskObjectRef.current?.Plan?.Reach.Plan ?? null };
+      Advance: Advance ? { Target: mirrorDisplayPoint(Advance.Target), Contact: Advance.Contact } : null,
+      // (Never on a rim grasp's thin wall, GraspPlan.ts GraspRules.RimGrasp 2026-12-04: a partial close there holds nothing.)
+      CloseFraction: Soft && Plan && !Plan.Rim ? SoftCloseFraction(Plan.WidthAcrossCm, Servos, Plan.Straddle ? Math.min(Plan.Straddle.FixedCm, Plan.Straddle.MovingCm) : null).Fraction : null,
+      GraspHold: GripperGraspHoldRef.current },
+      Plan };
   };
   const [captureCountdown, setCaptureCountdown] = useState<number | null>(null);
 
@@ -2906,6 +3145,13 @@ function App() {
     ),
     [aiDisplayedProposal],
   );
+  // The demo booth's CAD window (?display=cad, lib/Showcase.ts) draws this same pose; posted only while one is open.
+  useEffect(() => {
+    ShowcaseCadPose(() => ({ Time: Date.now(), Mode: ControlMode, CameraMirrored: CameraMirroredRef.current,
+      Angles: angles, Joints: renderJoints, Servos: servos,
+      ProposalTarget: ControlMode === "Ai" ? renderProposalTarget : null, TargetEstimate: aiTargetEstimateVisual, ObjectBox: aiObjectBoxVisual,
+      Alignment: GetCadAlignment(), HomeRaw: { ...HOME_RAW }, WorkspaceOffset: { ...DISPLAY_HOME_OFFSET_CM } }));
+  }, [ControlMode, angles, renderJoints, servos, renderProposalTarget, aiTargetEstimateVisual, aiObjectBoxVisual]);
 
 
   useEffect(() => {
@@ -3052,12 +3298,13 @@ function App() {
   // statistics then show the context window it was loaded with.
   const PreloadedModelRef = useRef<string | null>(null);
   const ModelWarmAtRef = useRef(0);
-  const WarmAiModel = useCallback((Model: string) => {
+  const WarmAiModel = useCallback((Model: string): Promise<boolean> => {
     ModelWarmAtRef.current = Date.now();
-    void preloadAiModel(Model).then(async (Loaded) => {
-      if (!Loaded) return;
+    return preloadAiModel(Model).then(async (Loaded) => {
+      if (!Loaded) return false;
       const Length = await loadedContextLengthFor(Model);
       if (Length !== null && PreloadedModelRef.current === Model) setAiContextLength(Length);
+      return true;
     });
   }, []);
   useEffect(() => {
@@ -3104,6 +3351,9 @@ function App() {
   }, [ControlMode]);
 
   const pushLog = (level: StatusEntry["level"], text: string) => {
+    // Any framework's "<Name> reasoning: ..." line also goes to the AI card's reasoning list (lib/AiReasoning.ts).
+    const Reasoning = ReasoningFromLogLine(text);
+    if (Reasoning) PushAiReasoning(Reasoning.Text, { Source: Reasoning.Source });
     setLog((items) => [
       { id: Date.now() + Math.random(), level, text },
       ...items,
@@ -3479,6 +3729,7 @@ function App() {
           BridgeGripVersionRef.current = message.grip_strength_version ?? null;
           ContactBridgeRef.current = message.contact_stop_version === ContactStopVersion;
           ContactAdvanceRef.current = ReadContactAdvance(message.contact_advance);
+          GripperLoadRef.current = ReadGripperLoad(message.gripper_load);
           LastBridgeEventRef.current = ReadBridgeEvent(message.last_bridge_event);
           RoutePrePlanRef.current = message.route_preplan_version === RoutePrePlanVersion;
           HomePrePlanRef.current = message.home_preplan_version === HomePrePlanVersion;
@@ -3628,6 +3879,10 @@ function App() {
           if (Demo?.Text && Demo.Text !== BottleDemoRef.current?.Text && !Demo.Busy) pushLog(Demo.State === "failed" ? "warn" : "info", `Bottle demo: ${Demo.Text}`);
           BottleDemoRef.current = Demo;
           SetBottleDemo(Previous => JSON.stringify(Previous) === JSON.stringify(Demo) ? Previous : Demo);
+          const WaveNow = ReadWaveDemo(message);
+          if (WaveNow?.Text && WaveNow.Text !== WaveDemoRef.current?.Text && !WaveNow.Busy) pushLog(WaveNow.State === "failed" ? "warn" : "info", `Wave: ${WaveNow.Text}`);
+          WaveDemoRef.current = WaveNow;
+          SetWaveDemo(Previous => JSON.stringify(Previous) === JSON.stringify(WaveNow) ? Previous : WaveNow);
           const SkillRun = ReadSkills(message);
           SkillsRef.current = SkillRun;
           SetSkills(Previous => JSON.stringify(Previous) === JSON.stringify(SkillRun) ? Previous : SkillRun);
@@ -3673,6 +3928,12 @@ function App() {
           // The hold ended (a gripper command, Stop, a trip, Coast) with no close of this task left: nothing is named as held.
           if (GripperGraspHoldRef.current && !GraspHold && !TaskGripperClosedRef.current) HeldLabelRef.current = null;
           GripperGraspHoldRef.current = GraspHold;
+          // The close's load while it stands (EmptyCloseNote): its grasp hold, and how far shut the jaws read.
+          const CloseLoad = CloseLoadRef.current, LoadRaw = Number(message.servos?.gripper?.present_raw);
+          if (CloseLoad && TaskGripperClosedRef.current) {
+            if (GraspHold) CloseLoad.HoldSeen = true;
+            if (Number.isFinite(LoadRaw)) CloseLoad.MinFraction = Math.min(CloseLoad.MinFraction, rawToFraction(servosRef.current.gripper, LoadRaw));
+          }
           // A chained motion's second leg never follows a Coast (lib/AiChain.ts): the arm
           // may then be moved by hand, and a Hold makes wherever it is the target.
           if (!message.torque && AiSettleWaitRef.current?.Chain?.Next) {
@@ -4428,9 +4689,12 @@ function App() {
     CommandFailureRef.current = null;
     const NotSent = (Reason: string) => { CommandFailureRef.current = Reason; return false; };
     if (TargetEditRef.current) { setStatus("Finish placing the target before sending"); return NotSent(NotSentReasons.TargetBeingPlaced); }
+    // Base Clancy's AI moves like Clancy Quick's (lib/BaseLikeQuick.ts): a basket contact is logged, not refused.
+    const ContactAdvisory = source.startsWith("AI") && BaseContactAdvisory(GetAiFramework());
     const Preview = solveIkPreview(pose, elbowMode, GripperRaw == null ? servosRef.current : servosWithGripper(servosRef.current, GripperRaw),
-      bridgeIkLimits ?? undefined);
-    if (Preview.collisionReason) {
+      bridgeIkLimits ?? undefined, false, ContactAdvisory);
+    if (Preview.collisionReason && ContactAdvisory) pushLog("warn", `Contact risk (not refused, as Clancy Quick): ${Preview.collisionReason}`);
+    else if (Preview.collisionReason) {
       setStatus(Preview.collisionReason); pushLog("warn", Preview.collisionReason);
       return NotSent(`this page's IK check refused it: ${NotSentClause(Preview.collisionReason)}`);
     }
@@ -4528,6 +4792,21 @@ function App() {
     return Sent;
   };
 
+  // The wave (lib/WaveDemo.ts): the bridge runs it, each move checked as any other; Stop and hold ends it.
+  // Loop (Aaran 2026-12-13: the Wave button is a toggle): waves until the button is pressed again ("finish").
+  const SendWaveDemo = (Loop = false) => {
+    if (!WaveDemoRef.current) {
+      setStatus("This bridge does not run the wave: load the bridge update.");
+      return false;
+    }
+    const Sent = sendCommand({ type: "wave_demo", action: "start", loop: Loop });
+    if (Sent) {
+      setStatus("Wave: waving hello");
+      pushLog("info", "Wave: waving hello");
+    }
+    return Sent;
+  };
+
   const StopAndHold = () => {
     selfCalAbortRef.current = true;
     clearServoCommandTimers();
@@ -4608,6 +4887,7 @@ function App() {
       pushLog("warn", "Camera unavailable; sending text only");
       return null;
     }
+    MarkStep("camera_ready");
 
     try {
       // Auto task check-ins skip the countdown: it exists so a human can arrange
@@ -4648,16 +4928,55 @@ function App() {
       // vision record, so a frame can be asked about relative to the gripper (2026-11-18: it was only in prompt text).
       const AtCapture = ArmAtCapture(depthSeq);
       archiveCapture(originalImageUrl, "vision", mirrored, AtCapture.Sidecar);
+      MarkStep("frame");
 
       // Calibrated object measurement (bridge /locate). The bridge first checks
       // the camera pose against the calibration; a moved camera stops here,
       // before any model call, because every position it measures is wrong.
       setAiStatus("Measuring object positions");
       const TaskObject = options?.TaskObject ?? null;
-      const CarryScene = TaskGripperClosedRef.current && (GripperGraspHoldRef.current
-        || rawToFraction(servosRef.current.gripper, servosRef.current.gripper.presentRaw) >= HeldFraction) ? LatestSceneRef.current : null;
-      const LocatedBase = await WithTimeout(LocateSignal => locateObjects(originalImageUrl, depthSeq, aiModel, mirrored, LocateSignal, TaskObject, CarryScene),
+      const HeldNow = TaskGripperClosedRef.current && (GripperGraspHoldRef.current
+        || rawToFraction(servosRef.current.gripper, servosRef.current.gripper.presentRaw) >= HeldFraction);
+      const CarryScene = HeldNow ? LatestSceneRef.current : null;
+      // Base Clancy finds objects as Clancy Quick does (lib/BaseLikeQuick.ts): Qwen points with Quick's look on this frame (the
+      // wrist frame as image 2, evidence only) and /point_to_object measures each point; no /locate.
+      const QuickFinds = BaseFindsLikeQuick(GetAiFramework()) && depthSeq != null && Boolean(aiModel);
+      const LocatedBase = QuickFinds ? await WithTimeout(async FindSignal => {
+        setAiStatus("Qwen is pointing at the objects (as Clancy Quick)");
+        const SizeOf = (Url: string) => new Promise<{ W: number; H: number }>(Done => {
+          const Img = new Image();
+          Img.onload = () => Done({ W: Img.naturalWidth, H: Img.naturalHeight });
+          Img.onerror = () => Done({ W: 0, H: 0 });
+          Img.src = Url;
+        });
+        const Wrist = await FetchWristFrame(API_URL).catch(() => null);
+        const Size = await SizeOf(originalImageUrl);
+        // Each re-point gets a fresh head frame and its depth seq (and wrist frame), as Quick captures per look: the first
+        // capture's depth is gone from the bridge by the 2nd re-point (Test Record 3). The arm is still during the find.
+        const Recapture = async () => {
+          const Url = captureVideoFrame(videoRef.current, mirrored);
+          const Seq = DepthSequenceFor(videoRef.current);
+          if (!Url || Seq == null) return null;
+          const [FreshWrist, FreshSize] = await Promise.all([FetchWristFrame(API_URL).catch(() => null), SizeOf(Url)]);
+          return { Image: Url, Width: FreshSize.W, Height: FreshSize.H, Mirrored: mirrored, Seq, Wrist: FreshWrist };
+        };
+        const Found = await QuickFindLocate({ Task: aiTaskRef.current?.task ?? TaskObject?.Phrase ?? "find the task's object",
+          Frame: { Image: originalImageUrl, Width: Size.W, Height: Size.H, Mirrored: mirrored, Seq: depthSeq, Wrist }, Recapture,
+          Holding: HeldNow ? TaskObject?.Name ?? TaskObject?.Phrase ?? "item it picked up" : null,
+          Ask: async (Messages, AskSignal) => {
+            const Response = await fetch(OllamaChatUrl, { method: "POST", signal: AskSignal, headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ...BuildOllamaChatBody(Messages, aiModel!, AiMaxOutputTokens), format: "json" }) });
+            if (!Response.ok) throw new Error(await Response.text());
+            return ReadOllamaChatReply(await Response.json() as unknown, AiMaxOutputTokens);
+          },
+          Bridge: CreateQuickBridge(API_URL), Signal: FindSignal });
+        recordSessionEvent("base_quick_find", { look: Found.Look, tries: Found.Tries, error: Found.Located.error, depth_seq: depthSeq, depth_seqs: Found.Seqs, holding: HeldNow, wrist_used: Boolean(Wrist),
+          measures: Found.Measures.map(M => ({ label: M.Label, pixel: M.Pixel, reply: M.Reply })) });
+        return Found.Located;
+      }, Signal, LocateTimeoutMs, "the object pointing and measurement (as Clancy Quick: /point_to_object)")
+        : await WithTimeout(LocateSignal => locateObjects(originalImageUrl, depthSeq, aiModel, mirrored, LocateSignal, TaskObject, CarryScene),
         Signal, LocateTimeoutMs, "the object measurement (bridge /locate)");
+      MarkStep("locate_done");
       Signal.throwIfAborted();
       // Qwen + Spatial (Settings > AI framework): a pointing stage verifies or picks the task object among these
       // measurements (lib/SpatialGrounding.ts). Base Qwen skips it: the locator's result goes on untouched.
@@ -4703,6 +5022,7 @@ function App() {
       try {
         setAiStatus("Creating depth image");
         const withDepth = await createDepthAttachment(originalImageUrl, depthSeq, mirrored, Signal);
+        MarkStep("depth_image");
         if (withDepth) {
           CaptureLine("color + depth", [NoPositions]);
           return { ...withDepth, located };
@@ -5532,16 +5852,22 @@ function App() {
     // A chained motion waiting to send its second leg (lib/AiChain.ts): the
     // second leg is dropped, never sent, even when its task already ended.
     const PendingChain = AiSettleWaitRef.current?.Chain?.Next ? AiSettleWaitRef.current.Chain : null;
+    // Its legs not sent: the one after the leg waited on, and a three-leg chain's after that (lib/AiChain.ts).
+    const Dropped = PendingChain ? PendingChain.Part === 1 && (PendingChain.Of ?? 2) > 2 ? "parts after its first were" : `${ChainPartWord(PendingChain.Part)} part was` : "";
     if (PendingChain) {
       const Run = ChainRunRef.current;
-      if (Run) { Run.Results[1] = "not-sent"; Run.Why = Reason; }
+      if (Run) {
+        for (let Later = PendingChain.Part; Later < (PendingChain.Of ?? 2); Later += 1) Run.Results[Later] = "not-sent";
+        Run.Why = Reason;
+      }
       recordSessionEvent("chain_aborted", { reason: Reason, source: Source, part: PendingChain.Part, dropped: PendingChain.Next!.Kind,
-        task: Task?.task ?? null, step: Task?.step ?? null });
-      pushLog("warn", "Chained motion stopped: its second part was not sent");
+        rest: (PendingChain.Rest ?? []).map(Leg => Leg.Kind), task: Task?.task ?? null, step: Task?.step ?? null });
+      pushLog("warn", `Chained motion stopped: its ${Dropped} not sent`);
     }
     ChainRunRef.current = null;
     ChainProposalRef.current = null;
-    const ChainNote = PendingChain ? " The second part of the chained motion was not sent." : "";
+    const ChainNote = !PendingChain ? "" : PendingChain.Part === 1 && (PendingChain.Of ?? 2) > 2 ? " The parts of the chained motion after its first were not sent."
+      : ` The ${ChainPartWord(PendingChain.Part)} part of the chained motion was not sent.`;
     AiEpochRef.current += 1;
     AiRequestAbortRef.current?.abort();
     AiRequestAbortRef.current = null;
@@ -5603,12 +5929,32 @@ function App() {
     const Chain = AiSettleWaitRef.current?.Chain ?? null, Run = ChainRunRef.current;
     // Run together (lib/AiChain.ts TOGETHER), the chain was one motion: nothing ran.
     const Together = Boolean(Chain && Run?.Together);
-    const Part = Chain ? (Chain.Part === 1 ? "first" : "second") : "";
-    const Moved = Chain ? (Together ? " Nothing moved." : Chain.Part === 1 ? " Nothing moved, and its second part was not sent." : " Its first part ran.") : "";
+    // A later leg the bridge refused only as busy (a hold re-arm in flight): nothing moved; it goes again shortly from the
+    // wait it was sent from, through the same checks (lib/AiTaskLoop.ts ChainBusyRetryDelay).
+    const Retry = ChainLegRetryRef.current, SentWait = AiSettleWaitRef.current;
+    const BusyDelay = Chain && !Together && Retry && SentWait ? ChainBusyRetryDelay(Text, Chain.Part, Retry.Tries) : null;
+    if (BusyDelay != null && Retry && SentWait) {
+      ApprovedCommandsRef.current = null;
+      Retry.Tries += 1;
+      recordSessionEvent("chain_leg_retry", { part: Chain!.Part, try: Retry.Tries, delay_ms: BusyDelay, reason: Text, task: Task?.task ?? null, step: Task?.step ?? null });
+      pushLog("info", `The bridge was still finishing the last part (a hold re-arm): part ${Chain!.Part} goes again in ${BusyDelay} ms`);
+      window.setTimeout(() => {
+        // Anything else meanwhile (a stop, a new task, another refusal) took the wait: nothing is sent.
+        if (AiSettleWaitRef.current !== SentWait || aiTaskRef.current !== Task) return;
+        SetSettleWait(Retry.Wait);
+        continueChain(Retry.Wait);
+      }, BusyDelay);
+      return;
+    }
+    ChainLegRetryRef.current = null;
+    const Of = Chain?.Of ?? 2;
+    const Part = Chain ? ChainPartWord(Chain.Part - 1) : "";
+    const Moved = Chain ? (Together ? " Nothing moved." : Chain.Part === 1 ? ` Nothing moved, and ${Of > 2 ? "the parts after it were" : "its second part was"} not sent.`
+      : Chain.Part === 2 ? ` Its first part ran${Of > 2 ? ", and its third was not sent" : ""}.` : ` Its first ${Chain.Part - 1} parts ran.`) : "";
     if (Chain) {
       if (Run) {
         Run.Results[Chain.Part - 1] = "refused";
-        if (Chain.Part === 1 && !Together) Run.Results[1] = "not-sent";
+        if (!Together) for (let Later = Chain.Part; Later < Of; Later += 1) Run.Results[Later] = "not-sent";
       }
       recordSessionEvent("chain_aborted", { reason: `the bridge refused part ${Chain.Part}: ${Text}`, source: "bridge_refused", part: Chain.Part,
         dropped: Chain.Next?.Kind ?? null, task: Task?.task ?? null, step: Task?.step ?? null });
@@ -5633,29 +5979,36 @@ function App() {
       setAiStatus("Chained motion refused by the bridge");
       return;
     }
-    if (Chain?.Part === 2 && Task && Motion && BridgeRefusalsRef.current < 1) {
+    if (Chain && Chain.Part >= 2 && Task && Motion && BridgeRefusalsRef.current < 1) {
       // The first leg ran: the motion counted, and its check-in says the second was refused.
       BridgeRefusalsRef.current += 1;
-      recordSessionEvent("bridge_refused", { reason: Text, motion: Motion.Record, task: Task.task, step: Motion.Step, part: 2 });
-      pushLog("warn", `Bridge refused the second part of the chained motion: ${compactOutputText(Text, 110)}. Asking the AI again.`);
+      recordSessionEvent("bridge_refused", { reason: Text, motion: Motion.Record, task: Task.task, step: Motion.Step, part: Chain.Part });
+      pushLog("warn", `Bridge refused the ${Part} part of the chained motion: ${compactOutputText(Text, 110)}. Asking the AI again.`);
       ChainProposalRef.current = null;
       if (Run) Run.Why = `the bridge refused it: ${Text}`;
       // The refused part was its tip move (the gripper acted first): that move never ran, so asking for its target
       // again is a retry, not a repeat (as below for a whole motion). 2026-10-03 14:47: open to 80% then the hover;
       // the hover was refused ("Arm moved during planning"), the model asked for the same hover again, and the task
       // ended as "the same target as its previous motion". A refused closing after the tip move leaves the mark.
-      if (Run && ChainPartIsTip(Run.Order, 2)) LastFinalTargetRef.current = null;
+      // A three-leg chain's final tip move is its third with gripper_before (a refused closing means the lift never ran
+      // either) or its second with gripper_after; for two legs this is ChainPartIsTip(Run.Order, 2).
+      if (Run && Chain.Part <= ChainLastTipPart(Run.Order, Boolean(Run.First))) LastFinalTargetRef.current = null;
       // (Its check-in reads the refusal in the chain's run: lib/AppPlannedSteps.ts MotionAnomaly.)
       TaskCheckIn();
       return;
     }
-    if (!Task || !Motion || BridgeRefusalsRef.current >= 1) {
+    // A push-in's contact advance the bridge would not run straight: once per task the grasp is planned again without
+    // the push-in (PushInRefusedRef, BindTaskObject), and that refusal is not the one that ends the task.
+    const PushRefused = Boolean(Task && Motion && !Chain && PushInRefusedRef.current == null && /contact advance runs straight/i.test(Text)
+      && TaskObjectRef.current?.Plan?.Reach.Plan?.PushIn);
+    if (PushRefused) PushInRefusedRef.current = Text;
+    if (!Task || !Motion || (BridgeRefusalsRef.current >= 1 && !PushRefused)) {
       StopTaskWithReason(`the bridge refused the approved motion${Chain ? Together ? " (a chained motion run as one)" : ` (the ${Part} part of a chained motion)` : ""}: ${Text.replace(/\.$/, "")}.${Moved}${BridgeRefusalsRef.current >= 1 ? " It refused one earlier in this task too." : ""}`,
         "Check the arm and the bridge status, then send the task again.", "bridge_refused");
       return;
     }
-    BridgeRefusalsRef.current += 1;
-    recordSessionEvent("bridge_refused", { reason: Text, motion: Motion.Record, task: Task.task, step: Motion.Step });
+    if (!PushRefused) BridgeRefusalsRef.current += 1;
+    recordSessionEvent("bridge_refused", { reason: Text, motion: Motion.Record, task: Task.task, step: Motion.Step, ...(PushRefused ? { push_in_dropped: true } : {}) });
     pushLog("warn", `Bridge refused the approved motion: ${compactOutputText(Text, 110)}. Asking the AI again.`);
     // Nothing moved: the motion is not counted and not listed as done.
     const Rewound: AiTaskState = { ...Task, step: Motion.Step };
@@ -5702,6 +6055,7 @@ function App() {
   const NoteTaskGripperMove = (From: number, To: number) => {
     const Noted = NoteGripperMove(From, To, TaskGripperClosedRef.current, TaskCloseRef.current, mirrorDisplayPoint(LiveTip().Tip),
       TaskObjectRef.current?.Plan?.Reach.Plan ?? null);
+    if (Noted.Close && Noted.Close !== TaskCloseRef.current) CloseLoadRef.current = { HoldSeen: false, MinFraction: 1 };
     TaskGripperClosedRef.current = Noted.Closed;
     TaskCloseRef.current = Noted.Close;
     // What the jaws may hold from now on (HeldObjectNow): the task object a close is sent on; nothing once they open.
@@ -5865,6 +6219,295 @@ function App() {
     }
   };
 
+  // CLANCY QUICK (lib/ClancyQuick.ts): Qwen points at one item at a time, the bridge measures it (/point_to_object), Qwen
+  // writes the route and the bridge runs it (/run_route). Every Qwen reasoning, route, re-plan and result goes into the
+  // AI panel's existing stream (status line, reply, action line, log) and the session record ("clancy_quick", and one
+  // "step_timing" per item). localStorage "SO101.ClancyQuickMock" = "1" runs it against the mock bridge: nothing moves.
+  // RECORDING (Aaran 2026-12-11 "make sure to record"): a Clancy Quick task records as the other frameworks' do (the
+  // bridge's session video and training-data episode through the task signals, the page's task video when the page has a
+  // camera stream), from its start to its end, stop or failure.
+  const RunQuick = async (Prompt: string, Model: string, Signal: AbortSignal, RecordUsage: (Usage: AiUsage) => void): Promise<void> => {
+    const End = { Reason: "the task ended" };
+    TaskVideoRef.current?.Update(TaskIdRef.current, Prompt, null);
+    DatasetTaskRef.current?.Update(TaskIdRef.current, Prompt, null);
+    startTaskRecording(Prompt);
+    try {
+      await RunQuickTask(Prompt, Model, Signal, RecordUsage, End);
+    } catch (Failure) {
+      End.Reason = `failed: ${Failure instanceof Error ? Failure.message : String(Failure)}`;
+      throw Failure;
+    } finally {
+      TaskVideoRef.current?.Update(null, "", End.Reason);
+      DatasetTaskRef.current?.Update(null, "", End.Reason);
+      stopTaskRecording(End.Reason);
+    }
+  };
+
+  const RunQuickTask = async (Prompt: string, Model: string, Signal: AbortSignal, RecordUsage: (Usage: AiUsage) => void, Ended: { Reason: string }): Promise<void> => {
+    const Label = "Clancy Quick";
+    const Fault = MotionFaultRef.current;
+    if (Fault) {
+      setAiStatus(`${Label}: not started (bridge fault)`);
+      setAiLastReply(`Not started: the bridge reports a motion fault: ${Fault}. Press Hold to clear it, then send the task again.`);
+      return;
+    }
+    let Mock = false;
+    try { Mock = localStorage.getItem("SO101.ClancyQuickMock") === "1"; } catch { /* Storage optional. */ }
+    const Live = Mock ? CreateMockQuickBridge({ DelayMs: 600 }) : CreateQuickBridge(API_URL);
+    // Stop (Stop task, Stop and hold, a fault) aborts Signal: a route under way is stopped on the bridge at once too.
+    const Bridge: QuickBridge = {
+      PointToObject: (Request, Sig) => Live.PointToObject(Request, Sig),
+      RunRoute: async (Request, Sig) => {
+        const OnAbort = () => { if (!Mock) sendCommand({ type: "stop_motion" }); };
+        Sig?.addEventListener("abort", OnAbort);
+        try { return await Live.RunRoute(Request, Sig); } finally { Sig?.removeEventListener("abort", OnAbort); }
+      },
+    };
+    if (!Mock && armConnected && !torqueRef.current) sendCommand({ type: "toggle_torque", enable: true });
+    const Lines: string[] = [];
+    const Say = (Line: string) => { Lines.unshift(Line); Lines.splice(40); setAiLastReply(Lines.join("\n")); ShowcaseSayLine(Line); };
+    const Sec = (Ms: number) => `${(Ms / 1000).toFixed(1)} s`;
+    pushLog("info", `${Label} started${Mock ? " (mock bridge: nothing moves)" : ""}: "${Prompt}"`);
+    recordSessionEvent("ai_framework", { framework: "quick", task: Prompt });
+    recordSessionEvent("clancy_quick", { stage: "start", task: Prompt, model: Model, mock: Mock, loop_version: QuickLoopVersion });
+    setAiStatus(`${Label}: Qwen is looking`);
+    const OnEvent = (E: QuickEvent) => {
+      // Every Qwen reasoning (look, route, re-plan, done summary) into the AI card's reasoning list (lib/AiReasoning.ts).
+      const Reasoning = QuickReasoning(E);
+      if (Reasoning) recordSessionEvent("reasoning", { text: Reasoning, framework: Label, task: Prompt, task_step: "Item" in E && typeof E.Item === "number" ? E.Item : null });
+      switch (E.Kind) {
+        case "look":
+          if (E.Reply.Done) { recordSessionEvent("clancy_quick", { stage: "look", item: E.Item, try: E.Try, reply: E.Reply, ms: Math.round(E.Ms), wrist: E.Wrist.Used, wrist_age_s: E.Wrist.AgeS }); break; }
+          setAiStatus(`${Label}: item ${E.Item}, ${E.Reply.Label} (${E.Reply.Trash ? "trash" : "keep"})${E.Try > 1 ? `, try ${E.Try}` : ""}`);
+          Say(`Item ${E.Item} · ${E.Reply.Label} · ${E.Reply.Trash ? "trash" : "keep"}${E.Reply.PreviousGone != null ? ` · previous ${E.Reply.PreviousGone ? "gone" : "still there"}` : ""} (look ${Sec(E.Ms)}): ${E.Reply.Reasoning}`);
+          recordSessionEvent("clancy_quick", { stage: "look", item: E.Item, try: E.Try, reply: E.Reply, ms: Math.round(E.Ms), wrist: E.Wrist.Used, wrist_age_s: E.Wrist.AgeS });
+          break;
+        case "bad_reply":
+          Say(`Item ${E.Item}: Qwen's ${E.Stage} reply could not be used (${E.Error}); asking again`);
+          pushLog("warn", `${Label}: ${E.Stage} reply unreadable: ${compactOutputText(E.Error, 90)}`);
+          recordSessionEvent("clancy_quick", { stage: "bad_reply", item: E.Item, at: E.Stage, error: E.Error, reply: E.Reply });
+          break;
+        case "measure": {
+          const M = E.Reply, C = M.center_cm, S = M.size_cm;
+          if (M.ok) {
+            setAiStatus(`${Label}: item ${E.Item}, ${E.Label}: Qwen is writing the route`);
+            Say(`Measured ${E.Label} (${Sec(E.Ms)}): ${C ? `X ${C.x.toFixed(2)} Y ${C.y.toFixed(2)} Z ${C.z.toFixed(2)}` : "no centre"}${S ? `, ${S.width.toFixed(1)} x ${S.length.toFixed(1)} x ${S.height.toFixed(1)} cm` : ""}${M.in_basket ? ", already in the basket" : ""}`);
+          } else Say(`Measure refused for ${E.Label}: ${M.reason ?? "no reason"}; Qwen points again`);
+          recordSessionEvent("clancy_quick", { stage: "measure", item: E.Item, label: E.Label, pixel: E.Pixel, reply: M, ms: Math.round(E.Ms) });
+          break;
+        }
+        case "route":
+          setAiStatus(`${Label}: item ${E.Item}, running route ${E.Plan}`);
+          SetAiActionLine(`Route ${E.Plan}: ${WaypointsLine(E.Reply.Waypoints)}`);
+          Say(`Route ${E.Plan}${E.Plan > 1 ? " (re-plan)" : ""} (${Sec(E.Ms)}): ${E.Reply.Reasoning} [${WaypointsLine(E.Reply.Waypoints)}]`);
+          recordSessionEvent("clancy_quick", { stage: "route", item: E.Item, plan: E.Plan, reasoning: E.Reply.Reasoning, waypoints: E.Reply.Waypoints, ms: Math.round(E.Ms),
+            ...(E.Wrist ? { wrist: E.Wrist.Used, wrist_age_s: E.Wrist.AgeS } : {}) });
+          break;
+        case "run": {
+          const R = E.Reply;
+          const What = R.refused ? `refused at waypoint ${R.refused.index}: ${R.refused.reason}`
+            : R.stopped_at != null || R.stop_reason ? `stopped at waypoint ${R.stopped_at ?? "?"}: ${R.stop_reason ?? "no reason"}`
+            : R.ok ? "finished" : `failed: ${R.error ?? "no reason"}`;
+          Say(`Route ${E.Plan} ${What} (${Sec(E.Ms)})${R.warnings?.length ? `; warnings: ${R.warnings.join("; ")}` : ""}`);
+          pushLog(R.ok && !R.refused && R.stopped_at == null ? "ok" : "warn", `${Label}: route ${E.Plan} ${compactOutputText(What, 100)}`);
+          recordSessionEvent("clancy_quick", { stage: "run", item: E.Item, plan: E.Plan, reply: R, ms: Math.round(E.Ms) });
+          break;
+        }
+        case "item_end": {
+          const I = E.Item, T = I.Timing;
+          Say(`Item ${I.Index} ${I.Label}: ${I.Outcome}${I.Replans ? `, ${I.Replans} re-plan${I.Replans > 1 ? "s" : ""}` : ""} · look ${Sec(T.look_ms)}, measure ${Sec(T.measure_ms)}, route ${Sec(T.route_ms)}, motion ${Sec(T.motion_ms)}, total ${Sec(T.total_ms)}`);
+          recordSessionEvent("clancy_quick", { stage: "item_end", item: I });
+          // The step timing record (lib/StepTiming.ts's shape): one per item, its phases in order.
+          const Marks: [string, number][] = [];
+          let At = 0;
+          for (const [Name, Ms] of [["look", T.look_ms], ["measure", T.measure_ms], ["route", T.route_ms], ["motion", T.motion_ms]] as [string, number][]) { At += Ms; Marks.push([Name, Math.round(At)]); }
+          recordSessionEvent("step_timing", { framework: "quick", item: I.Index, label: I.Label, outcome: I.Outcome, auto: false, total_ms: Math.round(T.total_ms), marks: Marks,
+            phases_ms: { look: Math.round(T.look_ms), measure: Math.round(T.measure_ms), route: Math.round(T.route_ms), motion: Math.round(T.motion_ms) } });
+          break;
+        }
+        case "held":
+          Say(`Show check (${Sec(E.Ms)}): ${E.Held ? "held" : "NOT held"}: ${E.Reasoning}`);
+          recordSessionEvent("clancy_quick", { stage: "held", item: E.Item, plan: E.Plan, held: E.Held, reasoning: E.Reasoning, ms: Math.round(E.Ms), wrist: E.Wrist.Used, wrist_age_s: E.Wrist.AgeS });
+          break;
+        case "placed":
+          Say(`Route ${E.Plan}: ${E.Note} [${WaypointsLine(E.Waypoints)}]`);
+          recordSessionEvent("clancy_quick", { stage: "placed", item: E.Item, plan: E.Plan, note: E.Note, waypoints: E.Waypoints });
+          break;
+        case "rehome":
+          Say(`Missed (${E.Why}): back to Home, looking again on a new frame${E.Seq != null ? ` (seq ${E.Seq})` : ""}`);
+          recordSessionEvent("clancy_quick", { stage: "rehome", item: E.Item, why: E.Why, seq: E.Seq });
+          break;
+        case "done":
+          break;
+      }
+    };
+    const Outcome = await RunClancyQuick(Prompt, {
+      Ask: async (Messages, Sig) => {
+        const StartedAt = performance.now();
+        const Response = await WithTimeout(TimeoutSignal => fetch(OllamaChatUrl, { method: "POST", signal: TimeoutSignal, headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...BuildOllamaChatBody(Messages, Model, AiMaxOutputTokens), format: "json" }) }), Sig, AiModelTimeoutMs, `the model (${Model})`);
+        if (!Response.ok) throw new Error(await Response.text());
+        const Data = await Response.json() as unknown;
+        ModelWarmAtRef.current = Date.now();
+        if (isRecord(Data)) RecordUsage(ReadAiUsage(Data, performance.now() - StartedAt, Model));
+        return ReadOllamaChatReply(Data, AiMaxOutputTokens);
+      },
+      Capture: async () => {
+        const Mirrored = CameraMirroredRef.current;
+        // The wrist camera's newest frame, fetched beside the head frame: a second, labelled image for Qwen (evidence only).
+        const Wrist = Mock ? Promise.resolve(null) : FetchWristFrame(API_URL);
+        const Frame = await waitForCamera() ? captureVideoFrame(videoRef.current, Mirrored) : null;
+        if (!Frame) return null;
+        // The frame's depth_seq, read with the capture (the depth canvas holds that frame): /point_to_object measures it.
+        const Seq = DepthSequenceFor(videoRef.current);
+        const Size = await new Promise<{ W: number; H: number }>(Done => {
+          const Img = new Image();
+          Img.onload = () => Done({ W: Img.naturalWidth, H: Img.naturalHeight });
+          Img.onerror = () => Done({ W: 0, H: 0 });
+          Img.src = Frame;
+        });
+        archiveCapture(Frame, "vision", Mirrored, ArmAtCapture(Seq).Sidecar);
+        return { Image: Frame, Width: Size.W, Height: Size.H, Mirrored, Seq: Seq ?? null, Wrist: await Wrist };
+      },
+      Bridge, Signal, Emit: OnEvent,
+    });
+    Ended.Reason = Outcome.Ended === "stopped" ? "stopped" : compactOutputText(`${Outcome.Ended}: ${Outcome.Summary}`, 160);
+    const Moved = Outcome.Moved;  // confirmed gone by a later look
+    const End = Outcome.Ended === "done" ? `Done: ${Outcome.Summary}` : Outcome.Ended === "stopped" ? "Stopped." : Outcome.Ended === "error" ? `Ended: ${Outcome.Summary}` : Outcome.Summary;
+    if (Outcome.Ended !== "stopped") Say(`${End} (${Moved} item${Moved === 1 ? "" : "s"} moved)`);
+    recordSessionEvent("clancy_quick", { stage: "end", ended: Outcome.Ended, summary: Outcome.Summary, items: Outcome.Items });
+    if (Outcome.Ended === "stopped") return;
+    setAiStatus(`${Label}: ${Outcome.Ended === "done" ? "done" : Outcome.Ended === "error" ? "ended with an error" : "stopped at the item limit"}`);
+    pushLog(Outcome.Ended === "done" ? "ok" : "warn", `${Label}: ${compactOutputText(End, 110)}`);
+  };
+
+  // CLANCY DUAL (lib/ClancyDual.ts, Aaran 2026-12-17): Qwen plans both arms (a recipe the app writes out, or its own
+  // phases), and the bridge runs both arms' lists at once as one request (/run_dual). Every look, measure, plan and run
+  // goes into the AI panel's stream and the session record ("clancy_dual"). The same mock switch as Clancy Quick ("SO101.ClancyQuickMock" = "1": nothing moves).
+  // It never turns an arm's torque on itself: an arm that is not connected and held is refused by the bridge, and said.
+  const RunDual = async (Prompt: string, Model: string, Signal: AbortSignal, RecordUsage: (Usage: AiUsage) => void): Promise<void> => {
+    const Label = "Clancy Dual";
+    const End = { Reason: "the task ended" };
+    TaskVideoRef.current?.Update(TaskIdRef.current, Prompt, null);
+    DatasetTaskRef.current?.Update(TaskIdRef.current, Prompt, null);
+    startTaskRecording(Prompt);
+    try {
+      const Fault = MotionFaultRef.current;
+      if (Fault) {
+        setAiStatus(`${Label}: not started (bridge fault)`);
+        setAiLastReply(`Not started: the bridge reports a motion fault: ${Fault}. Press Hold to clear it, then send the task again.`);
+        End.Reason = "not started: bridge fault";
+        return;
+      }
+      let Mock = false;
+      try { Mock = localStorage.getItem("SO101.ClancyQuickMock") === "1"; } catch { /* Storage optional. */ }
+      const Live = Mock ? CreateMockDualBridge({ DelayMs: 600 }) : CreateDualBridge(API_URL);
+      // Stop aborts Signal: RunClancyDual then calls StopAll, and both arms' routes end on the bridge at once (stop_motion
+      // with no arm stops every arm).
+      const Bridge: DualBridge = { Measure: Live.Measure, RunDual: Live.RunDual, StopAll: () => { if (!Mock) sendCommand({ type: "stop_motion" }); } };
+      const Lines: string[] = [];
+      const Say = (Line: string) => { Lines.unshift(Line); Lines.splice(40); setAiLastReply(Lines.join("\n")); ShowcaseSayLine(Line); };
+      const Sec = (Ms: number) => `${(Ms / 1000).toFixed(1)} s`;
+      pushLog("info", `${Label} started${Mock ? " (mock bridge: nothing moves)" : ""}: "${Prompt}"`);
+      recordSessionEvent("ai_framework", { framework: "dual", task: Prompt });
+      recordSessionEvent("clancy_dual", { stage: "start", task: Prompt, model: Model, mock: Mock, loop_version: DualLoopVersion });
+      setAiStatus(`${Label}: Qwen is looking`);
+      const OnEvent = (E: DualEvent) => {
+        switch (E.Kind) {
+          case "look":
+            if (E.Reply.Reasoning) recordSessionEvent("reasoning", { text: E.Reply.Done ? `${E.Reply.Reasoning} Done: ${E.Reply.Summary}` : `Step ${E.Step}: ${E.Reply.Reasoning}`, framework: Label, task: Prompt, task_step: E.Step });
+            if (!E.Reply.Done) { setAiStatus(`${Label}: step ${E.Step}, ${E.Reply.Step}`); Say(`Step ${E.Step} (look ${Sec(E.Ms)}): ${E.Reply.Step}. ${E.Reply.Reasoning}`); }
+            recordSessionEvent("clancy_dual", { stage: "look", step: E.Step, reply: E.Reply, ms: Math.round(E.Ms) });
+            break;
+          case "bad_reply":
+            Say(`Step ${E.Step}: Qwen's ${E.Stage} reply could not be used (${E.Error}); asking again`);
+            recordSessionEvent("clancy_dual", { stage: "bad_reply", step: E.Step, at: E.Stage, error: E.Error, reply: E.Reply });
+            break;
+          case "measure": {
+            for (const T of E.Reply?.targets ?? []) {
+              const C = T.point_cm ?? T.item?.center_cm, R = T.reach?.right, L = T.reach?.left;
+              Say(`Measured ${T.label} (${T.kind}): ${C ? `X ${C.x.toFixed(2)} Y ${C.y.toFixed(2)} Z ${C.z.toFixed(2)}` : `not measured (${T.item?.reason ?? T.point_error ?? "no reason"})`}`
+                + ` · right ${R?.distance_cm != null ? `${R.distance_cm.toFixed(1)} cm` : "reach unknown"} · left ${L?.distance_cm != null ? `${L.distance_cm.toFixed(1)} cm` : "reach unknown"}`);
+            }
+            if (E.Error) Say(`Step ${E.Step}: not measured (${Sec(E.Ms)}): ${E.Error}`);
+            recordSessionEvent("clancy_dual", { stage: "measure", step: E.Step, pixels: E.Pixels, reply: E.Reply, error: E.Error, ms: Math.round(E.Ms) });
+            break;
+          }
+          case "recipe_refused":
+            Say(`Step ${E.Step}: the recipe ${E.Recipe} cannot be used (${E.Error}); Qwen writes the plan`);
+            recordSessionEvent("clancy_dual", { stage: "recipe_refused", step: E.Step, recipe: E.Recipe, error: E.Error });
+            break;
+          case "plan":
+            recordSessionEvent("reasoning", { text: `Step ${E.Step} plan ${E.Plan}: ${E.Reply.Reasoning}`, framework: Label, task: Prompt, task_step: E.Step });
+            setAiStatus(`${Label}: step ${E.Step}, running plan ${E.Plan}`);
+            SetAiActionLine(`Plan ${E.Plan}: left ${E.Reply.Roles.left}; right ${E.Reply.Roles.right}`);
+            Say(`Plan ${E.Plan}${E.Plan > 1 ? " (re-plan)" : ""} (${E.Source === "recipe" ? `recipe ${E.Reply.Recipe}, no model call` : `Qwen ${Sec(E.Ms)}`}): ${E.Reply.Reasoning} [left: ${E.Reply.Roles.left}; right: ${E.Reply.Roles.right}]\n${PlanLines(E.Reply).join("\n")}`
+              + (E.Warnings.length ? `\nNotes: ${E.Warnings.join("; ")}` : ""));
+            recordSessionEvent("clancy_dual", { stage: "plan", step: E.Step, plan: E.Plan, source: E.Source, recipe: E.Reply.Recipe ?? null, reasoning: E.Reply.Reasoning, roles: E.Reply.Roles, phases: E.Reply.Phases, warnings: E.Warnings, ms: Math.round(E.Ms) });
+            break;
+          case "run":
+            if (E.Reply) {
+              const Sync = (E.Reply.sync ?? []).map(Each => `${Each.name} (waited: right ${Each.waited_s.right ?? "-"} s, left ${Each.waited_s.left ?? "-"} s)`).join("; ");
+              Say(`Phases ${E.Phases[0]}-${E.Phases[1]}: ${E.Failure ? `did not finish: ${E.Failure}` : "both arms finished"} (${Sec(E.Ms)})${Sync ? `\nSync: ${Sync}` : ""}`);
+              if (E.Failure) pushLog("warn", `${Label}: ${compactOutputText(E.Failure, 110)}`);
+              recordSessionEvent("clancy_dual", { stage: "run", step: E.Step, plan: E.Plan, part: E.Part, parts: E.Parts, phases: E.Phases, request: E.Request, reply: E.Reply, failure: E.Failure, ms: Math.round(E.Ms), arms: E.Arms });
+            } else {
+              SetAiActionLine(`Phases ${E.Phases[0]}-${E.Phases[1]}: both arms moving`);
+              recordSessionEvent("clancy_dual", { stage: "send", step: E.Step, plan: E.Plan, part: E.Part, parts: E.Parts, phases: E.Phases, request: E.Request });
+            }
+            break;
+          case "step_end":
+            Say(`Step ${E.Step}: ${E.Ok ? "finished" : "did not finish"} (${E.Outcome}; ${E.ModelCalls} model call${E.ModelCalls === 1 ? "" : "s"})`);
+            recordSessionEvent("clancy_dual", { stage: "step_end", step: E.Step, ok: E.Ok, outcome: E.Outcome, model_calls: E.ModelCalls });
+            break;
+          case "done":
+            break;
+        }
+      };
+      const Outcome = await RunClancyDual(Prompt, {
+        Ask: async (Messages, Sig) => {
+          const StartedAt = performance.now();
+          const Response = await WithTimeout(TimeoutSignal => fetch(OllamaChatUrl, { method: "POST", signal: TimeoutSignal, headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...BuildOllamaChatBody(Messages, Model, AiMaxOutputTokens), format: "json" }) }), Sig, AiModelTimeoutMs, `the model (${Model})`);
+          if (!Response.ok) throw new Error(await Response.text());
+          const Data = await Response.json() as unknown;
+          ModelWarmAtRef.current = Date.now();
+          if (isRecord(Data)) RecordUsage(ReadAiUsage(Data, performance.now() - StartedAt, Model));
+          return ReadOllamaChatReply(Data, AiMaxOutputTokens);
+        },
+        Capture: async () => {
+          const Mirrored = CameraMirroredRef.current;
+          const Frame = await waitForCamera() ? captureVideoFrame(videoRef.current, Mirrored) : null;
+          if (!Frame) return null;
+          const Seq = DepthSequenceFor(videoRef.current);
+          const Size = await new Promise<{ W: number; H: number }>(Done => {
+            const Img = new Image();
+            Img.onload = () => Done({ W: Img.naturalWidth, H: Img.naturalHeight });
+            Img.onerror = () => Done({ W: 0, H: 0 });
+            Img.src = Frame;
+          });
+          archiveCapture(Frame, "vision", Mirrored, ArmAtCapture(Seq).Sidecar);
+          return { Image: Frame, Width: Size.W, Height: Size.H, Mirrored, Seq: Seq ?? null };
+        },
+        Bridge, Signal, Emit: OnEvent,
+      });
+      End.Reason = Outcome.Ended === "stopped" ? "stopped" : compactOutputText(`${Outcome.Ended}: ${Outcome.Summary}`, 160);
+      recordSessionEvent("clancy_dual", { stage: "end", ended: Outcome.Ended, summary: Outcome.Summary, steps: Outcome.Steps, arms: Outcome.Arms });
+      if (Outcome.Ended === "stopped") return;
+      const Text = Outcome.Ended === "done" ? `Done: ${Outcome.Summary}` : `Ended: ${Outcome.Summary}`;
+      Say(Text);
+      setAiStatus(`${Label}: ${Outcome.Ended === "done" ? "done" : Outcome.Ended === "error" ? "ended with an error" : "stopped at the step limit"}`);
+      pushLog(Outcome.Ended === "done" ? "ok" : "warn", `${Label}: ${compactOutputText(Text, 110)}`);
+    } catch (Failure) {
+      End.Reason = `failed: ${Failure instanceof Error ? Failure.message : String(Failure)}`;
+      throw Failure;
+    } finally {
+      TaskVideoRef.current?.Update(null, "", End.Reason);
+      DatasetTaskRef.current?.Update(null, "", End.Reason);
+      stopTaskRecording(End.Reason);
+    }
+  };
+
   const runAiRequest = async (promptText: string, options?: { auto?: boolean; checkIn?: AppCheckIn }) => {
     // An answer to the model's question goes on with the asked task, its question included.
     const Answered = options?.auto ? null : ContinueAskedTask(promptText, AskedTaskRef.current);
@@ -5892,7 +6535,26 @@ function App() {
       }
       return;
     }
+    // "Wave" / "say hi": the wave (lib/WaveDemo.ts), not a model task, as the bottle demo above.
+    if (!options?.auto && AsksForWave(prompt)) {
+      const Wave = WaveDemoRef.current;
+      if (!Wave) {
+        setAiStatus("Not started: this bridge does not run the wave");
+        pushLog("warn", "Wave: this bridge does not run the wave. Load the bridge update.");
+      } else if (Wave.Busy) {
+        setAiStatus(`Already waving: ${Wave.Step || Wave.State}`);
+      } else if (Wave.Needs.length) {
+        setAiStatus(`Not started: ${Wave.Needs.join("; ")}`);
+      } else if (SendWaveDemo()) {
+        setAiStatus("Wave: waving hello");
+        recordSessionEvent("prompt", { prompt, model: null, task: "wave_demo", task_step: 1 });
+      } else {
+        setAiStatus("Not started: the wave could not be sent");
+      }
+      return;
+    }
     const RequestEpoch = ++AiEpochRef.current;
+    ProposalFromCheckInRef.current = Boolean(options?.auto);
     let PreviousEnd: string | null = null;
     let RetryAfterStill = false;
 
@@ -5912,9 +6574,13 @@ function App() {
     // A task (awaiting approval, settling, a chained leg) or arm motion still under way as the prompt is sent,
     // read before a new prompt ends that task: the router keeps such a prompt on the task path (camera_depth).
     const TaskOngoing = Boolean(aiTaskRef.current || AiSettleWaitRef.current || AiProposalRef.current || RouteActiveRef.current);
-    // A typed task after a long idle: keep_alive may have unloaded the model, so
-    // warm it again while the arm settles, the countdown runs and /locate measures.
-    if (!options?.auto && Date.now() - ModelWarmAtRef.current > RewarmAfterMs()) WarmAiModel(requestModel);
+    // A typed task: the model is loaded before /locate asks it anything (an instant answer when it is already loaded).
+    // Another program on the GPU can unload it at any time (2026-12-03 attempt 19: the first /locate spent 57 s loading
+    // it and the app's 60 s wait ran out), so this no longer waits for keep_alive's idle time; at most MODEL_WARM_WAIT_MS.
+    if (!options?.auto) {
+      const Warmed = WarmAiModel(requestModel);
+      await Promise.race([Warmed, new Promise(resolve => window.setTimeout(resolve, MODEL_WARM_WAIT_MS))]);
+    }
     recordSessionEvent(options?.auto ? "task_check_in" : "prompt", {
       prompt, model: requestModel, task: options?.auto ? aiTaskRef.current?.task ?? null : prompt,
       task_step: options?.auto ? aiTaskRef.current?.step ?? null : 1,
@@ -5922,7 +6588,16 @@ function App() {
     // A fresh user prompt starts (or replaces) the autonomous task; auto check-ins
     // continue the existing one. Either way any stale settle-wait is cancelled.
     if (!options?.auto) {
-      if (!Answered && prompt !== LastTypedTaskRef.current) { AutoAnswersRef.current = 0; SkippedObjectsRef.current = []; }
+      if (!Answered && prompt !== LastTypedTaskRef.current) {
+        AutoAnswersRef.current = 0; SkippedObjectsRef.current = []; AutoAnswerReasonsRef.current.clear(); TaskAnchorRef.current = null;
+      }
+      // TRASH SORT: every task start classifies a fresh frame, the same prompt sent again too (Q7, 2026-12-03: the re-sent
+      // task kept Q6's empty list and said done at once). An answer to the AI's question continues the task and its list.
+      if (!Answered) {
+        TrashListRef.current = null;
+        TrashRecheckedRef.current = TrashRecheckPendingRef.current;
+        TrashRecheckPendingRef.current = false;
+      }
       if (!Answered) LastTypedTaskRef.current = prompt;
       // A task still waiting for approval or for its motion ends here, and a
       // chained motion's second leg is not sent.
@@ -5962,6 +6637,18 @@ function App() {
     if (!options?.auto) { setAiTargetEstimate(null); setAiObjectBox(null); }
 
     try {
+      // Clancy Quick (RunQuick): every typed prompt is its task, without the router (speed: one model call less).
+      if (!options?.auto && GetAiFramework() === "quick") {
+        SetAiRouteStatus("Clancy Quick");
+        await RunQuick(prompt, requestModel, RequestAbort.signal, RecordUsage);
+        return;
+      }
+      // Clancy Dual (RunDual): both arms, every typed prompt its task, as Clancy Quick.
+      if (!options?.auto && GetAiFramework() === "dual") {
+        SetAiRouteStatus("Clancy Dual");
+        await RunDual(prompt, requestModel, RequestAbort.signal, RecordUsage);
+        return;
+      }
       // What the main model gets (lib/AiPromptRouter.ts): text, camera, or camera_depth (everything below).
       const Route = await PromptRouterRef.current.Route(prompt, RequestAbort.signal,
         { CheckIn: Boolean(options?.auto), Answer: Boolean(Answered), TaskOngoing });
@@ -6071,13 +6758,14 @@ function App() {
         // A task that goes on from the last one (a go-ahead or an answer) keeps the readings taken clear of the gripper.
         if (!Kept) ArmClearRef.current.clear();
         TaskGripperClosedRef.current = Boolean(Stopped) && TaskGripperClosedRef.current;
-        if (!TaskGripperClosedRef.current) TaskCloseRef.current = null;
+        if (!TaskGripperClosedRef.current) { TaskCloseRef.current = null; CloseLoadRef.current = null; }
         NoOpCountRef.current = 0;
         LastFinalTargetRef.current = null;
         TaskRejectedTargetsRef.current.clear();
         TaskEndsAfterApprovalRef.current = false;
         LastTaskMotionRef.current = null;
         BridgeRefusalsRef.current = 0;
+        PushInRefusedRef.current = null;
         GraspRetryRef.current = NewGraspRetry();
         // The grasp gap this task plans with: a change in Settings meanwhile applies to the next task,
         // so it never re-plans a grasp whose object the gripper hides.
@@ -6102,6 +6790,7 @@ function App() {
       // refused 5.4 cm later at approval.
       if (ArmNotStillReason(ArmMotionNow())) setAiStatus("Waiting for the arm to stop moving");
       const StillReason = await WaitForArmStill(RequestAbort.signal);
+      MarkStep("arm_still");
       if (RequestEpoch !== AiEpochRef.current) return;
       if (StillReason) {
         EndAiTask(StillReason === "the arm is moving"
@@ -6123,7 +6812,7 @@ function App() {
           return;
         }
         if (TaskObjectRef.current) Object.assign(TaskObjectRef.current, { DetectedNow: false, Binding: null, Candidates: [], LastSeen: null, Occluded: null,
-          Reachability: null, Plan: null, Carried: null });
+          Reachability: null, Plan: null, Carried: null, LastClean: null, Pinned: false });
         ArmClearRef.current.clear();
         TaskGripperClosedRef.current = false;
         TaskCloseRef.current = null;
@@ -6136,13 +6825,17 @@ function App() {
         pushLog("info", `Back at Home after the failed grasp attempt: measuring the ${Label} again with a new camera frame (retry ${GraspRetryRef.current.Rehomes})`);
       }
       const Frame: { Tip: Point3 | null } = { Tip: null };
+      // TRASH SORT: the measuring looks for the bound (or next) trash item by its name, not the task's "each piece"
+      // (lib/TrashSort.ts TrashLocateLabel): the single call then flags it and the strict task query is not needed.
+      const LocateQuery = TaskObjectRef.current?.Query ?? null;
+      const TrashName = LocateQuery ? TrashLocateLabel(TrashListRef.current, TaskObjectRef.current?.LastSeen?.Object ?? null) : null;
       let visionAttachment: VisionAttachment | null;
       try {
         visionAttachment = await captureVisionAttachment(RequestAbort.signal, {
           skipCountdown: Boolean(options?.auto),
           needsPositions: NeedsPositions,
           OnFrame: () => { Frame.Tip = LiveTip().Tip; },
-          TaskObject: TaskObjectRef.current?.Query ?? null,
+          TaskObject: LocateQuery && TrashName ? { ...LocateQuery, Phrase: TrashName, Name: TrashName } : LocateQuery,
           Fresh,
         });
       } catch (Failure) {
@@ -6154,6 +6847,17 @@ function App() {
           RetryAfterStill = true;
           recordSessionEvent("camera_move_retry", { no_depth: true, retry: CameraMoveRetriesRef.current });
           pushLog("info", `The capture had no depth frame: measuring again (retry ${CameraMoveRetriesRef.current})`);
+          return;
+        }
+        // A check-in whose gripper tape alone read the camera moved (the basket rim, which verified it at the task's start,
+        // could not judge with the arm over it; 2026-12-03 15:09, dim light: 2.9 cm two captures after the rim verified it):
+        // measured again once the arm is still, up to 3 times, before the task stops.
+        if (options?.auto && Failure.Gate?.Code === "camera_moved" && /gripper tip is [\d.]+ cm from where the calibration/.test(Failure.Gate.Title)
+          && CameraMoveRetriesRef.current < 3 && RequestEpoch === AiEpochRef.current) {
+          CameraMoveRetriesRef.current += 1;
+          RetryAfterStill = true;
+          recordSessionEvent("camera_move_retry", { tape_only: true, retry: CameraMoveRetriesRef.current, title: Failure.Gate.Title });
+          pushLog("info", `The gripper tape alone read the camera as moved: measuring again (retry ${CameraMoveRetriesRef.current})`);
           return;
         }
         if (RequestEpoch === AiEpochRef.current) StopForCameraGate(Failure.Gate);
@@ -6230,9 +6934,31 @@ function App() {
           kept: Made.Kept ? { x: Made.Kept.Object.x, y: Made.Kept.Object.y, top_z: Made.Kept.Object.topZ, size_cm: Made.Kept.Object.sizeCm, at: new Date(Made.Kept.At).toISOString() } : null });
       }
       const Measured = Located && !Located.error ? Located.objects : null;
+      // TRASH SORT: a trash-sorting task's first frame is classified once (thinking on), and the list is locked for the task.
+      const TrashTask = options?.auto ? aiTaskRef.current?.task ?? null : prompt;
+      if (!TrashListRef.current && IsTrashSortTask(TrashTask) && visionAttachment && Located?.objects.length) {
+        setAiStatus(`Sorting trash from not-trash (${requestModel}, thinking)`);
+        const List = await ClassifyTrashWith(Located.objects, visionAttachment.originalImageUrl, requestModel, TrashTask!, RequestAbort.signal,
+          { Url: OllamaChatUrl, NumCtx: OllamaOptions.NumCtx, NumBatch: OllamaOptions.NumBatch, KeepAlive: OllamaOptions.KeepAlive });
+        if (RequestEpoch !== AiEpochRef.current) return;
+        if (!List) {
+          StopTaskWithReason("the trash classification at the task's start gave no usable answer, so nothing may be picked up.", "Send the task again.");
+          return;
+        }
+        // KEEP-OUT: whatever lies past the red line is kept, whatever the model called it.
+        List.Items = List.Items.map(Item => KeepOutAllows(KeepOutLineFor(GetAiFramework()), { x: Item.X, y: Item.Y }) ? Item : { ...Item, Trash: false, Reason: "beyond the red line: never touched" });
+        // Already in the basket (Q11, 2026-12-04 00:07: the paper ball dropped in Q9 was listed as trash and the arm went for it
+        // in the basket): whatever stands in the basket or over its tray is done, not trash to pick.
+        List.Items = List.Items.map(Item => !Item.Trash || !InBasketNow(Item, Located.objects) ? Item : { ...Item, Trash: false, Reason: "already in the basket" });
+        TrashListRef.current = List;
+        const Trash = List.Items.filter(Item => Item.Trash), Keep = List.Items.filter(Item => !Item.Trash);
+        recordSessionEvent("trash_classification", { task: TrashTask, seconds: List.Seconds, retried: List.Retried, items: List.Items });
+        pushLog("info", `Trash list (${List.Seconds?.toFixed(1) ?? "?"} s): TRASH ${Trash.map(Item => `${Item.Label} (${Item.Reason})`).join("; ") || "none"} | KEEP ${Keep.map(Item => Item.Label).join(", ")}`);
+      }
       // The jaws closed on nothing at the GRASP PLAN's grasp point: that plan is stale (GraspPlan.ts KeepOrReplan).
       // Where they closed counts with the plan they closed with (a chained close's lift has the tip up since).
-      const JawsMissed = ClosedOnNothing({ GripperFraction: rawToFraction(requestServos.gripper, requestServos.gripper.presentRaw), Closed: TaskGripperClosedRef.current },
+      const JawsMissed = ClosedOnNothing({ GripperFraction: rawToFraction(requestServos.gripper, requestServos.gripper.presentRaw), Closed: TaskGripperClosedRef.current,
+        GraspHold: GripperGraspHoldRef.current },
         TaskObjectRef.current?.Plan?.Reach.Plan ?? null, mirrorDisplayPoint(requestTip), TaskCloseRef.current);
       // A measurement picked as the task object: its reach verdict, and the record.
       // A grasp gets the fixed-jaw GRASP PLAN (lib/GraspPlan.ts), kept while the
@@ -6261,14 +6987,17 @@ function App() {
         const Floor = KeptDeskFloor(TaskSupport(Binding.Object, State.Label).Floor, Binding.Object, State.Plan?.Source ?? null);
         const Context: ReachContext = { Servos: requestServos, ElbowMode: requestElbowMode, Limits: requestLimits, ClearanceCm: TaskGraspGapRef.current, WristPreset: TaskWristPresetRef.current, WristPresetBy: TaskWristChoiceRef.current.By,
           // The push-in approach (lib/GraspPlan.ts GraspRules.PushIn), for a bridge that runs its contact advance.
-          PushIn: ContactBridgeRef.current,
+          PushIn: ContactBridgeRef.current && PushInRefusedRef.current == null,
           ...(Floor.Surface || Floor.Solids?.length ? { Floor } : {}) };
         if (!CameraVerifiedRef.current) State.Reachability = null;
         else if (State.Intent === "grasp") {
           const Key = GraspPlanKey(requestServos, requestElbowMode, requestLimits);
           // Every capture is a new scene revision: the plan stands unless the object moved (the check-in at the pregrasp
           // threw away a +6 deg plan for a -24 deg one, 2026-11-01). The bridge checks each route against the current scene.
-          const Verdict: ReturnType<typeof KeepOrReplan> = Again ? { Keep: false, Note: Again }
+          // (And a plan whose push-in the bridge refused is made again without it: PushInRefusedRef.)
+          const NoPushIn = PushInRefusedRef.current != null && State.Plan?.Reach.Plan?.PushIn
+            ? "the bridge would not run the push-in (its straight line in could not be certified): planned again without it, the jaws come down at the GRASP POINT" : null;
+          const Verdict: ReturnType<typeof KeepOrReplan> = Again ?? NoPushIn ? { Keep: false, Note: (Again ?? NoPushIn) as string }
             : KeepOrReplan(State.Plan ?? null, Binding.Object, mirrorDisplayPoint(requestTip), TaskGripperClosedRef.current, Key, JawsMissed);
           const Started = performance.now();
           if (Verdict.Keep && State.Plan) {
@@ -6333,6 +7062,10 @@ function App() {
             push_in: Plan?.PushIn ? { approach: Point(Plan.PushIn.Start), above: Point(Plan.PushIn.Above), stop: Point(Plan.PushIn.Stop),
               short_cm: Plan.PushIn.ShortCm, push_cm: Plan.PushIn.PushCm } : null,
             push_in_missed: Plan?.PushInMissed ?? null, push_in_asked: ContactBridgeRef.current,
+            // The rim grasp (GraspPlan.ts GraspRules.RimGrasp, 2026-12-04): its variant, lift and room, or why it was not planned.
+            rim: Plan?.Rim ? { variant: Plan.Rim.Variant, diameter_cm: Plan.Rim.DiameterCm, below_rim_cm: Plan.Rim.BelowRimCm, lift_cm: Plan.Rim.LiftCm,
+              wanted_lift_cm: Plan.Rim.WantedLiftCm, tolerance_cm: Plan.Rim.ToleranceCm, holder: Plan.Rim.Holder } : null,
+            rim_missed: Plan?.RimMissed ?? null,
             // The wrist preset it was planned with (GraspPlan.ts GraspRules.WristPresets), the task's setting, and the presets tried first.
             wrist_preset: Plan?.WristPreset?.Name ?? null, wrist_preset_setting: TaskWristPresetRef.current, wrist_preset_auto: Plan?.WristPreset?.Auto ?? null,
             // Who chose that setting (lib/WristPreset.ts ResolveWristPreset): the task's words, Settings, the AI for the object, or Auto.
@@ -6359,6 +7092,13 @@ function App() {
         } else {
           State.Occluded = null;
           State.LastSeen = { At: Date.now(), Object: Binding.Object, Reachability: State.Reachability, Motions: TaskMotionsRef.current.length };
+          // LAST POSITION (lib/LastPosition.ts): a measurement taken with the gripper away from it, the jaws open, is the clean
+          // one the model may keep later while the arm hides it; one taken with the arm in the way leaves the last clean one.
+          const Clean = CleanMeasurementOf(State.LastSeen, State.Plan, mirrorDisplayPoint(requestTip), { Closed: TaskGripperClosedRef.current, Missed: JawsMissed });
+          if (Clean) {
+            Object.assign(State, { LastClean: Clean, Pinned: false });
+            TaskAnchorRef.current = { x: Binding.Object.x, y: Binding.Object.y };
+          }
         }
         recordSessionEvent("task_object_bound", { label: State.Label, measured_label: Binding.Object.label, source: Binding.Source,
           distance_cm: Binding.DistanceCm == null ? null : Number(Binding.DistanceCm.toFixed(2)) });
@@ -6366,10 +7106,14 @@ function App() {
       };
       // RE-HOME RETRY (lib/GraspRetry.ts): the retreat's next motion while a failed grasp attempt goes back to Home (null otherwise).
       let Retreat: RetreatAction | null = null;
+      // This check-in's reading of the task object (LAST POSITION: the one not used when the model keeps the clean one).
+      let TaskReading: LocatedObject | null = null;
       if (TaskObject) {
         // After a gripper close it may be in the jaws: whatever is left at its spot is not it.
         const Skipped = (Object_: LocatedObject) => SkippedObjectsRef.current.some(Point => Math.hypot(Point.x - Object_.x, Point.y - Object_.y) <= 4);
-        const Resolve = (LastSeen: LocatedObject | null) => ResolveTaskObject(TaskObject.Query!, Measured!.filter(Object_ => !Skipped(Object_)),
+        const Resolve = (LastSeen: LocatedObject | null) => ResolveTaskObject(TaskObject.Query!,
+          Measured!.filter(Object_ => !Skipped(Object_) && WithinTaskAnchor(Object_, TaskAnchorRef.current, TaskObject.Query)
+            && TrashLockAllows(TrashListRef.current, Object_) && KeepOutAllows(KeepOutLineFor(GetAiFramework()), Object_)),
           { LastSeen, Track: !TaskGripperClosedRef.current, Tip: mirrorDisplayPoint(requestTip) });
         let Resolution = Measured && TaskObject.Query ? Resolve(TaskObject.LastSeen?.Object ?? null) : { Binding: null, Candidates: [] };
         // The re-measure from Home after a failed attempt keeps no measurement, so the object is picked as at the task's
@@ -6379,6 +7123,19 @@ function App() {
           const Hinted = Resolve(GraspRetryRef.current.Hint);
           if (Hinted.Binding) Resolution = Hinted;
         }
+        // TRASH SORT: a task named by its trash ("each piece") binds the first trash item the locked list found, still measured,
+        // so the first prompt already has its GRASP PLAN and NEXT STEP (Q4 and Q5, 2026-12-03: the model's first move drove
+        // the fixed finger into the paper ball because nothing was bound until its reply named it).
+        if (!Resolution.Binding && Measured && TaskObject.Query && !TaskObject.LastSeen && !TaskGripperClosedRef.current && TrashListRef.current) {
+          const First = TrashListRef.current.Items.filter(Item => Item.Trash && !Item.Picked).map(Item => Measured.find(Object_ => !Skipped(Object_)
+            && Math.hypot(Object_.x - Item.X, Object_.y - Item.Y) <= TrashLockCm && KeepOutAllows(KeepOutLineFor(GetAiFramework()), Object_))).find(Boolean);
+          const Seeded = First ? Resolve(First) : null;
+          if (Seeded?.Binding) {
+            Resolution = Seeded;
+            recordSessionEvent("trash_first_bind", { label: First!.label, x: First!.x, y: First!.y, measured_label: Seeded.Binding.Object.label });
+          }
+        }
+        TaskReading = Resolution.Binding?.Object ?? null;
         // The arm over or beside where it was last measured hides it (lib/ArmOcclusion.ts): not measured, or measured
         // only partly, its last full measurement and GRASP PLAN stay the working ones. Judged on a measured frame only.
         const Hidden = (Seen: TaskObjectState["LastSeen"], Plan: TaskObjectState["Plan"]) => Measured
@@ -6399,7 +7156,8 @@ function App() {
           const Reading = Resolution.Binding?.Object ?? null, Source = TaskObject.Plan?.Source ?? null;
           // Still on its support where it stood (not lifted with the jaws: its top would be up with them).
           const Left = Source ? (Measured ?? []).find(Object_ => TaskObject.Query && NamesQuery(TaskObject.Query, Object_.label)
-            && Math.hypot(Object_.x - Source.x, Object_.y - Source.y) <= AppStepRules.LeftBehindCm && Math.abs(Object_.z - Source.z) <= AppStepRules.LeftBehindZCm
+            && Math.hypot(Object_.x - Source.x, Object_.y - Source.y) <= (GripperGraspHoldRef.current ? AppStepRules.LeftBehindCm : AppStepRules.PushedAsideCm)
+            && Math.abs(Object_.z - Source.z) <= AppStepRules.LeftBehindZCm
             && (Object_.topZ == null || Source.topZ == null || Object_.topZ <= Source.topZ + AppStepRules.LeftBehindZCm)) : undefined;
           // (Once the jaws held it through the lift the grasp succeeded: carrying it off and letting it go is no failed attempt.)
           let Retry = NoteAttempt(GraspRetryRef.current, AttemptPlan, TipNow, TaskGripperClosedRef.current,
@@ -6434,9 +7192,44 @@ function App() {
           }
           GraspRetryRef.current = Retry;
         }
-        TaskObject.Occluded = Resolution.Binding && !Retreat ? Hidden(TaskObject.LastSeen, TaskObject.Plan) : null;
-        if (Resolution.Binding && !Retreat) {
+        // LAST POSITION (lib/LastPosition.ts): the clean measurement goes once the jaws closed, after a miss or a failed attempt
+        // (Retreat); while the model's choice of it stands (Pinned) and the arm is still over it, this check-in's reading is
+        // not used: the object counts as hidden, and the clean measurement and its GRASP PLAN stay the working ones.
+        const PinNow = { Closed: TaskGripperClosedRef.current, Missed: JawsMissed || Boolean(TaskObject.Plan?.Missed), Now: Date.now(), Motions: TaskMotionsRef.current.length };
+        TaskObject.LastClean = TrackClean(TaskObject.LastClean, mirrorDisplayPoint(requestTip), { ...PinNow, Failed: Boolean(Retreat) || GraspRetryRef.current.Phase !== "grasping" });
+        const PinHides = TaskObject.Pinned && !Retreat ? PinnedOcclusion(TaskObject, Resolution.Binding?.Object ?? null, mirrorDisplayPoint(requestTip), PinNow) : null;
+        if (TaskObject.Pinned && !PinHides) {
+          TaskObject.Pinned = false;
+          recordSessionEvent("last_position", { phase: "released", label: TaskObject.Label, why: !TaskObject.LastClean ? "the jaws closed, a miss or a failed attempt" : "the arm left it",
+            task: aiTaskRef.current?.task ?? null, task_step: aiTaskRef.current?.step ?? null });
+        }
+        TaskObject.Occluded = Resolution.Binding && !Retreat && !PinHides ? Hidden(TaskObject.LastSeen, TaskObject.Plan) : null;
+        // STABLE POSITION (lib/StablePosition.ts, 2026-12-04): the plan is made from the median of its last clean readings
+        // (the jaws open, the arm away from it), not from one reading that jumped 6 cm. A failed attempt starts it again.
+        if (Retreat) TaskObject.Recent = [];
+        if (Resolution.Binding && !Retreat && !PinHides) {
+          const Reading = Resolution.Binding.Object, TipNow = mirrorDisplayPoint(requestTip), Plan = TaskObject.Plan?.Reach.Plan ?? null;
+          const Clean = !JawsMissed && !TaskObject.Occluded && !ArmOver(Reading, TipNow, null)
+            && !(TaskObject.LastSeen && ArmOver(TaskObject.LastSeen.Object, TipNow, Plan));
+          const Stable = StablePosition(TaskObject.Recent ?? [], Reading, { Clean, Held: TaskGripperClosedRef.current });
+          TaskObject.Recent = Stable.History;
+          if (Stable.Used) {
+            recordSessionEvent("stable_position", { label: Reading.label, measured: { x: Reading.x, y: Reading.y },
+              median: { x: Stable.Object.x, y: Stable.Object.y }, readings: Stable.Used, shift_cm: Number(Stable.ShiftCm.toFixed(2)),
+              partial: Stable.Partial ? { measured_cm: Stable.Partial.Measured, median_cm: Stable.Partial.SizeCm } : null });
+            // Moved in place, not copied: this frame's measured objects keep it as the task object (NeighbourObjects and the
+            // guard tell it from its neighbours by identity; a copy would leave the jumped reading behind as a solid neighbour).
+            // A partial reading (Q22 2026-12-04: 2.8 x 3.4 cm of a 6.3 x 9.7 cm cup) also takes the median's shape.
+            Object.assign(Reading, { x: Stable.Object.x, y: Stable.Object.y },
+              Stable.Partial ? { sizeCm: Stable.Object.sizeCm, orientedSizeCm: null, yawDeg: null, topZ: Stable.Object.topZ, heightCm: Stable.Object.heightCm } : {});
+          }
           if (!await BindTaskObject(TaskObject, Resolution.Binding)) return;
+        } else if (PinHides && TaskObject.LastClean) {
+          Restore(TaskObject, TaskObject.LastClean, PinHides);
+          const Reading = PinHides.Partial;
+          recordSessionEvent("last_position", { phase: "kept", label: TaskObject.Label, at: new Date(TaskObject.LastClean.At).toISOString(), age_s: PinHides.AgoS,
+            reading: Reading ? { x: Reading.x, y: Reading.y, top_z: Reading.topZ ?? null, size_cm: Reading.sizeCm ?? null } : null, tip_cm: Number(PinHides.TipCm.toFixed(2)),
+            task: aiTaskRef.current?.task ?? null, task_step: aiTaskRef.current?.step ?? null });
         } else {
           Object.assign(TaskObject, { Binding: null, Candidates: Resolution.Candidates, DetectedNow: false, Reachability: null });
           // Out of sight on a go-ahead after a stop: from the stopped task's last measurement and plan; after an
@@ -6477,8 +7270,9 @@ function App() {
         const Seen = TaskObject.LastSeen;
         // Auto-approve: an object out of reach is skipped and the task goes on to another one (the next check-in), not stopped.
         const LetGo = (Why: string, Skip: boolean) => {
-          if (Skip && Found) SkippedObjectsRef.current.push({ x: Found.x, y: Found.y });
-          Object.assign(TaskObject, { DetectedNow: false, Binding: null, Candidates: [], LastSeen: null, Occluded: null, Reachability: null, Plan: null });
+          if (Skip && Found) { SkippedObjectsRef.current.push({ x: Found.x, y: Found.y }); TaskAnchorRef.current = null; }
+          Object.assign(TaskObject, { DetectedNow: false, Binding: null, Candidates: [], LastSeen: null, Occluded: null, Reachability: null, Plan: null,
+            LastClean: null, Pinned: false });
           recordSessionEvent("task_object_let_go", { label: TaskObject.Label, why: Why, skipped: Skip });
           pushLog("info", `Auto-approve: ${Why}; looking for another ${TaskObject.Label}`);
           const Again = { Prompt: promptText, Options: options };
@@ -6537,8 +7331,32 @@ function App() {
       // is snapped or validated, so the reply and Approve check the same objects.
       // False: the task was stopped while the estimate's object was planned.
       const BindEstimate = async (Response: AiParsedResponse): Promise<boolean> => {
+        // TRASH SORT: a reply pointing at (or moving the jaws down onto) something the locked list keeps pauses the task.
+        // (A three-leg chain's first target too: lib/AiChain.ts THREE-LEG CHAIN.)
+        const LowOnKept = (Target: TargetPose | null | undefined) => Target && TrashListRef.current?.Items.some(Item => !Item.Trash
+          && Math.hypot(Item.X - Target.x, Item.Y - Target.y) <= TrashLockCm && Target.z <= (Item.TopZ ?? Item.Z) + 4) ? Target : null;
+        const Kept = TrashLockViolation(TrashListRef.current, Response.targetEstimate)
+          ?? TrashLockViolation(TrashListRef.current, LowOnKept(Response.motion?.target))
+          ?? TrashLockViolation(TrashListRef.current, LowOnKept(Response.motion?.chainFirst?.target));
+        if (Kept) {
+          recordSessionEvent("trash_lock_stop", { reason: Kept, estimate: Response.targetEstimate, target: Response.motion?.target ?? null,
+            task: aiTaskRef.current?.task ?? null, task_step: aiTaskRef.current?.step ?? null });
+          StopTaskWithReason(`Paused: ${Kept}.`, "Check the trash list in the AI log, then send the task again.");
+          return false;
+        }
+        // KEEP-OUT (lib/KeepOut.ts): a reply pointing past the red line, or moving the tool point to it, pauses the task.
+        const PastLine = KeepOutViolation(KeepOutLineFor(GetAiFramework()), Response.targetEstimate, 0) ?? KeepOutViolation(KeepOutLineFor(GetAiFramework()), Response.motion?.target ?? null)
+          ?? KeepOutViolation(KeepOutLineFor(GetAiFramework()), Response.motion?.chainFirst?.target ?? null);
+        if (PastLine) {
+          recordSessionEvent("keep_out_stop", { reason: PastLine, estimate: Response.targetEstimate, target: Response.motion?.target ?? null,
+            task: aiTaskRef.current?.task ?? null, task_step: aiTaskRef.current?.step ?? null });
+          StopTaskWithReason(`Paused: ${PastLine}.`, "Nothing past the red line may be touched; send the task again for an object on the arm's side.");
+          return false;
+        }
         if (!TaskObject?.Query || TaskObject.LastSeen || !Measured) return true;
-        const Binding = BindFromEstimate(TaskObject.Query, Measured, Response.targetEstimate);
+        const Binding = BindFromEstimate(TaskObject.Query, Measured.filter(Object_ => WithinTaskAnchor(Object_, TaskAnchorRef.current, TaskObject.Query)
+          && TrashLockAllows(TrashListRef.current, Object_) && KeepOutAllows(KeepOutLineFor(GetAiFramework()), Object_)),
+          Response.targetEstimate);
         if (!Binding) return true;
         if (!await BindTaskObject(TaskObject, Binding)) return false;
         UnreliableObjects = UnreliableNow();
@@ -6579,6 +7397,10 @@ function App() {
       };
       // Only a step the guard holds the moves near the object to (BuildGraspGuard): the reminder says the app refuses the others.
       let Reminder = TaskObject ? NextStepReminder(GuardNow()?.Step ?? null, TaskObject.Label) : null;
+      // LAST POSITION (lib/LastPosition.ts): with the arm over where the task object was last measured cleanly, the model is
+      // offered that measurement (not while a failed attempt goes back to Home: the re-measure there plans afresh).
+      const LastOffer: LastPositionOffer | null = TaskObject && !Retreat ? OfferLastPosition(TaskObject, mirrorDisplayPoint(requestTip),
+        { Now: Date.now(), Motions: TaskMotionsRef.current.length, Closed: TaskGripperClosedRef.current, Missed: JawsMissed || Boolean(TaskObject.Plan?.Missed) }) : null;
 
       // GRASP CHOICES (lib/GraspChoice.ts): what a reply's grip_strength and wrist_preset change for the task.
       // The grip strength: the gripper's next close of the task runs with it, unless the task's words or Settings chose one.
@@ -6649,7 +7471,9 @@ function App() {
       // a grab-only task ends there. Anything else (the reason first found below) calls the model, which is then told
       // which steps the app ran on its own since its last reply.
       const TaskNow = aiTaskRef.current;
-      const HeldNow = TaskGripperClosedRef.current && rawToFraction(requestServos.gripper, requestServos.gripper.presentRaw) >= HeldFraction;
+      // (Held: the jaws stopped on it, the bridge's grasp hold, however far they closed; or they are closed on it wider than
+      // a close on nothing leaves them. After a lift the camera still has to miss it where it stood: DetectGraspFailure.)
+      const HeldNow = TaskGripperClosedRef.current && (GripperGraspHoldRef.current || rawToFraction(requestServos.gripper, requestServos.gripper.presentRaw) >= HeldFraction);
       const AppBlocker = (): string | null => {
         if (!options?.auto) return Answered ? "the user answered the AI's question" : "the task starts: the AI reads the request and picks the object";
         if (!TaskNow) return "no task is running";
@@ -6694,15 +7518,32 @@ function App() {
         return StepNeedsModel(LineStep.Text, LineStep.Json);
       };
       let ModelCallReason = AppBlocker();
+      // The app's own carry to the basket (below): its point stands, the wrist is whatever reaches it.
+      let BasketCarry = false;
       // Auto-approve demo band-aid (Aaran 2026-11-20: "it was not able to properly drop the trash into its basket ... just
       // find a random point that is in the basket ie y=20 and z=0"): once the GRASP PLAN's lift holds the object and the
       // request asks for more than the pick, the app carries it to a fixed point over the basket and lets go there.
+      // (Never on jaws shut under HeldFraction: Q20 2026-12-04 07:53-07:58 carried empty jaws, closed to 1-2%, to the basket
+      // four times while the cup stayed in its holder.)
       if (AutoApproveRef.current && TaskNow && TaskObject?.Plan?.Reach.Plan && LineStep && IsLiftedStep(LineStep.Text) && HeldNow
+        && rawToFraction(requestServos.gripper, requestServos.gripper.presentRaw) >= HeldFraction
         && !GraspOnlyRequest(TaskNow.task, TaskObject.Query ?? null) && ModelCallReason?.startsWith("the grasp is done")) {
+        // (lib/BasketDrop.ts: the drop clears the rim by the held object's measured height + 5 cm.)
+        const Held = TaskObject.Plan?.Source ?? TaskObject.LastSeen?.Object ?? null;
+        const Drop = BasketDropPoint(Held);
         LineStep = { Text: `Carry the ${TaskObject.Label} over the basket and let go of it there.`,
-          Json: `{"target_cm":{"x":${BasketDropCm.x},"y":${BasketDropCm.y},"z":${BasketDropCm.z}},"gripper_after":0.8}`,
-          Target: { ...BasketDropCm }, Pitch: null };
+          Json: `{"target_cm":{"x":${Drop.x},"y":${Drop.y},"z":${Drop.z}},"wrist_pitch_degrees":${Drop.wristPitch},"gripper_after":${BasketDropOpenFraction}}`,
+          Target: { x: Drop.x, y: Drop.y, z: Drop.z }, Pitch: Drop.wristPitch };
         ModelCallReason = null;
+        BasketCarry = true;
+        recordSessionEvent("basket_drop", { label: TaskObject.Label, held_height_cm: HeldHeightCm(Held), drop: Drop });
+        // TRASH SORT: the carried item is retired, so nothing measured near its old spot inherits it (Q9, 2026-12-04 00:00:
+        // after the ball went in, the tissue cube 2.6 cm from its spot was bound as the ball and closed on).
+        const Carried = TrashListRef.current && Held ? ClassifiedItemOf(TrashListRef.current.Items, Held) : null;
+        if (Carried?.Trash) {
+          Carried.Picked = true;
+          recordSessionEvent("trash_picked", { label: Carried.Label, measured: Carried.Measured, x: Carried.X, y: Carried.Y });
+        }
       }
       if (!ModelCallReason && TaskNow && TaskObject?.Plan?.Reach.Plan && LineStep && IsLiftedStep(LineStep.Text)) {
         const Percent = Math.round(rawToFraction(requestServos.gripper, requestServos.gripper.presentRaw) * 100);
@@ -6732,7 +7573,11 @@ function App() {
         const Idle = Offer.motion && Check?.possible ? NoOpReason(noOpView(Offer.motion), LiveTip(), BridgeTargetRef.current,
           Object.fromEntries(SERVO_ORDER.map(Name => [Name, servosRef.current[Name].targetRaw]))) : null;
         ModelCallReason = !Offer.motion ? "the NEXT STEP's JSON is not a motion"
-          : taskMotionSnap(Offer.motion) ? "the NEXT STEP's target is not reachable exactly as planned (the snap would move it)"
+          // (The carry to the basket names no wrist pitch: a snap that only turns the wrist to one that reaches the same point
+          // is the step itself. 2026-12-03 09:25: the snap took the wrist from -60 to -52.8 deg, the step went to the model for
+          // that, and the model let go of the paper over the desk's edge instead.)
+          : taskMotionSnap(Offer.motion) && !(BasketCarry && Offer.motion.snap?.Kind === "pitch" && (taskMotionSnap(Offer.motion)?.DistanceCm ?? 1) < 0.05)
+            ? "the NEXT STEP's target is not reachable exactly as planned (the snap would move it)"
           : !Check?.possible ? `the NEXT STEP did not pass the app's checks (${compactOutputText(Check?.issues.join(" ") ?? "", 140)})`
           : Idle ? `the NEXT STEP would not move the arm (${Idle})`
           : !Retreat && Offer.motion.hasTargetMotion && !Offer.motion.chain && RepeatsLastTarget(LastFinalTargetRef.current, Offer.motion.target) ? "the NEXT STEP repeats the last target"
@@ -6786,24 +7631,47 @@ function App() {
       const NotesBlock = QueuedMessagesBlock(Delivered.map(Each => Each.Text), TaskNotesRef.current);
       const ModelPrompt = WithQueuedMessages(WithAppStepsSummary(prompt, AppStepsNote), NotesBlock);
       if (Delivered.length) DeliverQueued(Delivered, options?.auto ? `the AI at check-in ${aiTaskRef.current?.step ?? ""}`.trim() : "the AI");
-      const MeasurementText = [visionAttachment ? visionAttachment.summary + MeasuredObjectsSummary(Located, TaskObject?.DetectedNow ? TaskObject.Binding?.Object ?? null : null,
+      // (Kept from its last clean position, LAST POSITION: this check-in's reading of it is marked as the task object, measured only partly.)
+      // HOLDING (lib/HoldPrompt.ts): the jaws stopped short on the object, and the gripper's load, said first so a stale or
+      // hidden image does not talk the model out of the grasp (Q14 08:20:57); then the rule for lifting out and the drop pose.
+      const OpenNow = rawToFraction(requestServos.gripper, requestServos.gripper.presentRaw);
+      const HeldLine = HeldNow && aiTaskRef.current
+        ? HeldPromptLine(HeldLabelRef.current ?? TaskObject?.LastSeen?.Object?.label ?? TaskObject?.Label ?? "object", Math.round(OpenNow * 100)) : "";
+      const LoadLine = aiTaskRef.current ? GripperLoadLine(GripperLoadRef.current, OpenNow, Date.now() / 1000) : null;
+      if (LoadLine) recordSessionEvent("gripper_load", { load: GripperLoadRef.current, open_fraction: OpenNow, held: HeldNow, line: LoadLine });
+      const MeasurementText = [HeldLine, LoadLine ?? "", StagedLiftRule, KeepOutPromptLine(KeepOutLineFor(GetAiFramework())), TrashListRef.current ? `${TrashListLines(TrashListRef.current, Located?.objects ?? null)}
+` : "", visionAttachment ? visionAttachment.summary + MeasuredObjectsSummary(Located, TaskObject?.DetectedNow ? TaskObject.Binding?.Object ?? null
+        : TaskObject?.Pinned ? TaskObject.Occluded?.Partial ?? null : null,
         Boolean(TaskObject?.Occluded?.Partial)) : "",
       TaskLine ? `\n${TaskLine}` : aiTaskRef.current ? `\n${NoTaskObjectLine}` : "",
+      TaskObject && LastOffer ? LastPositionLine(TaskObject.Label, LastOffer) : "",
       // The re-measure from Home after a failed grasp attempt (lib/GraspRetry.ts): said once, with the new measurement.
       TaskObject ? RetryNote(TaskObject.Label, GraspRetryRef.current) ?? "" : "", Reminder ?? ""].filter(Boolean).join("\n");
       GraspRetryRef.current = RemeasureTold(GraspRetryRef.current);
+      if (TaskObject && LastOffer) {
+        recordSessionEvent("last_position", { phase: "offered", label: TaskObject.Label, at: new Date(LastOffer.Clean.At).toISOString(), age_s: LastOffer.AgeS,
+          motions_ago: LastOffer.MotionsAgo, stale: LastOffer.Stale, working: LastOffer.Working, in_use: LastOffer.InUse, tip_cm: Number(LastOffer.TipCm.toFixed(2)),
+          plan: Boolean(LastOffer.Clean.Plan?.Reach.Plan), task: aiTaskRef.current?.task ?? null, task_step: aiTaskRef.current?.step ?? null });
+      }
       const userTextContent = buildAiUserPrompt(
         ModelPrompt,
         requestCurrentPosition,
         requestServos,
         MeasurementText,
       );
+      // Base Clancy's move prompt also gets the wrist camera (Aaran 2026-12-16), last, as evidence only (no coordinates).
+      const BaseWrist = visionAttachment && GetAiFramework() === "base" ? await FetchWristFrame(API_URL).catch(() => null) : null;
+      if (visionAttachment) recordSessionEvent("base_wrist_image", { used: Boolean(BaseWrist), age_s: BaseWrist?.AgeS ?? null, seq: BaseWrist?.Seq ?? null });
       const userContent: AiMessageContent = visionAttachment
         ? [
             { type: "text", text: userTextContent },
             { type: "image_url", image_url: { url: visionAttachment.originalImageUrl } },
             ...(visionAttachment.depthImageUrl
               ? [{ type: "image_url" as const, image_url: { url: visionAttachment.depthImageUrl } }]
+              : []),
+            ...(BaseWrist
+              ? [{ type: "text" as const, text: BaseWristImageLabel },
+                { type: "image_url" as const, image_url: { url: BaseWrist.Image } }]
               : []),
           ]
         : userTextContent;
@@ -6849,9 +7717,16 @@ function App() {
       };
       setAiStatus(`Asking ${requestModel}`);
       const ModelStarted = performance.now();
+      MarkStep("model_start");
       const content = await AskModel(baseMessages);
+      MarkStep("model_done");
       if (RequestEpoch !== AiEpochRef.current) return;
       LastModelMsRef.current = performance.now() - ModelStarted;
+      const Reasoning = ExtractReasoning(content);
+      if (Reasoning) {
+        pushLog("info", `Qwen reasoning: ${Reasoning}`);
+        recordSessionEvent("reasoning", { text: Reasoning, task: aiTaskRef.current?.task ?? null, task_step: aiTaskRef.current?.step ?? null });
+      }
       const notepadUpdate = extractNotepadUpdate(content);
       if (notepadUpdate) {
         setAiNotepad(notepadUpdate);
@@ -6979,6 +7854,49 @@ function App() {
         return true;
       };
 
+      // LAST POSITION (lib/LastPosition.ts): the reply chose the task object's last clean position. Offered at this check-in:
+      // it becomes the working measurement with its GRASP PLAN, kept while the arm stays over it; when this check-in's line
+      // rested on another reading or plan, the model gets the TASK OBJECT line and NEXT STEP built on it in one more turn of
+      // this check-in (same task, same step), and its answer goes through every check below. Not offered: nothing changes.
+      if (parsedInitialResponse.useLastPosition && aiTaskRef.current && TaskObject) {
+        const Task = aiTaskRef.current;
+        if (!LastOffer || aiResponse.taskStatus !== "continue") {
+          recordSessionEvent("last_position", { phase: "ignored", label: TaskObject.Label,
+            why: !LastOffer ? "no LAST CLEAN POSITION was offered at this check-in" : `the reply's task_status is ${aiResponse.taskStatus ?? "missing"}`,
+            task: Task.task, task_step: Task.step });
+          if (!LastOffer) pushLog("warn", `The AI asked to use the ${TaskObject.Label}'s last position, but none was offered at this check-in: nothing changed`);
+        } else {
+          const Before = TaskObject.LastSeen?.Object ?? null;
+          const { Changed } = ApplyLastPosition(TaskObject, LastOffer, TaskReading, { Now: Date.now(), Motions: TaskMotionsRef.current.length });
+          const Clean = LastOffer.Clean.Object;
+          recordSessionEvent("last_position", { phase: "used", label: TaskObject.Label, changed: Changed, at: new Date(LastOffer.Clean.At).toISOString(),
+            age_s: LastOffer.AgeS, motions_ago: LastOffer.MotionsAgo, stale: LastOffer.Stale,
+            clean: { x: Clean.x, y: Clean.y, z: Clean.z, top_z: Clean.topZ ?? null, size_cm: Clean.sizeCm ?? null },
+            replaced: Changed && Before && Before !== Clean ? { x: Before.x, y: Before.y, top_z: Before.topZ ?? null, size_cm: Before.sizeCm ?? null } : null,
+            plan: Boolean(LastOffer.Clean.Plan?.Reach.Plan), task: Task.task, task_step: Task.step });
+          pushLog("info", `The AI chose the ${TaskObject.Label}'s last clean position (measured ${LastOffer.AgeS} s ago${LastOffer.Stale.length ? ", stale" : ""}):`
+            + " the app keeps it while the arm stays over it");
+          if (Changed) {
+            // The step of the line it was shown is not to be approved: the line is made again from the clean measurement.
+            setAiProposal(null);
+            UnreliableObjects = UnreliableNow();
+            TaskLine = TaskObjectLine(TaskObject, mirrorDisplayPoint(requestTip), TaskGrasp(requestServos)?.State);
+            LineStep = PlannedStepOf(TaskLine, mirrorDisplayPoint(requestTarget), requestTarget.wristPitch);
+            Reminder = NextStepReminder(GuardNow()?.Step ?? null, TaskObject.Label);
+            setAiStatus(`Using the ${TaskObject.Label}'s last clean position; asking the AI for the NEXT STEP from it`);
+            if (!(await AskAgain(LastPositionPrompt(TaskObject.Label, TaskLine, Reminder),
+              `Last position feedback: the app took back the ${TaskObject.Label}'s clean measurement and its GRASP PLAN.`, "last-position"))) return;
+            if (RejectedBefore()) { StopRejectedAgain(); return; }
+            if (validation && !validation.possible) lastFailureIssues = validation.issues;
+            StepRefused = StepRefusedNow();
+            if (aiResponse.motion && validation) {
+              aiStatusText = "Possible motion proposal ready";
+              aiLogText = "AI motion proposal follows the task object's last clean position";
+            }
+          }
+        }
+      }
+
       // THE AI'S WRIST PRESET (lib/GraspChoice.ts): the reply named a wrist preset the GRASP PLAN it was shown was not made
       // with (Auto planned a bag standing up level, like a can). The grasp is planned again with the model's preset, and
       // the model gets the new plan's TASK OBJECT line and NEXT STEP in one more turn of this check-in (same task, same
@@ -7028,6 +7946,25 @@ function App() {
           aiLogText = "AI gave the motion it described after being asked";
         }
       }
+
+      // A "done" whose last close held nothing (EmptyCloseNote: closed near shut, no grasp hold) is looked at again once
+      // in this check-in; a second "done" on it ends the task as not done (below), never as done.
+      const EmptyClose = aiTaskRef.current && aiResponse.taskStatus === "done" ? EmptyCloseNote(CloseLoadRef.current) : null;
+      if (EmptyClose) {
+        recordSessionEvent("empty_close_done", { reply: aiResponse.userMessage, why: EmptyClose, load: CloseLoadRef.current, task_step: aiTaskRef.current?.step ?? null });
+        setAiStatus("The AI said done, but the jaws closed on nothing: asking it to look again");
+        pushLog("warn", `AI said done, but ${EmptyClose}: asking it to look again`);
+        if (!(await AskAgain(EmptyCloseDonePrompt(EmptyClose, TaskObjectRef.current?.Label ?? null),
+          `Empty-close feedback: ${EmptyClose}; the reply said done.`, "empty-close"))) return;
+        if (RejectedBefore()) { StopRejectedAgain(); return; }
+        if (validation && !validation.possible) lastFailureIssues = validation.issues;
+        StepRefused ||= StepRefusedNow();
+        if (aiResponse.motion && validation) {
+          aiStatusText = "Possible motion proposal ready";
+          aiLogText = "AI grabs again after its done was refused (the jaws closed on nothing)";
+        }
+      }
+      const EmptyDone = EmptyClose && aiResponse.taskStatus === "done" ? EmptyClose : null;
 
       while (
         aiResponse.motion
@@ -7238,12 +8175,26 @@ function App() {
           }
         } else {
           aiContinueOnApproveRef.current = false;
-          RecordTaskEnd(aiResponse.taskStatus === "done" ? "the AI reported the task done." : aiResponse.taskStatus === "ask" ? "the AI asked for input."
+          RecordTaskEnd(EmptyDone ? `not done: the AI reported the task done twice, but ${EmptyDone}.`
+            : aiResponse.taskStatus === "done" ? "the AI reported the task done." : aiResponse.taskStatus === "ask" ? "the AI asked for input."
             : AskedForMotion && aiResponse.taskStatus === "continue" ? NoMotionTwiceReason : "the AI replied without a motion to continue with.",
-          aiResponse.taskStatus === "done" ? "model_done" : aiResponse.taskStatus === "ask" ? "model_ask" : "model_no_motion", taskState);
+          EmptyDone ? "empty_close" : aiResponse.taskStatus === "done" ? "model_done" : aiResponse.taskStatus === "ask" ? "model_ask" : "model_no_motion", taskState);
           aiTaskRef.current = null;
           setAiTask(null);
-          if (aiResponse.taskStatus === "done") {
+          const TrashRecheck = aiResponse.taskStatus === "done" && !EmptyDone && !TrashRecheckedRef.current && IsTrashSortTask(taskState.task)
+            && Boolean(TrashListRef.current) && !TrashListRef.current!.Items.some(Item => Item.Trash);
+          if (EmptyDone) {
+            setAiStatus("Task not done: the jaws closed on nothing");
+            pushLog("warn", `Task ended not done: the AI said done twice, but ${EmptyDone}`);
+          } else if (TrashRecheck) {
+            // Done on an empty trash list is taken only after one more classification, of a fresh frame.
+            recordSessionEvent("trash_recheck", { task: taskState.task, items: TrashListRef.current!.Items.map(Item => Item.Label) });
+            pushLog("warn", "The trash list was empty: classifying a fresh frame once more before taking the done");
+            setAiStatus("Checking the desk for trash once more");
+            TrashRecheckPendingRef.current = true;
+            TrashListRef.current = null;
+            window.setTimeout(() => void RunAiRequestLatestRef.current(taskState.task), 800);
+          } else if (aiResponse.taskStatus === "done") {
             setAiStatus("Task finished");
             pushLog("ok", `Task finished: ${compactOutputText(aiResponse.userMessage)}`);
           } else if (aiResponse.taskStatus === "ask") {
@@ -7251,12 +8202,19 @@ function App() {
             setAiStatus("Task paused: AI needs your input");
             pushLog("info", `AI asks: ${compactOutputText(aiResponse.userMessage)}`);
             // A message the user queued answers it instead (sent once the task is over: the queue effect below).
-            if (AutoApproveRef.current && AutoAnswersRef.current < 8 && !QueuedRef.current.length) {
+            const AskState = TaskObjectRef.current;
+            const AskReason = !AskState?.Reachability ? "unbound"
+              : AskState.Reachability.Refusal?.Code ?? (AskState.Plan?.Reach.Plan ? "planned" : AskState.Reachability.Kind);
+            if (AutoApproveRef.current && AutoAnswerReasonsRef.current.has(AskReason)) {
+              pushLog("warn", `Auto-approve: not answering "go ahead" again for the same reason (${AskReason}); the task waits for you`);
+              recordSessionEvent("auto_answer_withheld", { question: aiResponse.userMessage, reason: AskReason });
+            } else if (AutoApproveRef.current && AutoAnswersRef.current < 8 && !QueuedRef.current.length) {
+              AutoAnswerReasonsRef.current.add(AskReason);
               AutoAnswersRef.current += 1;
               // Worded so ContinueAskedTask takes it as the answer (no command words: "close" would start a new task).
               const Answer = "Yes, go ahead and proceed however you think is best, without asking again";
               pushLog("info", `Auto-approve: answering the AI "go ahead" (${AutoAnswersRef.current})`);
-              recordSessionEvent("auto_answer", { question: aiResponse.userMessage, answer: Answer, count: AutoAnswersRef.current });
+              recordSessionEvent("auto_answer", { question: aiResponse.userMessage, answer: Answer, count: AutoAnswersRef.current, reason: AskReason });
               window.setTimeout(() => void RunAiRequestLatestRef.current(Answer), 800);
             }
           }
@@ -7375,6 +8333,7 @@ function App() {
     EndAiTask("The AI context was reset.", "context_reset", { Advice: "The model starts fresh.", Status: "Context reset" });
     AskedTaskRef.current = null;
     TaskNotesRef.current = [];
+    TrashListRef.current = null;
     SetQueueSent(null);
     setAiMessages([]);
     SetAiContextUsage(null);
@@ -7442,7 +8401,20 @@ function App() {
       return;
     }
     if (ChainLegInterrupted(aiSettleWait, LastMotionEpochRef.current)) {
-      EndAiTask("the arm's motion was stopped or replaced (Hold, Home, Stop or a slider) while the first part of a chained motion ran.", "chain_interrupted",
+      // A close the bridge stopped holding on contact (the object pushed the arm off its hold): the close is done where the
+      // jaws met the object, and the lift follows once the arm reads still (lib/AiTaskLoop.ts ChainCloseHeldOnContact).
+      const Gripper = servosRef.current.gripper, From = aiSettleWait.Chain?.StartRaw?.gripper ?? Gripper.targetRaw;
+      if (ChainCloseHeldOnContact(aiSettleWait, LastTaskMotionRef.current?.BridgeEvent ?? null, LastBridgeEventRef.current,
+        { Torque: torque, Fault: Boolean(MotionFaultRef.current), StartFraction: rawToFraction(Gripper, From), PresentFraction: rawToFraction(Gripper, Gripper.presentRaw) })) {
+        recordSessionEvent("chain_close_held", { gripper_present: Gripper.presentRaw, gripper_goal: aiSettleWait.Chain?.First?.Kind === "gripper" ? aiSettleWait.Chain.First.TargetRaw : null,
+          bridge_event: LastBridgeEventRef.current, task: aiTaskRef.current?.task ?? null, step: aiTaskRef.current?.step ?? null });
+        pushLog("info", "The bridge stopped the close holding, with the jaws on the object: the lift follows");
+        const Rebased: TaskSettleWait = { ...aiSettleWait, StartedEpoch: LastMotionEpochRef.current, SettledAt: null };
+        AiSettleWaitRef.current = Rebased;
+        setAiSettleWait(Rebased);
+        return;
+      }
+      EndAiTask(`the arm's motion was stopped or replaced (Hold, Home, Stop or a slider) while the ${ChainPartWord((aiSettleWait.Chain?.Part ?? 1) - 1)} part of a chained motion ran.`, "chain_interrupted",
         { Advice: "Check where the arm is, then send the task again." });
       return;
     }
@@ -7479,7 +8451,7 @@ function App() {
       return;
     }
     // The part of a chain that did not start or settle: the second is never sent.
-    const Part = Chain ? (ChainRunRef.current?.Together ? "chained " : `${Chain.Part === 1 ? "first" : "second"} part of the chained `) : "";
+    const Part = Chain ? (ChainRunRef.current?.Together ? "chained " : `${ChainPartWord(Chain.Part - 1)} part of the chained `) : "";
     if (Verdict === "not-started") {
       StopTaskWithReason(`the bridge did not start the ${Part}motion within ${TaskStartLimitMs / 1000} s of approval.`,
         "Check the bridge status and the arm, then send the task again.", "motion_not_started");
@@ -7603,11 +8575,13 @@ function App() {
     if (First.Kind === "gripper") {
       const Gripper = Live.gripper, From = StartRaw?.gripper ?? Gripper.targetRaw;
       const Closing = rawToFraction(Gripper, First.TargetRaw) < rawToFraction(Gripper, From);
-      if (circularRawDelta(Gripper.presentRaw, First.TargetRaw) > TASK_SETTLE_RAW_TOLERANCE && !(Closing && GripperGraspHoldRef.current)) {
+      // A close that stopped on the object may have pushed the arm a little (ChainCloseHeldOnContact): up to ChainContactDriftRaw.
+      const OnContact = Closing && rawToFraction(Gripper, Gripper.presentRaw) > rawToFraction(Gripper, First.TargetRaw) + ChainContactShortFraction;
+      if (circularRawDelta(Gripper.presentRaw, First.TargetRaw) > TASK_SETTLE_RAW_TOLERANCE && !(Closing && (GripperGraspHoldRef.current || OnContact))) {
         return `the gripper stopped at ${Math.round(rawToFraction(Gripper, Gripper.presentRaw) * 100)}% open, not at the ${Math.round(rawToFraction(Gripper, First.TargetRaw) * 100)}% it was sent to`;
       }
       const Moved = SERVO_ORDER.filter(Name => Name !== "gripper" && StartRaw?.[Name] != null
-        && circularRawDelta(Live[Name].presentRaw, StartRaw[Name]!) > TASK_SETTLE_RAW_TOLERANCE);
+        && circularRawDelta(Live[Name].presentRaw, StartRaw[Name]!) > (OnContact ? ChainContactDriftRaw : TASK_SETTLE_RAW_TOLERANCE));
       return Moved.length ? `the arm moved while the gripper did (${Moved.map(formatServoLabel).join(", ")})` : null;
     }
     const Off = Math.hypot(...(["x", "y", "z"] as const).map(Axis => LiveTip().Tip[Axis] - First.Target[Axis]));
@@ -7663,25 +8637,60 @@ function App() {
   // The first leg of a chain has settled: check the second against the arm
   // now, send it, and wait for it (in a task, the check-in follows it). The
   // task's last motion ends the task once the last leg is sent.
+  // The CLOSE GATE of a three-leg chain (lib/AiChain.ts ChainCloseGateIssue): the gripper's reading where its descent
+  // ended, before the close is sent. Mark: the bridge's last event when the descent was sent.
+  const closeGateIssue = (Mark: BridgeEventMark | null): string | null => {
+    const Gripper = servosRef.current.gripper, Load = GripperLoadRef.current;
+    const Issue = ChainCloseGateIssue({ CommandedFraction: rawToFraction(Gripper, Gripper.targetRaw), PresentFraction: rawToFraction(Gripper, Gripper.presentRaw),
+      LoadPercent: Load?.percent ?? null, LoadAgeS: Load ? Date.now() / 1000 - Load.at_s : null,
+      BridgeStopped: BridgeStoppedSince(Mark, LastBridgeEventRef.current) });
+    recordSessionEvent("chain_close_gate", { passed: !Issue, why: Issue, gripper_present: Gripper.presentRaw, gripper_commanded: Gripper.targetRaw, load: Load,
+      bridge_event: LastBridgeEventRef.current, task: aiTaskRef.current?.task ?? null, step: aiTaskRef.current?.step ?? null });
+    return Issue;
+  };
+  // Where every servo is now: the arm joints a gripper leg sent now must leave there.
+  const presentRaws = () => Object.fromEntries(SERVO_ORDER.map(Name => [Name, servosRef.current[Name].presentRaw])) as Record<ServoName, number>;
+
   const continueChain = (Wait: TaskSettleWait) => {
     // Every task end and new prompt clears the wait at once: a wait that is no longer it sends nothing.
     if (AiSettleWaitRef.current !== Wait) return;
     const Chain = Wait.Chain!, Leg = Chain.Next!, Run = ChainRunRef.current, Proposal = ChainProposalRef.current;
+    // Leg's place in the chain (0-based; Part counts the leg that settled from 1), and how many legs it has.
+    const Index = Chain.Part, Of = Chain.Of ?? 2, Rest = Chain.Rest ?? [];
     const Arrival = Chain.First ? chainArrivalIssue(Chain.First, Chain.StartRaw ?? null) : "the chained motion's first part is not known";
-    const Issues = Arrival ? [Arrival] : Proposal ? chainLegIssues(Leg, Proposal) : ["the approved chained motion is no longer known"];
+    // A three-leg chain's close after its descent: the gripper's reading decides it, where an image used to (CLOSE GATE).
+    const Gate = !Arrival && Chain.CloseGate ? closeGateIssue(Chain.Mark ?? null) : null;
+    const Issues = Arrival ? [Arrival] : Gate ? [Gate] : Proposal ? chainLegIssues(Leg, Proposal) : ["the approved chained motion is no longer known"];
     const Epoch = LastMotionEpochRef.current, FirstCommand = CommandsSentRef.current + 1;
+    const Mark = LastBridgeEventRef.current, StartRaw = presentRaws();
+    // (Kept so a busy refusal of this leg can send it again from the same wait: ChainBusyRetryDelay.)
+    ChainLegRetryRef.current = { Wait, Tries: ChainLegRetryRef.current?.Wait === Wait ? ChainLegRetryRef.current.Tries : 0 };
     const Sent = Issues.length || !Proposal ? "failed" : sendChainLeg(Leg, Proposal);
     const Result: ChainLegResult = Sent === "failed" ? "not-sent" : Sent;
     const Why = Issues.length ? Issues.join(" ") : Sent === "failed" ? NotSentClause(CommandFailureRef.current) : null;
-    if (Run) { Run.Results[1] = Result; Run.Why = Why; }
-    recordSessionEvent("chain_leg", { leg: 2, of: 2, kind: Leg.Kind, result: Result, why: Why,
+    if (Run) {
+      Run.Results[Index] = Result; Run.Why = Why;
+      // Not sent: nothing after it is (the chain ends, and the check-in follows at once).
+      if (Result === "not-sent") for (let Later = Index + 1; Later < Of; Later += 1) Run.Results[Later] = "not-sent";
+    }
+    recordSessionEvent("chain_leg", { leg: Index + 1, of: Of, kind: Leg.Kind, result: Result, why: Why,
       gripper_raw: Leg.Kind === "gripper" ? Leg.TargetRaw : null, target_cm: Leg.Kind === "tip" ? mirrorDisplayPoint(Leg.Target) : null,
       task: aiTaskRef.current?.task ?? null, step: aiTaskRef.current?.step ?? null });
-    pushLog(Result === "sent" ? "ok" : "warn", Result === "sent" ? "Chained motion: part 2 of 2 sent"
-      : Result === "skipped" ? "Chained motion: part 2 of 2 had nothing to do" : `Chained motion: part 2 of 2 not sent: ${compactOutputText(Why ?? "", 110)}`);
+    const PartText = `part ${Index + 1} of ${Of}`;
+    pushLog(Result === "sent" ? "ok" : "warn", Result === "sent" ? `Chained motion: ${PartText} sent`
+      : Result === "skipped" ? `Chained motion: ${PartText} had nothing to do` : `Chained motion: ${PartText} not sent: ${compactOutputText(Why ?? "", 110)}`);
     if (Result === "sent") ApprovedCommandsRef.current = { First: FirstCommand, Last: CommandsSentRef.current };
+    // A THREE-LEG CHAIN (lib/AiChain.ts): legs are left, so this one is waited for (with or without a check-in after the
+    // chain), and the next is sent only once it settled; one with nothing to do passes to the next at once.
+    if (Result !== "not-sent" && Rest.length) {
+      const Next: TaskSettleWait = { approvedAt: Date.now(), epoch: Epoch, startedAt: null,
+        Chain: { ...Chain, Part: Index + 1, Next: Rest[0], Rest: Rest.slice(1), First: Leg, StartRaw, Mark, CloseGate: closeAfterDescent(Proposal, Rest[0]) } };
+      SetSettleWait(Next);
+      if (Result === "skipped") continueChain(Next);
+      return;
+    }
     if (Chain.CheckIn && Result === "sent") {
-      SetSettleWait({ approvedAt: Date.now(), epoch: Epoch, startedAt: null, Chain: { ...Chain, Part: 2, Next: null, First: Leg } });
+      SetSettleWait({ approvedAt: Date.now(), epoch: Epoch, startedAt: null, Chain: { ...Chain, Part: Index + 1, Next: null, First: Leg, Rest: [] } });
       return;
     }
     SetSettleWait(null);
@@ -7691,13 +8700,14 @@ function App() {
       TaskCheckIn();
       return;
     }
+    const Word = ChainPartWord(Index);
     if (Chain.EndsTask && aiTaskRef.current) {
       ChainProposalRef.current = null;
-      StopTaskWithReason(`it used all ${TaskStepLimit()} motions allowed for one task; the last one, a chained motion, was sent${Result === "sent" ? "" : Result === "skipped" ? " (its second part had nothing to do)" : ` only in part: its second part was not sent (${compactOutputText(Why ?? "", 120)})`}.`,
+      StopTaskWithReason(`it used all ${TaskStepLimit()} motions allowed for one task; the last one, a chained motion, was sent${Result === "sent" ? "" : Result === "skipped" ? ` (its ${Word} part had nothing to do)` : ` only in part: its ${Word} part was not sent (${compactOutputText(Why ?? "", 120)})`}.`,
         "Check where the arm ended up, then send a new task if the job is not finished.", "step_limit");
       return;
     }
-    finishChainOutsideTask(Result === "not-sent" ? `The chained motion stopped after its first part: its second part was not sent: ${Why}` : null);
+    finishChainOutsideTask(Result === "not-sent" ? `The chained motion stopped after its ${ChainPartWord(Index - 1)} part: its ${Word} part was not sent: ${Why}` : null);
   };
 
   // A CHAINED MOTION approved: its first leg is sent now and the second once
@@ -7706,11 +8716,13 @@ function App() {
   // opening gripper_before, when the bridge takes a gripper target with a tip
   // move, is one leg: the route opens the gripper while the tip moves.
   const approveChain = (Approved: AiMotionProposal, Live: { Tip: Point3; WristPitch: number }) => {
-    const Together = Boolean(Approved.chain!.Together) && GripperWithTipRef.current;
+    const Together = Boolean(Approved.chain!.Together) && GripperWithTipRef.current && !Approved.chainFirst;
     const Legs = chainLegs(Approved, Together), Task = aiTaskRef.current;
     const Texts = chainTexts(Approved, servosRef.current);
-    const Run: ChainRun = { Order: Approved.chain!.Order, Gripper: Texts.Gripper, Tip: Texts.Tip, Results: [null, null], Why: null,
-      ...(Together ? { Together } : {}) };
+    // A THREE-LEG CHAIN (lib/AiChain.ts): one result per leg, its first move's first.
+    const Run: ChainRun = { Order: Approved.chain!.Order, Gripper: Texts.Gripper, Tip: Texts.Tip, Results: Legs.length > 2 ? Legs.map(() => null) : [null, null], Why: null,
+      ...(Together ? { Together } : {}), ...(Texts.First ? { First: Texts.First } : {}) };
+    const Of = Legs.length;
     const Continues = aiContinueOnApproveRef.current && Boolean(Task);
     const EndsTask = TaskEndsAfterApprovalRef.current && Boolean(Task);
     aiContinueOnApproveRef.current = false;
@@ -7723,45 +8735,48 @@ function App() {
     // A "together" leg is the tip move carrying the gripper target: both are recorded.
     const LegRecord = (Leg: ChainLeg) => ({ kind: Leg.Kind, gripper_raw: Leg.Kind !== "tip" ? Leg.TargetRaw : null,
       target_cm: Leg.Kind !== "gripper" ? mirrorDisplayPoint(Leg.Target) : null });
+    let Mark = LastBridgeEventRef.current;
     let Sent = sendChainLeg(Legs[0], Approved);
     Run.Results[0] = Sent === "failed" ? "not-sent" : Sent;
-    recordSessionEvent("approve", { motion: motionRecord(Approved), chain: ChainOrderText(Run.Order, Run.Gripper, Run.Tip, Together), together: Together,
+    const Order = Run.First ? `first ${Run.First}, then ${ChainOrderText(Run.Order, Run.Gripper, Run.Tip).replace(/^first /, "")}`
+      : ChainOrderText(Run.Order, Run.Gripper, Run.Tip, Together);
+    recordSessionEvent("approve", { motion: motionRecord(Approved), chain: Order, together: Together,
       target_sent: Legs[0].Kind !== "gripper" && Sent === "sent", sent: Sent === "sent", task: Task?.task ?? null, step: Task?.step ?? null });
-    recordSessionEvent("chain_leg", { leg: 1, of: Legs.length, result: Run.Results[0], task: Task?.task ?? null, step: Task?.step ?? null, ...LegRecord(Legs[0]) });
+    recordSessionEvent("chain_leg", { leg: 1, of: Of, result: Run.Results[0], task: Task?.task ?? null, step: Task?.step ?? null, ...LegRecord(Legs[0]) });
     setAiProposal(null);
     setAiDisplayedProposal(null);
     setAiDisplayedIssues([]);
-    // The first leg had nothing to do: the second is sent at once, as the motion,
-    // once it passes its check from the arm as it is (as after any first leg).
-    let Next: ChainLeg | null = Legs[1] ?? null;
-    if (Sent === "skipped" && !Next) {
-      // Run together, nothing moves: the gripper and the tip are already there.
-      ChainRunRef.current = null;
-      ChainProposalRef.current = null;
-      NotSentApproved(Approved, ["Neither part of the chained motion would move the arm: the gripper and the tip are already where it asks."]);
-      return;
-    }
-    if (Sent === "skipped" && Next) {
-      const Second: ChainLeg = Next;
-      Next = null;
-      const Issues = chainLegIssues(Second, Approved);
+    const NothingMoves = Of > 2 ? "No part of the chained motion would move the arm: the gripper and the tip are already where it asks."
+      : "Neither part of the chained motion would move the arm: the gripper and the tip are already where it asks.";
+    // A leg with nothing to do: the next is sent at once, as the motion, once it
+    // passes its check from the arm as it is (as after any leg; a three-leg
+    // chain's close after its descent through the CLOSE GATE too).
+    let Index = 0;
+    while (Sent === "skipped" && Index + 1 < Of) {
+      Index += 1;
+      const Leg = Legs[Index];
+      const Gate = closeAfterDescent(Approved, Leg) ? closeGateIssue(Mark) : null;
+      const Issues = Gate ? [Gate] : chainLegIssues(Leg, Approved);
       if (Issues.length) {
         ChainRunRef.current = null;
         ChainProposalRef.current = null;
-        recordSessionEvent("chain_leg", { leg: 2, of: 2, result: "not-sent", why: Issues.join(" "), task: Task?.task ?? null, step: Task?.step ?? null, ...LegRecord(Second) });
-        NotSentApproved(Approved, [`The first part of the chained motion had nothing to do, and its second part was not sent: ${Issues.join(" ")}`]);
+        recordSessionEvent("chain_leg", { leg: Index + 1, of: Of, result: "not-sent", why: Issues.join(" "), task: Task?.task ?? null, step: Task?.step ?? null, ...LegRecord(Leg) });
+        NotSentApproved(Approved, [`The ${Index === 1 ? "first part" : `first ${Index} parts`} of the chained motion had nothing to do, and its ${ChainPartWord(Index)} part was not sent: ${Issues.join(" ")}`]);
         return;
       }
-      Sent = sendChainLeg(Second, Approved);
-      Run.Results[1] = Sent === "failed" ? "not-sent" : Sent;
-      recordSessionEvent("chain_leg", { leg: 2, of: 2, result: Run.Results[1], task: Task?.task ?? null, step: Task?.step ?? null, ...LegRecord(Second) });
-      if (Sent === "skipped") {
-        ChainRunRef.current = null;
-        ChainProposalRef.current = null;
-        NotSentApproved(Approved, ["Neither part of the chained motion would move the arm: the gripper and the tip are already where it asks."]);
-        return;
-      }
+      Mark = LastBridgeEventRef.current;
+      Sent = sendChainLeg(Leg, Approved);
+      Run.Results[Index] = Sent === "failed" ? "not-sent" : Sent;
+      recordSessionEvent("chain_leg", { leg: Index + 1, of: Of, result: Run.Results[Index], task: Task?.task ?? null, step: Task?.step ?? null, ...LegRecord(Leg) });
     }
+    if (Sent === "skipped") {
+      // Nothing moves (run together: the gripper and the tip are already there).
+      ChainRunRef.current = null;
+      ChainProposalRef.current = null;
+      NotSentApproved(Approved, [NothingMoves]);
+      return;
+    }
+    const Next: ChainLeg | null = Legs[Index + 1] ?? null, Rest = Legs.slice(Index + 2);
     if (Sent === "failed") {
       ChainRunRef.current = null;
       ChainProposalRef.current = null;
@@ -7772,17 +8787,20 @@ function App() {
     }
     ApprovedCommandsRef.current = { First: FirstCommand, Last: CommandsSentRef.current };
     const Approval = Together ? "Chained motion approved and sent as one motion: the gripper opens while the tip moves"
-      : Next ? "Chained motion approved: part 1 of 2 sent" : "Chained motion approved and sent";
+      : Next ? `Chained motion approved: part ${Index + 1} of ${Of} sent` : "Chained motion approved and sent";
     setAiStatus(Approval);
-    pushLog("ok", Together || Next ? Approval : "Chained motion approved: its first part had nothing to do, part 2 sent");
+    pushLog("ok", Together || (Next && !Index) ? Approval : Of === 2 ? "Chained motion approved: its first part had nothing to do, part 2 sent"
+      : `Chained motion approved: ${Index === 1 ? "its first part" : `its first ${Index} parts`} had nothing to do, part ${Index + 1} of ${Of} sent`);
     // One motion of the task, both legs in their order (run together, the opening on the way).
     if (Task) {
       const Point = mirrorDisplayPoint(Approved.target), Snapped = taskMotionSnap(Approved);
       const TipLine = `tip to X ${formatAiPromptNumber(Point.x)}, Y ${formatAiPromptNumber(Point.y)}, Z ${formatAiPromptNumber(Point.z)} cm, wrist ${formatAiPromptNumber(Approved.wristPitchTarget)} deg`
         + (Snapped ? SnapMotionNote(Snapped) : "");
       const GripperLine = `gripper to raw ${Approved.chain!.TargetRaw}`;
-      TaskMotionsRef.current = [...TaskMotionsRef.current, `- Motion ${Task.step} (chained${Together ? ", one motion" : ""}${Approved.appRun ? ", the app's planned NEXT STEP, proposed by the app without asking you"
-        : Approved.planned ? ", the app's planned NEXT STEP" : ""}): `
+      const FirstPoint = Approved.chainFirst ? mirrorDisplayPoint(Approved.chainFirst.target) : null;
+      const FirstLine = FirstPoint ? `tip to X ${formatAiPromptNumber(FirstPoint.x)}, Y ${formatAiPromptNumber(FirstPoint.y)}, Z ${formatAiPromptNumber(FirstPoint.z)} cm, wrist ${formatAiPromptNumber(Approved.chainFirst!.target.wristPitch)} deg, then ` : "";
+      TaskMotionsRef.current = [...TaskMotionsRef.current, `- Motion ${Task.step} (chained${Together ? ", one motion" : FirstLine ? `, ${Of} parts` : ""}${Approved.appRun ? ", the app's planned NEXT STEP, proposed by the app without asking you"
+        : Approved.planned ? ", the app's planned NEXT STEP" : ""}): ` + FirstLine
         + (Together ? `${TipLine}, the ${GripperLine} on the way` : Run.Order === "before" ? `${GripperLine}, then ${TipLine}` : `${TipLine}, then ${GripperLine}`)].slice(-MAX_AI_TASK_STEPS);
       if (Approved.appRun) AppStepsSinceModelRef.current = [...AppStepsSinceModelRef.current, { Step: Task.step, ...Approved.appRun }];
     }
@@ -7799,8 +8817,10 @@ function App() {
       LastTaskMotionRef.current = null;
     }
     if (Next || Continues) {
+      // The leg just sent is waited for (Part counts it from 1); a three-leg chain's later legs wait in Rest.
       SetSettleWait({ approvedAt: Date.now(), epoch: SentAtEpoch, startedAt: null,
-        Chain: { Part: Next || Together ? 1 : 2, Next, CheckIn: Continues, EndsTask, First: Next || Together ? Legs[0] : Legs[1], StartRaw } });
+        Chain: { Part: Index + 1, Next, CheckIn: Continues, EndsTask, First: Legs[Index], StartRaw,
+          ...(Of > 2 ? { Rest, Of, Mark, CloseGate: closeAfterDescent(Approved, Next) } : {}) } });
       return;
     }
     // Both legs are out (the first had nothing to do): nothing is left to wait for.
@@ -7813,17 +8833,22 @@ function App() {
     finishChainOutsideTask(null);
   };
 
-  AutoApproveRef.current = AutoApprove;
-  // The auto-approve: the newest approveAiMotion (it reads this render's aiProposal) once the card has shown a moment.
+  // Base Clancy runs every move by itself, as Clancy Quick does (lib/BaseLikeQuick.ts): Auto-approve is always on there.
+  const BaseRunsAlone = BaseAutoRuns(InUseFramework);
+  const AutoApproveOn = AutoApprove || BaseRunsAlone;
+  AutoApproveRef.current = AutoApproveOn;
+  // The auto-approve: the newest approveAiMotion (it reads this render's aiProposal) once the card has shown a moment
+  // (AutoApproveDelayMs: shorter for a task's auto check-in, Aaran 2026-12-04, the full pause after a typed prompt).
   useEffect(() => {
-    if (!AutoApprove || !aiProposal || aiBusy || aiSettleWait || ControlMode !== "Ai") return;
+    if (!AutoApproveOn || !aiProposal || aiBusy || aiSettleWait || ControlMode !== "Ai") return;
+    const DelayMs = BaseRunsAlone ? BaseAutoRunDelayMs : AutoApproveDelayMs(ProposalFromCheckInRef.current);
     const Timer = window.setTimeout(() => {
-      pushLog("info", "Auto-approve: approving the offered move");
-      recordSessionEvent("auto_approve", { motion: motionRecord(aiProposal) });
+      pushLog("info", BaseRunsAlone ? "Base Clancy runs the offered move (no approval, as Clancy Quick)" : "Auto-approve: approving the offered move");
+      recordSessionEvent("auto_approve", { motion: motionRecord(aiProposal), delay_ms: DelayMs });
       void ApproveAiMotionRef.current();
-    }, 800);
+    }, DelayMs);
     return () => window.clearTimeout(Timer);
-  }, [AutoApprove, aiProposal, aiBusy, aiSettleWait, ControlMode]);
+  }, [AutoApproveOn, BaseRunsAlone, aiProposal, aiBusy, aiSettleWait, ControlMode]);
 
   const approveAiMotion = async () => {
     const Proposal = aiProposal;
@@ -7840,6 +8865,17 @@ function App() {
       recordSessionEvent("approve_refused", { motion: motionRecord(Proposal), issues: [Reason], anchor_drift_cm: AnchorDriftCm });
       if (aiTaskRef.current) StopTaskWithReason(Reason, "Send the task again so the move is planned from where the arm is now.");
       else { setAiProposal(null); setAiDisplayedProposal(null); setAiDisplayedIssues([]); setAiLastReply(`Not sent: ${Reason}`); }
+      return;
+    }
+    // KEEP-OUT (lib/KeepOut.ts): no tool-point target past the red line or within its margin is sent, planned by the app or not.
+    // The far side is a half-plane, so a straight path between two allowed points stays allowed.
+    // A three-leg chain's first target is checked the same way (lib/AiChain.ts THREE-LEG CHAIN).
+    const PastLine = Proposal.hasTargetMotion ? [Proposal.chainFirst?.target, Proposal.target].map(Target => Target
+      ? KeepOutViolation(KeepOutLineFor(GetAiFramework()), mirrorDisplayPoint({ x: Target.x, y: Target.y, z: Target.z })) : null).find(Boolean) ?? null : null;
+    if (PastLine) {
+      recordSessionEvent("approve_refused", { motion: motionRecord(Proposal), issues: [PastLine], keep_out: true });
+      if (aiTaskRef.current) StopTaskWithReason(`Paused: ${PastLine}.`, "Nothing past the red line may be touched; send the task again for an object on the arm's side.");
+      else { setAiProposal(null); setAiDisplayedProposal(null); setAiDisplayedIssues([]); setAiLastReply(`Not sent: ${PastLine}.`); }
       return;
     }
     // Checked again with the joint limits the send below uses and the
@@ -8285,7 +9321,20 @@ function App() {
   const CanvasSelectedSides = useMemo(() => SelectedSidesKey ? SelectedSidesKey.split(",") as ("Left" | "Right")[] : null, [SelectedSidesKey]);
 
   return (
-    <div className="app-shell dashboard-app" data-mode={ControlMode} data-scanlines={DisplaySettings.ScanLines}>
+    <div className="app-shell dashboard-app" data-mode={ControlMode} data-scanlines={DisplaySettings.ScanLines} data-lite={LitePage || undefined}>
+      {LitePage && <style>{`
+        [data-lite] .annunciators, [data-lite] .connection-pill, [data-lite] .topbar-actions [aria-label="Restart bridge"],
+        [data-lite] .mode-rail, [data-lite] .scene-column, [data-lite] .slider-column, [data-lite] .ai-side-track,
+        [data-lite] .dashboard-divider, [data-lite] .dashboard-section:not([data-section="AiControl"]):not([data-section="Motion"]),
+        [data-lite] [data-section="Motion"] .button-grid > :not([data-lite-keep]), [data-lite] [data-section="Motion"] .dashboard-section-content > :not(.button-grid),
+        [data-lite] .ai-panel .dashboard-section-content > :not(.ai-input-row):not(.ai-route-status):not(.ai-auto-approve) { display: none !important; }
+        [data-lite] .workspace { grid-template-columns: minmax(320px, 420px) !important; min-width: 0 !important; }
+        [data-lite] .control-column { grid-column: 1 !important; }
+        [data-lite] .control-column .column-fit { grid-template-columns: 1fr !important; grid-template-rows: none !important; display: flex !important; flex-direction: column; align-items: stretch !important; gap: 8px; }
+        [data-lite] .control-column .column-fit > * { width: auto !important; grid-column: auto !important; }
+        body:has([data-lite]) .camera-window:not(.call-minimized) { position: fixed !important; left: 440px !important; top: 70px !important;
+          right: 12px !important; bottom: 12px !important; width: auto !important; height: auto !important; transform: none !important; }
+      `}</style>}
       <header className="topbar">
         <div className="brand">
           <div className="brand-mark">
@@ -8346,7 +9395,7 @@ function App() {
             Actions={TwoArms ? <ArmScopeChip Arms={[RightArm]} Note="AI tasks move the right arm (the top bar's selector does not change that); Stop and hold stops every arm." /> : undefined}>
             <AiCompanion Model={aiModel} Busy={aiBusy} Moving={RouteActive} Waiting={Boolean(aiSettleWait)}
               HasProposal={Boolean(aiMotionDisplay)} Fault={ProtectionState.Reason || null} Status={aiStatus}
-              Action={aiActionLine && !(aiLastReply && ReplyIsActionLine(aiLastReply, aiActionLine)) ? aiActionLine : null} />
+              Action={aiActionLine && !(aiLastReply && ReplyIsActionLine(aiLastReply, aiActionLine)) ? aiActionLine : null} AutoRun={BaseRunsAlone} />
             <AiContextMeter Usage={AiContextUsage} Window={aiContextLength ?? OllamaOptions.NumCtx} Choice={AutoCompactSetting}
               Compactions={AiCompactions.Count} LastCompaction={AiCompactions.Last} />
             {CameraGateBanner ? (
@@ -8379,6 +9428,13 @@ function App() {
                   task box; beside it when the column is short (AiFrameworkPicker.css). */}
               <AiFrameworkPicker Skills={Skills} OnOpenSettings={() => SetSettingsOpen(true)} />
             </form>
+            {/* WHICH AI IS IN USE (lib/AiInUse.ts): the model that answered (or the configured one, "(set)"), the framework,
+                its pointing model or skill policy, the model /locate grounds with (locateObjects sends aiModel) and the Ollama host. */}
+            {(() => {
+              const InUse = AiInUseLines({ Configured: aiModel, Replied: AiStats.Last?.ReplyModel ?? null, Framework: InUseFramework,
+                SpatialModel: InUseSpatialModel, LocateModel: aiModel, OllamaHost });
+              return <div className="ai-in-use" aria-label="AI in use" title={InUse.Tip}>{InUse.Lines.map(Line => <div key={Line}>{Line}</div>)}</div>;
+            })()}
             {/* QUEUED MESSAGES (lib/QueuedMessages.ts): typed during the task, waiting for the AI's next check-in. */}
             {QueuedMessages.length ? (
               <div className="ai-queue" data-count={QueuedMessages.length}>
@@ -8399,8 +9455,9 @@ function App() {
                 Sent to {QueueSent.Where}: {QueueSent.Texts.map(Text => `"${Text}"`).join(", ")}
               </div>
             ) : null}
-            <label className="ai-auto-approve" data-tip="Approves every move the AI offers by itself, after the same checks as the Approve button. Stop and hold still stops it.">
-                <input type="checkbox" aria-label="Auto-approve" checked={AutoApprove} onChange={Event => {
+            <label className="ai-auto-approve" data-tip={BaseRunsAlone ? "Base Clancy runs every move by itself, as Clancy Quick does (no approval), after the same checks as the Approve button. Stop and hold still stops it."
+              : "Approves every move the AI offers by itself, after the same checks as the Approve button. Stop and hold still stops it."}>
+                <input type="checkbox" aria-label="Auto-approve" checked={AutoApproveOn} disabled={BaseRunsAlone} onChange={Event => {
                   const On = Event.target.checked;
                   SetAutoApprove(On);
                   try { localStorage.setItem("SO101.AutoApprove", String(On)); } catch { /* Storage optional. */ }
@@ -8416,8 +9473,8 @@ function App() {
                 <span>
                   {taskRecording ? <span className="ai-task-rec" title="Webcam is being recorded until the task ends">REC</span> : null}
                   {aiTask ? `Task loop: motion ${aiTask.step}/${TaskStepLimit()}` : aiSettleWait ? "Approved motion" : "AI request"}
-                  {aiSettleWait?.Chain ? ` · chained motion, part ${aiSettleWait.Chain.Part} of 2: waiting for it to settle`
-                    : aiSettleWait ? " · waiting for motion to settle" : aiBusy ? " · waiting for AI" : " · awaiting approval"}
+                  {aiSettleWait?.Chain ? ` · chained motion, part ${aiSettleWait.Chain.Part} of ${aiSettleWait.Chain.Of ?? 2}: waiting for it to settle`
+                    : aiSettleWait ? " · waiting for motion to settle" : aiBusy ? " · waiting for AI" : BaseRunsAlone ? " · running the move" : " · awaiting approval"}
                 </span>
                 <button type="button" data-tip="Ends the AI task loop and drops any AI reply on its way; a chained move's second part is not sent. A move already running keeps going: use Stop and hold." onClick={() => stopAiTask()}>Stop task</button>
               </div>
@@ -8487,8 +9544,9 @@ function App() {
                   // One approval runs both legs, in this order (lib/AiChain.ts); an opening
                   // gripper_before, with a bridge that takes it, as one motion.
                   <div className="ai-chain-steps" aria-label="Chained motion">
-                    <span>{GripperWithTip && aiMotionDisplay.chain.Together
+                    <span>{GripperWithTip && aiMotionDisplay.chain.Together && !aiMotionDisplay.chainFirst
                       ? "Chained motion: one approval, one motion: the gripper opens while the tip moves"
+                      : aiMotionDisplay.chainFirst ? "Chained motion: one approval runs all three, in this order, each once the one before has settled"
                       : "Chained motion: one approval runs both, in this order"}</span>
                     <ol>
                       {chainCardSteps(aiMotionDisplay, servos, GripperWithTip).map((Step) => <li key={Step}>{Step}</li>)}
@@ -8558,6 +9616,8 @@ function App() {
               )}
             </div>
 
+            {/* The AI's reasoning for the current task, live, scrollable (components/AiReasoningLog.tsx). */}
+            <AiReasoningLog Mode={ControlMode} />
             {/* The reply, unless it only repeats the action line Clancy's card shows. */}
             {aiLastReply && <AiReply Text={aiLastReply} />}
           </DashboardSection>
@@ -8811,6 +9871,16 @@ function App() {
                   Open the bottle</button>
               </div>
             </div>}
+            {WaveDemo && <div className="bottle-demo-strip" role="group" aria-label="Wave" data-state={WaveDemo.State}>
+              <span role="status" aria-live="polite"><b>Wave</b> {WaveDemoLine(WaveDemo)}</span>
+              <div className="button-grid">
+                <button type="button" className="action-button" aria-pressed={WaveDemo.Busy}
+                  disabled={!WaveDemo.Busy && (WaveDemo.Needs.length > 0 || GuideActive)}
+                  onClick={() => { if (WaveDemo.Busy) { if (sendCommand({ type: "wave_demo", action: "finish" })) pushLog("info", "Wave: finishing, back to the start"); } else SendWaveDemo(true); }}
+                  data-tip={WaveDemo.Needs.length ? `Not ready: ${WaveDemo.Needs.join("; ")}` : `${WaveDemo.Arms.length > 1 ? "Both arms raise a hand, open it, wave three times a half-beat apart" : `The ${WaveDemo.Arms[0] ?? "arm"} raises its hand, opens it, waves three times`}, say hi with the jaws, and keep waving until you press this again, then go back where they started. Every move is checked; Stop and hold ends it at once.`}>
+                  {WaveDemo.Busy ? "Stop waving" : "Wave"}</button>
+              </div>
+            </div>}
             {GuideStrip && <div className={`protection-status hand-guide-status ${GuideStrip.Tone}`} role="status" aria-live="polite">
               <Hand size={15} /><div><strong>{GuideStrip.Title}</strong><small>{GuideStrip.Detail}</small></div></div>}
             <MotionThrottle Percent={MotionSpeedPercent} OnChange={ChangeMotionSpeed}
@@ -8828,7 +9898,7 @@ function App() {
                 <span>Send</span><i className="hud-code" aria-hidden="true" data-code="EXEC" />
               </button>
               <button className={`action-button ${CoastDrops ? "danger" : ""}`} onClick={toggleTorque} disabled={Boolean(ScopeHoldBlock) || Boolean(MoveOfflineReason)}
-                data-move-button="" aria-label={CoastDrops ? "Coast" : undefined} data-tip={MoveOfflineReason ?? ScopeHoldBlock ?? CoastDrops?.Title ?? (!TwoArms ? (torque ? "Turns torque off on every joint so the arm can be moved by hand. Unsupported, it drops: hold it first."
+                data-move-button="" data-lite-keep="" aria-label={CoastDrops ? "Coast" : undefined} data-tip={MoveOfflineReason ?? ScopeHoldBlock ?? CoastDrops?.Title ?? (!TwoArms ? (torque ? "Turns torque off on every joint so the arm can be moved by hand. Unsupported, it drops: hold it first."
                   : "Turns torque on so every joint holds where it is. Send needs it on.")
                   : ScopeHolding ? `Turns torque off on every joint of ${ScopeName} so ${MotionScope === "both" ? "they" : "it"} can be moved by hand. Unsupported, ${MotionScope === "both" ? "they drop" : "it drops"}: hold ${MotionScope === "both" ? "them" : "it"} first.`
                   : `Turns torque on so every joint of ${ScopeName} holds where it is. Send needs it on.`)}>

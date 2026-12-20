@@ -48,17 +48,21 @@ import SelfCalClicks
 import object_locator
 import DepthGeometry
 import OrbbecCamera
+import WristCamera
 import SessionLog
 import DiskSpace
 import DatasetBridge
 import SpatialGrounding
 import CadKinematics as Cad
 import TwoArmMotion
+import DualRoute
 import ArmSurface
 import PeerCoast
 import BottleDemo
 import MountCalibration
 import BottleDemoRun
+import WaveDemo
+import RouteRunner
 import SkillPolicy
 import SkillPlanner
 import SkillRunner
@@ -94,6 +98,7 @@ from feetech_simple import (
     NORMAL_GOAL_SPEED,
     OperatingMode,
     PortLostError,
+    TUNING_RANGES,
 )
 
 
@@ -107,7 +112,8 @@ class RoutinePollFilter(logging.Filter):
     """Keeps uvicorn's access log to what happened (2026-10-07 audit 2 M4: 337 MB of api-output.log in 26 h): the
     camera frame and status polls of the live view and the session recorder, some twenty a second, and /health are
     left out. Every other request is logged as before; the launchers also cap the log (LogRotation.py)."""
-    Paths = frozenset({"/depthcam/frame.jpg", "/depthcam/overlay.png", "/depthcam/status", "/depthcam/depth-at", "/health"})
+    Paths = frozenset({"/depthcam/frame.jpg", "/depthcam/overlay.png", "/depthcam/status", "/depthcam/depth-at", "/health",
+                       "/wristcam/frame.jpg", "/wristcam/status"})
 
     def filter(Self, record: logging.LogRecord) -> bool:  # logging's own name and argument
         # uvicorn's access record: (client, method, path with query, HTTP version, status).
@@ -327,6 +333,38 @@ SpeedControlVersion = "throttle-v2"
 # so a waypoint with the full reach (AssignFullReach) is flown faster though one further on has less room.
 # v6: no cap on the distance to the current waypoint (ROUTE_RUN_AHEAD_RAW), and the run reach (AssignRunReach).
 RouteExecutorVersion = "synchronized-v6"
+# How the arm joints fly a route (Cad/MotionSpeed.md, "Stream flight", 2026-12-04; Aaran: "the actual motions are too
+# slow and wobbly"). "velocity": the host's 30 Hz loop drives each joint in velocity mode (above). Its braking model has
+# to allow 0.18 s of host latency at every waypoint, so on the arm (route_timing 2026-12-03/04, 260 routes at 100%) the
+# lead joint averaged 12% of its ceiling and its command sawed between about 100 and 450 steps/s at every stage.
+# "stream": the arm joints stay in position mode and each is given, as its Goal_Position, the farthest point of its
+# checked room on the current stage (RouteStreamGoal: its waypoint, plus the waypoint reach where it carries on), with the
+# synchronized speed as its profile Goal_Speed. The servo's own profile (the Acceleration register) brakes it onto that
+# goal at its 1 kHz loop, so no host latency enters where it stops; the stage structure, the fly-by rule, the route monitor
+# (CheckMotionRoute), protection and every stop are unchanged. The gripper, contact advances and calibration routes always
+# fly "velocity", and so does a route on which a joint's goals would cross the encoder's 0/4095 wrap.
+RouteFlights = ("velocity", "stream")
+# The tuning a route flies with (set_motion_tuning, for the arm tests in MotionTuningTest.py; kept in memory only, so a
+# bridge restart is back to these). flight: "velocity". The arm test of 2026-12-04 (MotionTuningTest, right arm, 32 legs
+# each) flew "stream" 28% faster (mean leg 1.17 -> 0.84 s, worst overshoot 4 -> 3 steps, reversals 4 -> 2), but a loaded
+# elbow that rests on its position hold more than settle_band_raw off its target is never pushed in (velocity flight's
+# hold re-arms do that), so the route waits out its settle time and protection coasts the arm: twice that day (elbow 21
+# and 27 steps off). Such a joint now finishes in velocity flight's hold chase (_send_stream_locked, StreamStallSteps);
+# stream stays opt-in until an arm test confirms that. acceleration: the stream's Acceleration register (100 steps/s^2
+# each; the driver caps it at HARD_ACCELERATION, 51). braking/latency_s/overshoot: the stream's own speed bound toward
+# its goal (RouteBrakingSpeed with these), for smoothness: the servo's profile does the stopping. settle_band_raw /
+# settle_still_s: at the route end a streamed joint at rest this long within this band of its target has arrived (its
+# servo's position hold keeps it; a joint the load holds off by more than the 12-step tolerance used to wait out the
+# hold re-arms).
+MotionTuningDefaults = {"flight": "velocity", "acceleration": 51, "braking": 2500.0, "latency_s": 0.07, "overshoot": 1.0,
+                        "settle_band_raw": 16, "settle_still_s": 0.15}
+MotionTuningRanges = {"acceleration": (5, 51), "braking": (300.0, 6000.0), "latency_s": (0.0, 0.3), "overshoot": (1.0, 2.5),
+                      "settle_band_raw": (0, 24), "settle_still_s": (0.05, 1.0)}
+# A streamed joint counts at rest while it reads within this many steps of where it came to rest.
+StreamRestRaw = 2
+# A streamed joint at rest at the route end is stalled (its load holds it there) once its profile speed would have
+# carried it this many steps in the time it has been at rest: one held back to 1 step/s is waiting, not stalled.
+StreamStallSteps = 4 * StreamRestRaw
 # Closed-loop hold only auto-corrects modest drift on its own. Beyond ~45 deg
 # something is very wrong (clamp snap, slipped coupling, stale target), so
 # latch a fault for a human instead of driving full span unattended.
@@ -341,6 +379,13 @@ HOLD_REARM_MAX_ERROR_RAW = 512
 # unsupervised for longer than a frame, or something moved it, and the arm coasts as before. It is also the waypoint
 # reach (BasketCollision.WaypointReachRaw), the overshoot the planner already certifies around a waypoint flown past.
 ROUTE_EXIT_HOLD_MARGIN_RAW = 32
+# THE SQUEEZE (2026-12-04, Aaran: "it was literally fully wrapped around the cup like 2 times"): on a gripper-only route
+# (no arm joint commanded) the jaws closing on an object push the arm back through it; the crushed cup pushed the
+# shoulder pan 20-22 steps (Q10 00:06:30, Q12 00:10:00, Q13 00:12:36) and the route monitor stopped the close as "left
+# the checked basket route". Up to this far from where the route started, an arm joint's new place is taken as the
+# route's (the hold re-anchors there and stops pushing back into the object); farther, or on any route that moves an
+# arm joint, the monitor is unchanged.
+GRIPPER_SQUEEZE_DRIFT_RAW = 40
 # The hold before the route is planned again, then how long the arm may take to come to rest (every joint within
 # ROUTE_EXIT_STILL_RAW steps over ROUTE_EXIT_STILL_S); it is not planned from a pose it is still leaving.
 ROUTE_EXIT_HOLD_S = 0.5
@@ -378,6 +423,98 @@ HoldSettleEventWindowS = 60.0
 # Reported in /health and the state, so a bridge still chasing a springing joint can be told apart.
 # v2 (2026-11-18): the gripper held open of a closing hold point settles too (GRIPPER_SETTLED_BAND_RAW).
 HoldSettleVersion = "hold-settle-v2"
+# GRAVITY FEEDFORWARD + HOLD INTEGRAL (2026-12-16, Aaran ~21:50 local: "build feedfordaid plus I", after "can you make the
+# arm stop jittering"). Test Record 2 (05:16:30-05:16:51 UTC): after each stop the lift and elbow sagged 13-17 steps off
+# their targets on their servos' P-only position hold (no I term, see above), past SLIDER_GOAL_TOLERANCE_RAW, and every
+# hold re-arm that chased them back was a visible lurch over the cube.
+# GravityFeedforward: a joint parked at its target (_stop_slider_velocity_locked) gets its Goal_Position past the target
+# by the sag its gravity torque predicts at the goal pose (GravityTorques, GravityPointMasses, plus GravityHeldKg at the
+# tool while the jaws hold something), so it rests on the target instead of below it.
+# HoldIntegral: a holding arm joint parked that way that rests HoldIntegralMinErrorRaw or more off its target has its goal
+# offset stepped HoldIntegralStepRaw toward it every HoldIntegralPeriodS, the whole offset kept within HoldOffsetLimitRaw;
+# while it rests within HOLD_SETTLED_BAND_RAW the integral owns it: no hold re-arm, and a route counts it arrived. A new
+# target restarts the integral at 0. Never the gripper, never during a calibration or hand guiding.
+# Everything that judges a joint (reached, the stall trip, the hold drift fault, route exit, the UI) still compares its
+# present position with its TRUE target (target_raw); only the Goal_Position register carries the offset.
+# Each flag off restores the behaviour before them exactly.
+GravityFeedforward = True
+HoldIntegral = True
+# gravity-ff-v3 (ParkGoalOffset): a park on its target holds where the joint stopped (within the tolerance) plus the
+# feedforward, and the integral walks it in, instead of jumping there (Aaran's "one singular jerk"). Off: v2's park.
+ParkWhereStopped = True
+# Reported in /health and the state, so a bridge that offsets its hold goals can be told apart.
+GravityFfVersion = "gravity-ff-v3"
+# TUNABLE: the arm's point masses (kg, centre in cm in the link's own frame, CadKinematics.Forward's Links; the link
+# "tool" is the tool point, gripper_frame_link). Aaran (2026-12-16 ~21:50, verbatim): "Just estimate the weight of each link
+# and stuff. I'm like 80% sure I most likely use gyroid 15% on PLA Plus for all the plastic." A printed part (each CAD
+# visual in AI Controlled WebApp/public/Cad/SO101Parts.glb) is PLA+ 1.24 g/cm3, a 1 mm shell over its surface plus 15 % of
+# the volume inside, at its mesh's centroid; each servo is an STS3215, 55 g, at its own mesh's centroid. The soft fingers
+# and tape, and the C920 wrist camera without its stand, are rough guesses (ASSUMED, not weighed). The per-joint K below
+# absorbs a common scale error; these set the shape across poses. Only the links the pitch joints carry are listed.
+GravityPointMasses = {
+    "upper_arm_link": (("upper arm (printed)", 0.0513, (-6.06, 0.04, 1.82)),
+                       ("elbow_flex servo", 0.055, (-11.26, -1.52, 1.86))),
+    "lower_arm_link": (("lower arm (printed)", 0.0412, (-5.62, -0.03, 1.79)),
+                       ("lower arm wrist mount (printed)", 0.0133, (-10.47, 0.43, 1.81)),
+                       ("wrist_flex servo", 0.055, (-12.21, 0.52, 1.86))),
+    "wrist_link": (("wrist (printed)", 0.025, (-0.04, -2.71, 1.99)),
+                   ("wrist_roll servo", 0.055, (0.0, -4.28, 3.11))),
+    "gripper_link": (("gripper body and fixed jaw (printed)", 0.0489, (-1.74, 0.01, -3.91)),
+                     ("gripper servo", 0.055, (0.74, 0.02, -2.34)),
+                     # Aaran (~22:20 local, verbatim): "The camera's center mass is at the start of where the TPU grippers
+                     # are mounted, between the middle of those." The midpoint of the two soft fingers' root centres
+                     # (Cad/PrepareSoftGripper.py Design: fixed root (-28, 52) mm, moving root (27, 60) mm turned to the
+                     # jaw's mid opening, 54 deg URDF), in this frame through the URDF's wrist_roll_follower visual.
+                     ("C920 wrist camera, no stand (mass ASSUMED)", 0.100, (1.25, -0.01, -4.5))),
+    "moving_jaw_so101_v1_link": (("moving jaw (printed)", 0.0318, (0.63, -3.95, 1.9)),),
+    "tool": (("soft fingers and tape (ASSUMED)", 0.010, (0.0, 0.0, 0.0)),),
+}
+GravityJointLinks = {
+    "shoulder_lift": ("upper_arm_link", "lower_arm_link", "wrist_link", "gripper_link", "moving_jaw_so101_v1_link", "tool"),
+    "elbow_flex": ("lower_arm_link", "wrist_link", "gripper_link", "moving_jaw_so101_v1_link", "tool"),
+    "wrist_flex": ("wrist_link", "gripper_link", "moving_jaw_so101_v1_link", "tool"),
+}
+# TUNABLE: what the jaws are assumed to hold while GraspHold (a constant: the item's weight is not measured).
+GravityHeldKg = 0.03
+# TUNABLE: sag in IK degrees per N cm of gravity torque in the IK angle's direction (GravityPointMasses), least squares
+# through the origin over 2533 recorded rests since 2026-11-07 (training/FitGravitySag.py, 2026-12-16 22:25 local, the C920
+# at the soft fingers' roots). Residual rms, raw steps, before -> after: lift 9.69 -> 6.69 (n 848; its hold_rearm rests
+# 13.70 -> 6.90 mean), elbow 9.04 -> 7.16 (n 840; 13.60 -> 9.74), wrist 5.77 -> 5.74 (n 845: no gain, about 1 step of
+# feedforward at most). Fit on dates before 2026-12-10 alone: 0.00660, 0.00744, 0.00159; held out from 2026-12-10, lift
+# 10.04 -> 6.88, elbow 9.55 -> 7.62.
+GravitySagDegPerNcm = {"shoulder_lift": 0.007006, "elbow_flex": 0.007578, "wrist_flex": 0.002225}
+# TUNABLE: the hold integral's dead band, step and period (raw steps, s), and the whole offset's cap.
+# v2 (2026-12-16, Test Record 5): a joint resting within SLIDER_GOAL_TOLERANCE_RAW that does not follow its goal (the lift
+# held +3 and +7 steps off by friction while its goal wound 22-24 steps further and its load climbed 208 -> 304) stops
+# winding after HoldIntegralStallSteps steps without coming 1 step closer, unwinds to the offset it last moved with, and
+# stays there until its rest error changes by HoldIntegralWakeRaw. Past the tolerance it winds on to the cap, as in v1.
+HoldIntegralMinErrorRaw = 5
+HoldIntegralStepRaw = 2
+# v3: every 0.25 s (was 0.5): a park now holds where the joint stopped, up to the 12-step tolerance short of its target,
+# and the integral walks it the rest of the way in (8 steps/s).
+HoldIntegralPeriodS = 0.25
+HoldIntegralStallSteps = 3
+HoldIntegralWakeRaw = 3
+# Within StatusCorruptHoldDriftRaw (30, below): a goal register this far from the joint still reads as its own hold to the
+# torque re-assert checks.
+HoldOffsetLimitRaw = 30
+
+
+def GravityTorques(Geometry: dict, Angles: dict[str, float], HeldKg: float = 0.0) -> dict[str, float]:
+    """Gravity's torque (N cm) on each pitch joint (GravityJointLinks) at Angles (IK degrees), signed in the direction its
+    IK angle rises: every point mass it carries (GravityPointMasses), HeldKg at the tool point (gripper_frame_link)."""
+    Links, Frames = Cad.Forward(Geometry, Angles)
+    Links = dict(Links, tool=Links[Cad.Model["ToolLink"]])
+    Directions = Geometry["CadAlignment"]["Direction"]
+    Torques = {}
+    for Joint, Carried in GravityJointLinks.items():
+        Axis, Origin = Frames[Joint][:3, 2], Frames[Joint][:3, 3]
+        Weights = [(Kg, Links[Link] @ np.array([*Centre, 1.0])) for Link in Carried for _, Kg, Centre in GravityPointMasses[Link]]
+        if HeldKg > 0:
+            Weights.append((HeldKg, Links["tool"][:, 3]))
+        Torque = sum(float(np.dot(np.cross(Where[:3] - Origin, (0.0, 0.0, -9.81 * Kg)), Axis)) for Kg, Where in Weights)
+        Torques[Joint] = Torque / Directions[Joint]  # URDF angle = reference + Direction * IK angle
+    return Torques
 # v2-confirmed (2026-10-12): a protection reading acts only once it persists. One missed temperature reply, or one status
 # reply reading torque off, a fault bit or telemetry no servo can report, coasted a healthy arm (16:17:25, 16:32:43);
 # each is now read again first, and the tolerated ones go to bridge_events.jsonl as protection_glitch (MotorProtection.md).
@@ -405,6 +542,23 @@ ProtectionRearmTemperatureC = 55
 # then 20 % output) and overcurrent (2.0 A for 2 s, torque off) act on a hard stall about 2 s in either way, and the
 # 60 C limit is polled throughout; see MotorProtection.md, Confirmed readings.
 ProtectionStallSeconds = 3.0
+# RISK-SCALED PROTECTION (Aaran 2026-12-14: with no pre-emptive contact refusals, "if that risk score is decently high, make
+# it more likely to hit emergency stop once the motor is detected fault"): while a CLANCY QUICK route leg whose contact
+# risk is RouteRunner.RiskSensitiveAt or more runs (self.RouteContactRisk), an arm joint (not the gripper: its grasp stall
+# is a grasp) with no progress for RiskStallSeconds while still more than RiskStallMinRaw steps short of its target trips
+# the same protection (coast) the 3 s stall does. ContactStop's figures: no free route went 0.66 s without that progress
+# while more than 40 steps short; nearer the end (stiction while settling) is left to the normal 3 s rule.
+RiskStallSeconds = 1.0
+RiskStallMinRaw = 40
+# An arm joint this close to its target never counts as stalled (the gripper keeps its own 30-step rule): live 2026-12-16
+# 05:07:05 the shoulder lift, lifting a held paper ball at far reach on the ~9 V supply, sagged 34 steps short of its target
+# and the 3 s stall trip coasted the arm ("it may be physically blocked"; Aaran: there was no actual fault). The servo's own
+# position hold keeps pulling it there; overload, temperature and lost feedback still trip as before, and a joint blocked
+# farther out still trips.
+StallNearRaw = 80
+# JAWS WHILE MOVING (BlendGripper): the share of a route's last stage the jaws open over (a release), or of its first stage
+# they close over (the way back after one).
+GRIPPER_BLEND_FRACTION = 0.4
 # Present_Temperature polls of one joint that may fail in a row before protection trips, while its position still reads:
 # 2 at the 0.25 s poll is at most about 0.5 s without a temperature, which takes minutes to change. A joint whose
 # position fails too trips at once, as before.
@@ -427,6 +581,10 @@ ProtectionTemperatureAgreeC = 3
 # real over-voltage, latched like any fault bit once the re-read confirms it (until review round 1 it read as corrupted
 # and, with the joints holding, never latched).
 ServoLoadMaximum = 1000
+# The gripper's Present_Load, read about this often while torque is on (SampleGripperLoad): a hint for the model whether
+# the jaws hold something (Aaran 2026-12-04: "use pressure sensing on the gripper ... to give a data point on whether it
+# is likely holding something"). Never a gate on any motion.
+GRIPPER_LOAD_EVERY_S = 0.25
 ServoVoltageRangeDv = (60, 140)
 ServoHotC = 85
 # Corrupted status replies come in streaks per joint (CorruptStatusPersists): frames whose readings include a corrupted
@@ -736,8 +894,9 @@ def RouteNote(Route) -> str:
 
 
 def TaskUnderWay() -> bool:
-    """The bottle demo or a skill run is under way (each drives both arms: neither may coast for the other then)."""
-    return any(Runner is not None and Runner.Busy() for Runner in (globals().get("DemoRunner"), globals().get("SkillRun")))
+    """The bottle demo, the wave or a skill run is under way (each drives both arms: neither may coast for the other then)."""
+    return any(Runner is not None and Runner.Busy()
+               for Runner in (globals().get("DemoRunner"), globals().get("WaveRunner"), globals().get("SkillRun")))
 
 
 # Motion faults, protection trips and motion aborts, one JSON line each in
@@ -922,6 +1081,26 @@ class ServoRuntime:
     ParkedAt: float | None = None
     ParkGoalRaw: int | None = None
     ParkGoalSpeed: int | None = None
+    # Stream flight (RouteFlight "stream", _send_stream_locked): the goal (turns included) and profile Goal_Speed last
+    # written while it flies a route in position mode (None: not streaming), and where it last came to rest (raw, since).
+    StreamGoalHw: int | None = None
+    StreamSpeed: int = 0
+    StreamRest: tuple | None = None
+    # Its hold goal's offset from its target (GravityFeedforward, HoldIntegral): the target it was written for (None: its
+    # Goal_Position register is not target + offset, and the integral leaves it alone), the feedforward and integral parts,
+    # the goal register so written (turns included) and when the integral last stepped (time.monotonic()).
+    HoldOffsetTarget: int | None = None
+    HoldFfRaw: int = 0
+    HoldIntegralRaw: int = 0
+    HoldGoalHw: int | None = None
+    HoldIntegralAt: float = 0.0
+    # The integral's anti-windup (gravity-ff-v2): its rest error at its last step, steps since it last came closer, the
+    # offset it last moved with, and the rest error it froze at (None: not frozen).
+    HoldIntegralLastError: int | None = None
+    HoldIntegralStalls: int = 0
+    HoldMovedOffsetRaw: int = 0
+    HoldIntegralFrozen: int | None = None
+    HoldIntegralNoted: bool = False  # its hold_integral record written since its last park
 
 
 @dataclass
@@ -1107,6 +1286,9 @@ class BridgeController:
         self.GraspSqueezeRaw = GRIPPER_GRASP_SQUEEZE_RAW
         self.SqueezeSince: float | None = None
         self.LoadWatch: dict[str, int] | None = None
+        # The gripper's last Present_Load reading (SampleGripperLoad), or None before one; when it was last read (monotonic).
+        self.GripperLoad: dict[str, Any] | None = None
+        self.GripperLoadAt = 0.0
         self.DemoSolids: list[dict[str, Any]] = []
         self.DemoCarried: dict[str, Any] | None = None
         self.DemoPeerTolerance: dict[str, int] | None = None
@@ -1210,6 +1392,12 @@ class BridgeController:
         self.MotionTimeoutMs = 12000
         self.MotionStartedAt = 0.0
         self.MotionSpeedPercent = DefaultMotionSpeedPercent
+        # How routes fly (RouteFlights, set_motion_tuning): in memory only, so a restart is back to the defaults.
+        self.MotionTuning = dict(MotionTuningDefaults)
+        self.LastRouteFlight = None  # the flight the last route started with (RouteFlightFor)
+        # Servo registers changed for tuning (set_servo_tuning, RAM only): joint -> register -> its value before.
+        self.ServoTuningOriginals: dict[str, dict[str, int]] = {}
+        self.ServoTuningNow: dict[str, dict[str, int]] = {}
         self.MotionRoute = None
         # A route stopped holding after a joint left its checked route by a little (HoldRouteExit), until it is planned
         # again from where the arm holds and carried on (ResumeRoute), or None. RouteResumeThreaded: ResumeRoute runs on
@@ -1561,6 +1749,13 @@ class BridgeController:
         Frame = WorkspaceFrame()
         if self.Mount:
             Frame.setdefault("RobotFrame", {})["ControlledArm"] = self.Mount
+        if getattr(self, "RouteIgnoresBasket", False):
+            Frame["NoBasket"] = True  # CLANCY QUICK /run_route moves only (RouteRunner.Basket)
+        if getattr(self, "RouteContactAdvisory", False) or (not RouteRunner.ContactRefusals and not getattr(self, "ScoringFullWorld", False)):
+            # No pre-emptive contact refusals anywhere while RouteRunner.ContactRefusals is False (Aaran 2026-12-16:
+            # Home was refused "moving jaw could contact the basket" and left the arm over the cube): every move,
+            # Home included, goes; /run_route still scores the risk. Joint limits and servo protection still apply.
+            Frame["NoContact"] = True
         return Frame
 
     def Label(self) -> str:
@@ -1829,8 +2024,11 @@ class BridgeController:
         Moving = {Id: Pose for Id, Pose in Peers.items() if Pose.get("Reservation")} if self.Concurrent() else {}
         Near: dict[str, str] = {}
         for Id, Pose in Moving.items():
+            # PeerClashBudget: a two-arm route's lockstep leg (DualRoute.py: two hands on one item, the arms close by
+            # design) spends fewer subdivisions on certifying them apart; everything else the full ClashBudget.
             Reason, Close = TwoArmMotion.RouteMeeting(self.arm_geometry, Mine, self.MountSide(), Pose["Geometry"],
-                                                      Pose["Reservation"], Pose["Side"], Pose["Label"])
+                                                      Pose["Reservation"], Pose["Side"], Pose["Label"],
+                                                      Budget=getattr(self, "PeerClashBudget", None) or TwoArmMotion.ClashBudget)
             if Reason:
                 return (f"Cannot move the {self.Label()} now: its route could meet the {Pose['Label']}'s, which is moving "
                         f"({Reason}). Wait for the {Pose['Label']} to stop, then try again. No motion sent.")
@@ -1940,6 +2138,9 @@ class BridgeController:
             return "it has a fault or a trip to acknowledge"
         if self.servos[GRIPPER_NAME].GraspHold or self.SqueezeSince is not None:
             return "it is holding an object"
+        if getattr(self, "NoPeerCoast", None):
+            # CLANCY DUAL (RouteRunner.KeepPeersHolding): in a two-arm task the standing arm holds a bag down or the item.
+            return "it holds for a two-arm task"
         if TaskUnderWay():
             return "a task is under way (the bottle demo or a skill run)"
         if not self.ZeroPoseRecorded():
@@ -2258,7 +2459,11 @@ class BridgeController:
         GRIPPER_SETTLED_BAND_RAW (GripperHeldOpen: the pads or an object between the jaws; its position hold presses on);
         held closed of it, or further out, it chases its target as before. Never during a calibration, whose poses are
         measured."""
-        if self.CalibrationActive or Servo.command_raw is not None or self.HoldRearmsAt(Servo) < HOLD_SETTLE_REARMS:
+        if self.CalibrationActive or Servo.command_raw is not None:
+            return False
+        if self.HoldIntegralOwns(Servo):
+            return True  # its integral brings it in (HoldIntegral): no re-arm, and a route counts it arrived
+        if self.HoldRearmsAt(Servo) < HOLD_SETTLE_REARMS:
             return False
         if Servo.name == GRIPPER_NAME:
             return self.GripperHeldOpen(Servo)
@@ -2271,7 +2476,162 @@ class BridgeController:
         Open = (Servo.present_raw - Servo.target_raw) * (-1 if Servo.arc_inverted else 1)
         return 0 < Open <= GRIPPER_SETTLED_BAND_RAW
 
-    def NoteHoldSettle(self, Servo: ServoRuntime, Kind: str, Reason: str, Error: float) -> None:
+    def HoldOffsetApplies(self, Servo: ServoRuntime) -> bool:
+        """Whether Servo's hold goal may carry an offset (GravityFeedforward, HoldIntegral): an arm joint, flags on, no
+        calibration (its poses are measured) and no hand guiding."""
+        return ((GravityFeedforward or HoldIntegral) and Servo.name != GRIPPER_NAME and not self.CalibrationActive
+                and self.HandGuide is None)
+
+    def HoldFeedforwardRaw(self, Servo: ServoRuntime) -> int:
+        """The raw offset that aims Servo's hold goal past its target against the sag its gravity torque predicts at the
+        goal pose (every joint at its target_raw; GravityHeldKg at the tool while the gripper's GraspHold), 0 when off."""
+        if not GravityFeedforward or Servo.name not in GravitySagDegPerNcm:
+            return 0
+        try:
+            Angles = {Name: self._ik_angle_from_raw(Each, Each.target_raw) for Name, Each in self.servos.items()}
+            Held = GravityHeldKg if self.servos[GRIPPER_NAME].GraspHold else 0.0
+            Torque = GravityTorques(self.arm_geometry, Angles, Held)[Servo.name]
+        except (KeyError, TypeError, ValueError):
+            return 0  # no geometry to model it with: the hold as before
+        Degrees = -GravitySagDegPerNcm[Servo.name] * Torque
+        RawPerDegree = RESOLUTION / 360.0 * self._servo_sign(Servo.name) * (-1 if Servo.arc_inverted else 1)
+        return round(Degrees * RawPerDegree)
+
+    def ParkGoalOffset(self, Servo: ServoRuntime, Target: int, AtTarget: bool) -> int:
+        """The raw offset Servo's park writes into its Goal_Position on top of its hold point Target (the true target, which
+        stays its target_raw): the gravity feedforward at a park on its target (AtTarget), plus the integral it built at
+        this same target; none holding where it is. 0 with both flags off."""
+        if not self.HoldOffsetApplies(Servo):
+            Servo.HoldOffsetTarget, Servo.HoldFfRaw, Servo.HoldIntegralRaw = None, 0, 0
+            return 0
+        Servo.HoldFfRaw = self.HoldFeedforwardRaw(Servo) if AtTarget else 0
+        if not AtTarget or Servo.HoldOffsetTarget != Target:
+            Servo.HoldIntegralRaw = 0
+            Stopped = (Servo.present_raw - Target + RESOLUTION // 2) % RESOLUTION - RESOLUTION // 2
+            Route = self.MotionRoute
+            # A velocity flight's last stop only: a streaming joint already sits in position mode on a goal near its target.
+            Last = Route is not None and Route["Index"] >= len(Route["Path"]) - 1 and Servo.StreamGoalHw is None
+            # Only a stop short of its target against gravity (the feedforward's side, or no feedforward): one on the sag
+            # side sags on past it anyway, and its goal on the target keeps that drop the smaller (06:36:48 UTC left reach:
+            # stopped +12, rested +19 on target - 8; where it stopped, it would rest about +31).
+            Against = Stopped * Servo.HoldFfRaw > 0 or (Servo.HoldFfRaw == 0)
+            if (AtTarget and HoldIntegral and ParkWhereStopped and Last and Against
+                    and abs(Stopped) <= SLIDER_GOAL_TOLERANCE_RAW):
+                # PARK WHERE IT STOPPED (gravity-ff-v3), at a route's last stage only (hold re-arms and stages the route
+                # flies on from park on the target as before): the velocity stop leaves a joint anywhere within the tolerance of
+                # its target, and a goal on the target itself made it jump there as the stiff velocity hold gave way to
+                # the position hold (2026-12-17 06:35:49 UTC forward reach: the lift stopped at 820 for 830, then dropped
+                # to 834 in one go; Aaran: "It's like one singular jerk and then it just stops moving"). Parked where it
+                # is, plus the feedforward, it stays put; the integral then walks it onto the target 2 steps at a time.
+                Servo.HoldIntegralRaw = Stopped
+        Servo.HoldOffsetTarget, Servo.HoldIntegralAt = Target, time.monotonic()
+        Offset = max(-HoldOffsetLimitRaw, min(HoldOffsetLimitRaw, Servo.HoldFfRaw + Servo.HoldIntegralRaw))
+        Servo.HoldIntegralLastError, Servo.HoldIntegralStalls, Servo.HoldIntegralFrozen = None, 0, None
+        Servo.HoldIntegralNoted = False
+        Room = self.RouteGoalRoom(Servo)
+        if Room is not None and Offset:
+            # On a route the goal stays inside the stage's checked box (what the stream goals keep to); the rest of the
+            # offset is left to the integral once the route is over.
+            Way = -1 if Servo.arc_inverted else 1
+            Track = self._slider_track_pos(Servo, Target)
+            Kept = round((max(Room[0], min(Room[1], Track + Way * Offset)) - Track) * Way)
+            Offset = Kept if Room[0] <= Track <= Room[1] and Kept * Offset >= 0 and abs(Kept) <= abs(Offset) else 0
+            Servo.HoldIntegralRaw = Offset - Servo.HoldFfRaw
+        Servo.HoldMovedOffsetRaw = Offset
+        return Offset
+
+    def RouteGoalRoom(self, Servo: ServoRuntime) -> tuple[float, float] | None:
+        """Servo's checked box on the running route's stage (track steps, as CheckMotionRoute builds it, the tracking
+        allowance left out), or None with no route."""
+        Route = self.MotionRoute
+        if Route is None or Servo.name not in Route.get("Start", {}):
+            return None
+        Reach, GoalReaches = self.RouteReachRaw(Route["Tight"], len(Route["Path"]), Route["Index"], Route["Displaced"],
+                                                Route.get("Arrive", ()), Route.get("Reach"))
+        Origin = self._slider_track_pos(Servo, Route["Start"][Servo.name])
+        Target = self._slider_track_pos(Servo, Route["Path"][Route["Index"]][Servo.name])
+        StartReach, GoalReach = Reach[Servo.name], GoalReaches.get(Servo.name, 0)
+        return ((Origin - StartReach, Target + GoalReach) if Target > Origin
+                else (Target - GoalReach, Origin + StartReach) if Target < Origin
+                else (Origin - StartReach, Origin + StartReach))
+
+    def HoldIntegralOwns(self, Servo: ServoRuntime) -> bool:
+        """Whether HoldIntegral keeps Servo's hold: parked by an offset park at its current target (HoldOffsetTarget),
+        not streaming or squeezing, and resting within HOLD_SETTLED_BAND_RAW of its true target."""
+        return (HoldIntegral and Servo.HoldOffsetTarget is not None and Servo.HoldOffsetTarget == Servo.target_raw
+                and Servo.command_raw is None and Servo.StreamGoalHw is None and not Servo.GraspHold
+                and self.HoldOffsetApplies(Servo) and abs(self._slider_track_error(Servo)) <= HOLD_SETTLED_BAND_RAW)
+
+    def StepHoldIntegral(self, Servo: ServoRuntime) -> None:
+        """One rate-limited step of the hold integral (HoldIntegral) for a joint it owns: resting HoldIntegralMinErrorRaw
+        or more off its true target, its goal register moves HoldIntegralStepRaw toward bringing it in, at most once in
+        HoldIntegralPeriodS, the whole offset within HoldOffsetLimitRaw. Anti-windup (v2): inside SLIDER_GOAL_TOLERANCE_RAW a
+        joint that has not come a step closer in HoldIntegralStallSteps steps is frozen there (hold_integral_frozen), its
+        offset unwound to the one it last moved with, until its rest error changes by HoldIntegralWakeRaw. Only a goal
+        register that still reads what the
+        offset park or the last step wrote is trimmed: anything else wrote it since (a torque re-assert at its present
+        position, connect), and the joint goes back to the hold's re-arms. Raises when the goal write fails."""
+        Error = (Servo.present_raw - Servo.target_raw + RESOLUTION // 2) % RESOLUTION - RESOLUTION // 2
+        Now = time.monotonic()
+        if Now - Servo.HoldIntegralAt < HoldIntegralPeriodS:
+            return
+        Offset = Servo.HoldFfRaw + Servo.HoldIntegralRaw
+        if Servo.HoldIntegralFrozen is not None and abs(Error - Servo.HoldIntegralFrozen) >= HoldIntegralWakeRaw:
+            # It moved since it froze (pushed, or slipped): the integral follows it again.
+            Servo.HoldIntegralFrozen, Servo.HoldIntegralStalls, Servo.HoldIntegralLastError = None, 0, None
+        if Servo.HoldIntegralFrozen is not None:
+            # Frozen inside the tolerance (anti-windup): back to the offset it last moved with, a step at a time.
+            if Offset == Servo.HoldMovedOffsetRaw:
+                return
+            Gap = Servo.HoldMovedOffsetRaw - Offset
+            New = Offset + max(-HoldIntegralStepRaw, min(HoldIntegralStepRaw, Gap))
+        else:
+            if abs(Error) < HoldIntegralMinErrorRaw:
+                Servo.HoldIntegralLastError, Servo.HoldIntegralStalls = Error, 0
+                return
+            Last = Servo.HoldIntegralLastError
+            Servo.HoldIntegralLastError = Error
+            if Last is not None and abs(Last) - abs(Error) >= 1:
+                Servo.HoldIntegralStalls, Servo.HoldMovedOffsetRaw = 0, Offset  # it follows: what moved it is kept
+            elif Last is not None:
+                Servo.HoldIntegralStalls += 1
+            if Servo.HoldIntegralStalls >= HoldIntegralStallSteps and abs(Error) <= SLIDER_GOAL_TOLERANCE_RAW:
+                # Inside the tolerance and not following its goal: friction holds it; more offset only adds load.
+                Servo.HoldIntegralFrozen = Error
+                Servo.HoldIntegralAt = Now
+                self.NoteHoldSettle(Servo, "hold_integral_frozen", f"{Servo.name} rests {Error:+d} steps off its hold point "
+                                    f"and has not followed its goal for {Servo.HoldIntegralStalls} steps: its integral "
+                                    f"unwinds to {Servo.HoldMovedOffsetRaw:+d} and stops", abs(Error),
+                                    {"ff_raw": Servo.HoldFfRaw, "integral_raw": Servo.HoldIntegralRaw,
+                                     "moved_offset_raw": Servo.HoldMovedOffsetRaw})
+                return
+            New = max(-HoldOffsetLimitRaw, min(HoldOffsetLimitRaw, Offset + (-HoldIntegralStepRaw if Error > 0 else HoldIntegralStepRaw)))
+        Servo.HoldIntegralAt = Now
+        if New == Offset or Servo.HoldGoalHw is None:
+            return  # at its limit: its position hold keeps it where it rests, inside the band
+        if self.MotionRoute is None and not self.HoldReturnClear():
+            return  # a return that cannot be checked: no correction beyond the servo's own hold (as the re-arm)
+        try:
+            Goal = int(self.bus.read("Goal_Position", Servo.name, normalize=False, num_retry=0))
+        except Exception as Exc:
+            self.RaiseIfSerialLinkLost(Exc)
+            return  # unread: tried again next period
+        if self._circular_raw_distance(Goal, Servo.HoldGoalHw):
+            Servo.HoldOffsetTarget = None
+            return
+        GoalHw = Servo.HoldGoalHw + (New - Offset)
+        self.bus.write("Goal_Position", Servo.name, GoalHw, normalize=False, num_retry=0)
+        First, Servo.HoldIntegralNoted = not Servo.HoldIntegralNoted, True
+        Servo.HoldIntegralRaw = New - Servo.HoldFfRaw
+        Servo.HoldGoalHw = Servo.ParkGoalRaw = GoalHw
+        Servo.last_write_s = time.perf_counter()
+        if First:
+            self.NoteHoldSettle(Servo, "hold_integral", f"{Servo.name} rests {Error:+d} steps off its hold point: its hold "
+                                f"integral trims its goal ({Servo.HoldFfRaw:+d} gravity feedforward, "
+                                f"{Servo.HoldIntegralRaw:+d} integral)", abs(Error),
+                                {"ff_raw": Servo.HoldFfRaw, "integral_raw": Servo.HoldIntegralRaw, "goal_hw": GoalHw})
+
+    def NoteHoldSettle(self, Servo: ServoRuntime, Kind: str, Reason: str, Error: float, Extra: dict | None = None) -> None:
         """A diagnostic record of a hold re-arm or settle (hold_rearm, hold_settled in bridge_events.jsonl), at most
         HoldSettleEventsPerWindow per joint in HoldSettleEventWindowS; the ones left out are counted into the next one."""
         Now = time.monotonic()
@@ -2284,7 +2644,7 @@ class BridgeController:
         self.RecordBridgeEvent(Kind, Reason, Servo.name,
                                {"error_raw": round(Error), "rearms": Servo.HoldRearms, "rearm_limit": HOLD_SETTLE_REARMS,
                                 "band_raw": HOLD_SETTLED_BAND_RAW, "present_raw": Servo.present_raw,
-                                "target_raw": Servo.target_raw, "skipped": Skipped}, Diagnostic=True)
+                                "target_raw": Servo.target_raw, "skipped": Skipped, **(Extra or {})}, Diagnostic=True)
 
     def _slider_track_error(self, servo: ServoRuntime) -> float:
         if self._arc_span(servo) == 0:
@@ -2314,8 +2674,14 @@ class BridgeController:
             return 100
         if self.MotionRoute.get("Contact") is not None:
             return self.ContactSpeedPercent()
-        Cap = self.MotionRoute.get("SpeedCap")
-        return self.MotionSpeedPercent if Cap is None else min(self.MotionSpeedPercent, int(Cap))
+        return self.RouteSpeedPercent(self.MotionRoute.get("SpeedCap"), self.MotionRoute.get("SpeedBoost", 1))
+
+    def RouteSpeedPercent(self, Cap, Boost=1) -> int:
+        """A route's speed, percent: the throttle, at most its SpeedCap, times its SpeedBoost (the wave's swings only,
+        WaveDemo.SwingSpeedBoost: they scale with the throttle but run past it), never past 100%, which is each joint's
+        own ceiling (MotionSpeedCeilings). Every braking, lag and stall check runs at the speed this gives."""
+        Percent = self.MotionSpeedPercent if Cap is None else min(self.MotionSpeedPercent, int(Cap))
+        return min(100, round(Percent * Boost))
 
     def ContactSpeedPercent(self) -> int:
         """The speed a contact advance runs at (ContactStop.py): the throttle, at most ContactStop.SpeedPercent."""
@@ -3244,7 +3610,8 @@ class BridgeController:
             # A grasp can stop the jaws anywhere short of the target, a thin object only a few steps short.
             Grasp = Servo.command_raw is not None and self.GraspClosing(Servo)
             if Servo.command_raw is None or Error <= (self._slider_goal_tolerance_raw(Name) if Grasp
-                                                      else max(30, self._slider_goal_tolerance_raw(Name) * 2)):
+                                                      else max(30, self._slider_goal_tolerance_raw(Name) * 2)
+                                                      if Name == GRIPPER_NAME else max(StallNearRaw, self._slider_goal_tolerance_raw(Name) * 2)):
                 self.ProtectionProgress.pop(Name, None)
                 continue
             Previous = self.ProtectionProgress.get(Name)
@@ -3255,9 +3622,11 @@ class BridgeController:
             elif Grasp and Now - Previous[1] >= GRIPPER_GRASP_STALL_SECONDS:
                 if not self.HoldGrasp(Servo, Error, Now - Previous[1]):
                     return
-            elif Now - Previous[1] >= ProtectionStallSeconds:
-                Reason = (f"{Name} stalled: no progress toward its target for {ProtectionStallSeconds:g} seconds "
-                          f"(stopped at raw {Servo.present_raw}, target {Servo.target_raw}: it may be physically blocked)")
+            elif Now - Previous[1] >= self.StallTripSeconds(Name, Error):
+                Stall = self.StallTripSeconds(Name, Error)
+                Reason = (f"{Name} stalled: no progress toward its target for {Stall:g} seconds "
+                          + (f"(contact risk {self.RouteContactRisk:.2f} on this route leg) " if Stall < ProtectionStallSeconds else "")
+                          + f"(stopped at raw {Servo.present_raw}, target {Servo.target_raw}: it may be physically blocked)")
                 Details = {"error_raw": round(Error), "error_at_last_progress_raw": round(Previous[0]),
                            "stalled_s": round(Now - Previous[1], 3),
                            "present_raw": Servo.present_raw, "target_raw": Servo.target_raw}
@@ -3265,6 +3634,13 @@ class BridgeController:
                 self.TripProtection(Reason, Joint=Name, Details=dict(Details, cause="stall", acknowledge="required"))
                 self.NoteTripAcknowledgement()
                 return
+
+    def StallTripSeconds(self, Name: str, Error: float) -> float:
+        """How long a joint may make no progress before the stall trip (RISK-SCALED PROTECTION)."""
+        Risk = float(getattr(self, "RouteContactRisk", 0.0) or 0.0)
+        if Name != GRIPPER_NAME and Risk >= RouteRunner.RiskSensitiveAt and Error > RiskStallMinRaw:
+            return RiskStallSeconds
+        return ProtectionStallSeconds
 
     def GraspClosing(self, Servo: ServoRuntime) -> bool:
         """The gripper is closing on a route that moves nothing else from this stage on.
@@ -3462,6 +3838,30 @@ class BridgeController:
             if Magnitude <= ServoLoadMaximum:
                 Watch[Name] = max(Watch[Name], Magnitude)
 
+    def SampleGripperLoad(self) -> None:
+        """The gripper's Present_Load every GRIPPER_LOAD_EVERY_S with torque on, with the lock: its magnitude in percent of
+        the servo's maximum (0.1% steps, sign in bit 10), where the jaws were and whether the grasp hold is on. Only
+        reported (state "gripper_load"): a reading that fails or is out of range is skipped, the next one replaces it."""
+        if self.bus is None or not self.torque_enabled:
+            return
+        Now = time.monotonic()
+        if Now - self.GripperLoadAt < GRIPPER_LOAD_EVERY_S:
+            return
+        self.GripperLoadAt = Now
+        try:
+            Raw = int(self.bus.read("Present_Load", GRIPPER_NAME, normalize=False, num_retry=0))
+        except Exception as Exc:
+            self.RaiseIfSerialLinkLost(Exc)
+            return
+        if not 0 <= Raw < 2048:
+            return
+        Magnitude = Raw & 0x3FF if Raw >= 1024 else Raw
+        if Magnitude > ServoLoadMaximum:
+            return
+        Servo = self.servos[GRIPPER_NAME]
+        self.GripperLoad = {"percent": round(Magnitude / 10, 1), "raw": Raw, "present_raw": Servo.present_raw,
+                            "target_raw": Servo.target_raw, "grasp_hold": bool(Servo.GraspHold), "at_s": round(time.time(), 2)}
+
     def PlanWaypointRoute(self, Waypoints: list[dict[str, int]]):
         """A route through given joint goals (raw; a joint a goal leaves out stays where it is), in order, each leg
         straight in joint space: the bottle demo's moves near the bottle (in along the fingers, up off the desk, the twist
@@ -3476,6 +3876,47 @@ class BridgeController:
             [self._ik_angle_from_raw(Servo, Servo.present_raw) for Servo in self.servos.values()]))
         self.CertifyRoutePath(Path, Relief)
         return self.AssignRouteReach(Path)
+
+    def BlendGripper(self, Path, Raw: int, AtEnd: bool, Fraction: float = None):
+        """JAWS WHILE MOVING (Aaran 2026-12-15: open jaws left over the basket hit its inside wall on the way back): a
+        planned route (a RoutePath from where the arm stands) with the gripper moved to Raw during the arm's motion
+        instead of as a stop of its own. AtEnd: the jaws open over the last Fraction of the final stage (a release
+        into the drop); otherwise they move over the first Fraction of the first stage and stay there (closed early on
+        the way back). A waypoint is put on the stage's own straight joint-space line where the jaws start (AtEnd) or
+        finish moving, tight (every joint arrives there, no reach). The new route is certified stage by stage again.
+        Raises ValueError as PlanWaypointRoute does."""
+        Fraction = GRIPPER_BLEND_FRACTION if Fraction is None else Fraction
+        Current = {Name: Servo.present_raw for Name, Servo in self.servos.items()}
+        Points = [dict(Point) for Point in Path]
+        if not Points:
+            raise ValueError("No waypoints: nothing to move")
+        End = len(Points) - 1
+        Before, After = (Points[End - 1] if End else Current, Points[End]) if AtEnd else (Current, Points[0])
+        Share = 1.0 - Fraction if AtEnd else Fraction
+        Split = {}
+        for Name, Servo in self.servos.items():
+            A, B = self._ik_angle_from_raw(Servo, Before[Name]), self._ik_angle_from_raw(Servo, After[Name])
+            Split[Name] = Before[Name] if A == B else self._ik_raw_from_angle(Servo, A + (B - A) * Share)
+        Shift = lambda Indices, At: {Index + (Index >= At) for Index in Indices}
+        if AtEnd:
+            Split[GRIPPER_NAME] = Before[GRIPPER_NAME]
+            Points[End][GRIPPER_NAME] = int(Raw)
+            Points.insert(End, Split)
+            Tight = Shift(getattr(Path, "Tight", ()), End) | {End}
+            Arrive = Shift(getattr(Path, "Arrive", ()), End)
+            Reach = {Index: Value for Index, Value in getattr(Path, "Reach", {}).items() if Index < End}
+        else:
+            Split[GRIPPER_NAME] = int(Raw)
+            for Point in Points:
+                Point[GRIPPER_NAME] = int(Raw)
+            Points.insert(0, Split)
+            Tight = Shift(getattr(Path, "Tight", ()), 0) | {0}
+            Arrive = Shift(getattr(Path, "Arrive", ()), 0)
+            Reach = {Index + 1: Value for Index, Value in getattr(Path, "Reach", {}).items()}
+        Out = Collision.RoutePath(Points, Tight, Arrive, Reach)
+        self.CertifyRoutePath(Out, self.CollisionWorld().StartRelief(Collision.Np.array(
+            [self._ik_angle_from_raw(Servo, Servo.present_raw) for Servo in self.servos.values()])))
+        return Out
 
     def PrepareCalibration(self) -> dict[str, Any]:
         """Explicit retry of a stopped software timeout; never starts motion."""
@@ -3652,6 +4093,18 @@ class BridgeController:
             Held = {"bounds": [Local.min(axis=0).tolist(), Local.max(axis=0).tolist()],
                     "label": Item.get("label"), "source_revision": Scene["revision"]}
         self.SceneCarried = Held
+
+    def BindSceneOrStale(self, SceneId=None, Required=False, Carry=None) -> str | None:
+        """BindScene, except that a scene that is only too old (SceneSafety.StaleScene: still the latest, camera
+        unchanged) binds none: the move is planned against the certain geometry alone (the robot's body, the other arm,
+        the basket, the floor) and the reason comes back as its scene fallback warning, instead of a refusal (Aaran,
+        2026-12-03: an age is no collision). Every other bind refusal stands. None when the scene was bound."""
+        try:
+            self.BindScene(SceneId, Required, Carry)
+            return None
+        except SceneSafety.StaleScene as Error:
+            self.BindScene(None)
+            return f"{Error} (planned without the camera's measured obstacles)"
 
     def CollisionFrame(self):
         Frame = self.WithPeers(self.ArmFrame())
@@ -3888,6 +4341,26 @@ class BridgeController:
         World = self.CollisionWorld()
         Path = World.Plan(Current, Goal, Limits, Seconds=Seconds, EdgeCost=self.MotionRouteCost(), LocalOnly=LocalOnly,
                           Snap=self.SnapAngles)
+        return self.RawRoute(Path, Current, World, AssignReach)
+
+    def PlanStraightRoute(self, Targets, AssignReach=True):
+        """The straight joint-space line from where the arm is to Targets (raw, as PlanMotionRoute takes them) as a
+        certified route, or None when the line cannot be certified (BasketCollision.CollisionWorld.StraightLeg: the
+        planner's own edge check through gates ContactStop.StraightGateDegrees apart). For a contact advance whose
+        planned route went round something: the line is checked, staged and given its reach exactly as a planned route."""
+        Current = {Name: self._ik_angle_from_raw(Servo, Servo.present_raw) for Name, Servo in self.servos.items()}
+        Goal = {Name: self._ik_angle_from_raw(Servo, Targets.get(Name, Servo.present_raw)) for Name, Servo in self.servos.items()}
+        World = self.CollisionWorld()
+        Path = World.StraightLeg(Current, Goal, ContactStop.StraightGateDegrees, Snap=self.SnapAngles)
+        if Path is None:
+            return None
+        try:
+            return self.RawRoute(Path, Current, World, AssignReach)
+        except ValueError:
+            return None  # a quantized stage failed its own check: not certified, so no straight route
+
+    def RawRoute(self, Path, Current, World, AssignReach=True):
+        """A planned route (joint angles: World.Plan, World.StraightLeg) as the raw route the bridge runs, certified."""
         # Only the leading escape waypoints may leave a measured pose that lacks
         # the full tracking allowance. Once a stage passes the full check, every
         # later stage must too.
@@ -3994,7 +4467,11 @@ class BridgeController:
         """
         for Name in MOTOR_NAMES:
             Drift = self._circular_raw_distance(StartRaw[Name], self.servos[Name].present_raw)
-            Allowed = GRIPPER_GOAL_TOLERANCE_RAW if Name == GRIPPER_NAME and FullAllowance else 2
+            # SAG RELIEF (Test Record 4, 05:45:06: a held release refused for shoulder_lift 3 steps while its hold
+            # re-armed): inside RouteRunner.SagRelief (a held item's release and the lift after it) the arm joints may
+            # drift up to SLIDER_GOAL_TOLERANCE_RAW.
+            Allowed = (GRIPPER_GOAL_TOLERANCE_RAW if Name == GRIPPER_NAME and FullAllowance
+                       else SLIDER_GOAL_TOLERANCE_RAW if getattr(self, "PlanningSagRelief", False) else 2)
             if Drift > Allowed:
                 return f"{Name} {Drift} steps, allowed {Allowed}"
         return None
@@ -4817,12 +5294,13 @@ class BridgeController:
                                                          {*getattr(Path, "Arrive", ()), len(Path) - 1}))
 
     def StartMotionRoute(self, Path, Calibration=False, PlannedStart=None, PlanSeconds=None, Note=None, Contact=None,
-                         SpeedCap=None):
+                         SpeedCap=None, SpeedBoost=1):
         """Called with the motor lock after fresh feedback and staleness checks. PlanSeconds: how long the route took
         to plan, from the command to here (RecordRouteTiming). Note: added to the route's status (Home's held gripper).
         Contact: a contact advance's monitor (ContactStop.Monitor): the route runs at its speed and ends where the arm
         meets something that resists (CheckContactAdvance). SpeedCap: the route runs at this percent at most (a skill's
-        moves, SkillRunner.py), whatever the throttle."""
+        moves, SkillRunner.py), whatever the throttle. SpeedBoost: times this (RouteSpeedPercent; a route resumed after
+        a hold goes on without it, at its SpeedCap)."""
         self.MotionEpoch += 1
         self.ContactAdvance = None  # the record of the last contact advance is the last motion's only
         # Every route planned ahead left from where the arm was (PrePlanIk): stale now, and one still planning stops.
@@ -4834,9 +5312,7 @@ class BridgeController:
             Travel += max(abs(self._slider_track_pos(self.servos[N], Point[N])
                               - self._slider_track_pos(self.servos[N], Previous[N])) for N in MOTOR_NAMES)
             Previous = Point
-        SpeedScale = (self.MotionSpeedPercent if Contact is None else self.ContactSpeedPercent()) / 100
-        if SpeedCap is not None and Contact is None:
-            SpeedScale = min(SpeedScale, int(SpeedCap) / 100)
+        SpeedScale = (self.RouteSpeedPercent(SpeedCap, SpeedBoost) if Contact is None else self.ContactSpeedPercent()) / 100
         self.MotionStartedAt = time.monotonic()
         # The route end takes a settling approach; tight waypoints are passed
         # slowly, the arm arrives at arrive waypoints before going on, and other
@@ -4858,15 +5334,181 @@ class BridgeController:
         self.MotionRoute = {"Path": list(Path), "Tight": Tight, "Arrive": Arrive, "Reach": dict(getattr(Path, "Reach", {})),
                             "Displaced": {}, "Index": 0, "Start": Start, "Origin": dict(Start), "PlanSeconds": PlanSeconds,
                             "Epoch": self.MotionEpoch, "Configuration": self.ConfigurationKey(), "Calibration": Calibration,
-                            "Note": Note, "Contact": Contact, "SpeedCap": SpeedCap, "Token": Token, "Envelopes": Envelopes,
+                            "Note": Note, "Contact": Contact, "SpeedCap": SpeedCap, "SpeedBoost": SpeedBoost,
+                            "Token": Token, "Envelopes": Envelopes,
                             "CheckedAgainst": CheckedAgainst,
                             "Peers": {Id: {Key: Pose.get(Key) for Key in ("Raw", "Label", "Torque", "Fault", "Route")}
                                       for Id, Pose in Peers.items()},
                             "PeerNotes": list(PeerNotes.get("Notes") or ())}
+        self.MotionRoute["Flight"] = self.LastRouteFlight = self.RouteFlightFor(self.MotionRoute)
+        if self.MotionRoute["Flight"] == "stream":
+            self.MotionRoute["StreamTuning"] = {Key: self.MotionTuning[Key] for Key in MotionTuningRanges}
+        for Servo in self.servos.values():
+            Servo.StreamGoalHw, Servo.StreamRest = None, None
         # Done only when it ends as planned (RouteEndedAsPlanned): any other end leaves it False.
         self.LastRoute = {"Token": Token, "Done": False, "Envelopes": Envelopes, "CheckedAgainst": CheckedAgainst}
         self.BeginRouteStage()
         self.PostPeerNotes(PeerNotes, Token)
+
+    def SetMotionTuning(self, Tuning: Any) -> tuple[bool, str]:
+        """Set how the next routes fly (MotionTuningDefaults; "defaults": true starts from the defaults). In memory
+        only. Refused while a route runs: a route keeps the tuning it started with."""
+        if not isinstance(Tuning, dict):
+            return False, "Motion tuning must be an object"
+        with self.lock:
+            if self.MotionRoute is not None:
+                return False, "Wait for this motion to finish before changing the motion tuning"
+            New = dict(MotionTuningDefaults) if Tuning.get("defaults") is True else dict(self.MotionTuning)
+            for Key, Value in Tuning.items():
+                if Key == "defaults":
+                    continue
+                if Key == "flight":
+                    if Value not in RouteFlights:
+                        return False, f"Route flight must be one of {', '.join(RouteFlights)}"
+                    New[Key] = Value
+                    continue
+                if Key not in MotionTuningRanges:
+                    return False, f"Unknown motion tuning setting: {Key}"
+                Low, High = MotionTuningRanges[Key]
+                if isinstance(Value, bool) or not isinstance(Value, (int, float)) or not Low <= Value <= High:
+                    return False, f"Motion tuning {Key} must be a number from {Low:g} to {High:g}"
+                New[Key] = int(Value) if Key in ("acceleration", "settle_band_raw") else float(Value)
+            self.MotionTuning = New
+            self.RecordBridgeEvent("motion_tuning", f"routes fly {New['flight']}", Details=dict(New), Diagnostic=True)
+            return True, f"Motion tuning set: {New['flight']} flight" + (
+                f", acceleration {New['acceleration']}, braking {New['braking']:g}" if New["flight"] == "stream" else "")
+
+    def ServoTuningSnapshot(self) -> dict[str, Any]:
+        """The tuning registers changed from what they were (set_servo_tuning): joint -> register -> [before, now]."""
+        return {Name: {Register: [Before, self.ServoTuningNow.get(Name, {}).get(Register)] for Register, Before in Registers.items()}
+                for Name, Registers in self.ServoTuningOriginals.items()}
+
+    def ServoTuningBackupPath(self) -> Path:
+        return SessionLog.CapturesRoot() / f"servo_tuning_backup_{self.ArmId}.json"
+
+    def SetServoTuning(self, Joints: Any, Restore: bool = False) -> tuple[bool, str]:
+        """Change servo control-loop registers (feetech_simple TUNING_REGISTERS) on this arm, RAM only (write_tuning_ram:
+        each joint's Lock must read 1), or put back what they were (Restore). The first change of a register reads and
+        keeps its value before, in memory and in captures/servo_tuning_backup_<arm>.json, so a restore works after a
+        bridge restart too (RAM keeps a value until the servos lose power). Refused while anything moves."""
+        with self.lock:
+            if self.bus is None or not self.arm_connected:
+                return False, "Connect the arm first"
+            if self.TimedMotionActive():
+                return False, "Wait for this motion to finish before changing servo tuning"
+            BackupPath = self.ServoTuningBackupPath()
+            if not self.ServoTuningOriginals and BackupPath.exists():
+                try:
+                    self.ServoTuningOriginals = {Name: {Register: int(Value) for Register, Value in Registers.items()}
+                                                 for Name, Registers in json.loads(BackupPath.read_text(encoding="utf-8")).items()}
+                except Exception as Exc:
+                    return False, f"Servo tuning backup {BackupPath} is unreadable: {Exc}"
+            if Restore:
+                Joints = {Name: dict(Registers) for Name, Registers in self.ServoTuningOriginals.items()}
+                if not Joints:
+                    return True, "Servo tuning: nothing to restore"
+            if not isinstance(Joints, dict) or not Joints:
+                return False, "Servo tuning needs joints: {joint: {register: value}}"
+            for Name, Registers in Joints.items():
+                if Name not in self.servos or not isinstance(Registers, dict):
+                    return False, f"Unknown joint for servo tuning: {Name}"
+                for Register, Value in Registers.items():
+                    if Register not in TUNING_RANGES:
+                        return False, f"Unknown servo tuning register: {Register}"
+                    Low, High = TUNING_RANGES[Register]
+                    if isinstance(Value, bool) or not isinstance(Value, int) or not Low <= Value <= High:
+                        return False, f"{Name} {Register} must be a whole number from {Low} to {High}"
+            Done = []
+            try:
+                for Name, Registers in Joints.items():
+                    for Register, Value in Registers.items():
+                        Kept = self.ServoTuningOriginals.setdefault(Name, {})
+                        if Register not in Kept:
+                            Kept[Register] = int(self.bus.read_tuning(Register, Name))
+                            BackupPath.parent.mkdir(parents=True, exist_ok=True)
+                            BackupPath.write_text(json.dumps(self.ServoTuningOriginals, indent=1), encoding="utf-8")
+                        self.ServoTuningNow.setdefault(Name, {})[Register] = self.bus.write_tuning_ram(Register, Name, Value)
+                        Done.append(f"{Name} {Register} {Value}")
+            except Exception as Exc:
+                self.RaiseIfSerialLinkLost(Exc)
+                self.RecordBridgeEvent("servo_tuning", f"servo tuning stopped: {Exc}", Details={"done": Done}, Diagnostic=True)
+                return False, f"Servo tuning stopped after {len(Done)} writes: {Exc}"
+            if Restore:
+                self.ServoTuningOriginals, self.ServoTuningNow = {}, {}
+                try:
+                    BackupPath.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self.RecordBridgeEvent("servo_tuning", ("restored: " if Restore else "set: ") + "; ".join(Done),
+                                   Details={"joints": Joints, "originals": self.ServoTuningSnapshot()}, Diagnostic=True)
+            return True, ("Servo tuning restored" if Restore else "Servo tuning set") + f" ({len(Done)} registers, RAM only)"
+
+    def RouteFlightFor(self, Route: dict[str, Any]) -> str:
+        """How this route's arm joints fly (RouteFlights): the tuning's flight, but "velocity" for a contact advance or a
+        calibration (their stops and measured poses were tuned in velocity flight). A streamed route also gets its
+        StreamStages (RouteStreamStages)."""
+        if self.MotionTuning.get("flight") != "stream" or Route.get("Contact") is not None or Route.get("Calibration"):
+            return "velocity"
+        Route["StreamStages"] = self.RouteStreamStages(Route)
+        return "stream"
+
+    def RouteStreamStages(self, Route: dict[str, Any]) -> dict[str, set[int]]:
+        """Arm joint -> the stages it streams on: those whose travel, with the reach at both ends and the tracking
+        allowance around it, stays inside the encoder's 0..4095 turn. Present_Position reads within one turn and, with the
+        angle limits at 0/4095, a position goal is absolute: on a stage across the wrap (the shoulder lift's, between its
+        raised and reaching poses) a goal written past it would send the joint the long way round. Such a stage flies in
+        velocity flight for that joint, which follows the wrap; its other stages stream."""
+        Path, Out = list(Route["Path"]), {}
+        for Name in self.servos:
+            if Name == GRIPPER_NAME:
+                continue
+            Out[Name] = set()
+            for Index, Point in enumerate(Path):
+                Begin = (Route["Start"] if Index == 0 else Path[Index - 1])[Name] % RESOLUTION
+                Delta = (Point[Name] - Begin + RESOLUTION // 2) % RESOLUTION - RESOLUTION // 2
+                Reach = max([Collision.WaypointReachRaw] + [int(((Route.get("Reach") or {}).get(Each) or {}).get(Name, 0))
+                                                           for Each in (Index - 1, Index)])
+                # The goal goes at most the reach past the waypoint; a joint that then reads across the wrap anyway
+                # (its hold overshoots) falls back to velocity flight for the stage (_send_stream_locked).
+                Margin = Reach + ROUTE_BRAKE_GUARD_RAW
+                if min(Begin, Begin + Delta) - Margin >= 0 and max(Begin, Begin + Delta) + Margin <= RESOLUTION - 1:
+                    Out[Name].add(Index)
+        return Out
+
+    def JointStreams(self, Name: str) -> bool:
+        """Whether arm joint Name streams on the active route's current stage (RouteStreamStages)."""
+        Route = self.MotionRoute
+        return (Route is not None and Route.get("Flight") == "stream" and Name != GRIPPER_NAME
+                and Route["Index"] in Route.get("StreamStages", {}).get(Name, ()))
+
+    def RouteStreams(self, Servo: ServoRuntime) -> bool:
+        """Whether this joint flies the active route in stream flight (_send_stream_locked) this frame."""
+        return Servo.homing and self.JointStreams(Servo.name)
+
+    def RouteStreamGoal(self, Servo: ServoRuntime) -> float:
+        """The track position a streamed joint is sent to on the current stage: the farthest point of its checked room
+        it may reach before the stage changes. Its waypoint, plus the waypoint's goal reach (RouteReachRaw, what the route
+        monitor allows past it) where the joint carries on the same way into the next stage; the waypoint itself at the
+        route end, at a tight or arrive waypoint, and where it stops or turns. The tracking allowance stays in hand for
+        what the servo's own hold overshoots."""
+        Route = self.MotionRoute
+        Path, Index, Name = Route["Path"], Route["Index"], Servo.name
+        Target = self._slider_track_pos(Servo, Path[Index][Name])
+        Way = Target - self._slider_track_pos(Servo, Route["Start"][Name])
+        if (not Way or self.RouteStageSettles() or self.RouteWaypointArrives(Index) or not self.RouteJointContinues(Name)):
+            return Target
+        _, GoalReaches = self.RouteReachRaw(Route["Tight"], len(Path), Index, Route["Displaced"], Route.get("Arrive", ()),
+                                            Route.get("Reach"))
+        return Target + (1 if Way > 0 else -1) * max(0, GoalReaches.get(Name, 0))
+
+    def StreamAtRest(self, Servo: ServoRuntime) -> float:
+        """How long (s) this streamed joint has read within StreamRestRaw of where it came to rest (0 while it moves)."""
+        Now, Here = time.monotonic(), Servo.HardwareRaw if Servo.HardwareRaw is not None else Servo.present_raw
+        Rest = Servo.StreamRest
+        if Rest is None or abs(Here - Rest[0]) > StreamRestRaw:
+            Servo.StreamRest = (Here, Now)
+            return 0.0
+        return Now - Rest[1]
 
     def RouteWaypointArrives(self, Index) -> bool:
         """Every joint must be at route waypoint Index (within the tight tolerance) before the stage after it starts:
@@ -4948,6 +5590,9 @@ class BridgeController:
                 self.HoldRoute(f"the {self.Label()} fell behind its route's timeline ({Lag}) while another arm moved; both "
                                "arms hold", Details={"stage": Route["Index"], "expect_s": Route.get("StageExpectS")})
                 return
+        # A close on an object pushing the still arm a little (GRIPPER_SQUEEZE_DRIFT_RAW): the arm joints' new places are the route's.
+        if self.RouteGripperOnly(Route):
+            self.ReanchorSqueezeDrift(Route)
         Point = Route["Path"][Route["Index"]]
         Allowance = Collision.Model["JointTrackingAllowanceRaw"]
         # The same region the bridge certified: the stage box, extended by the
@@ -4971,6 +5616,22 @@ class BridgeController:
             Reads = None
             if Servo.FeedbackOk and Low <= Present <= High:
                 continue
+            if Servo.FeedbackOk and (getattr(self, "RouteContactAdvisory", False) or not RouteRunner.ContactRefusals) and not Route.get("Calibration"):
+                # NO PRE-EMPTIVE CONTACT STOPS (RouteRunner.ContactRefusals False, Aaran 2026-12-15: every route of the
+                # 01:04 run was stopped within 1-2 s by 15-20 steps of servo lag): a joint off its checked route is a
+                # warning with the leg's contact risk, logged once per joint per route; the route carries on. Servo
+                # protection (overload, heat, the risk-scaled stall trip), Stop and the joint limits still act.
+                Warned = Route.setdefault("ExitWarned", set())
+                if Name not in Warned:
+                    Warned.add(Name)
+                    Risk = float(getattr(self, "RouteContactRisk", 0.0) or 0.0)
+                    self.RecordBridgeEvent("route_exit_warning", f"{Name} left the checked basket route (not stopped: "
+                                           f"contact risk {Risk:.2f})", Name,
+                                           {"track_raw": Present, "allowed_track_raw": [Low, High], "stage": Route["Index"] + 1,
+                                            "stages": len(Route["Path"]), "stage_start_raw": Route["Start"][Name],
+                                            "stage_goal_raw": Point[Name], "contact_risk": round(Risk, 3),
+                                            "advisory": True}, Diagnostic=True)
+                continue
             if Servo.FeedbackOk:
                 Confirmed, Reads = self.RouteExitConfirmed(Servo, Origin, Low, High, Present)
                 if not Confirmed:
@@ -4983,6 +5644,50 @@ class BridgeController:
             if not self.HoldRouteExit(Name, Reason, Reads, Envelope, Details, Starting):
                 self.LatchMotionFault(Reason, Joint=Name, Details=Details)
             return
+
+    def RouteGripperOnly(self, Route: dict[str, Any]) -> bool:
+        """Whether the route closes the gripper and moves no arm joint (a close in place, the only move whose jaws can squeeze
+        an object). Decided at the route's first check and kept (ReanchorSqueezeDrift moves the arm joints' planned places
+        with the arm). An opening, or any route that moves an arm joint, is not one."""
+        if "GripperOnly" not in Route:
+            Origin, Final, Jaws = Route["Origin"], Route["Path"][-1], self.servos[GRIPPER_NAME]
+            Closing = (self._circular_raw_distance(Final[GRIPPER_NAME], Jaws.range_min)
+                       < self._circular_raw_distance(Origin[GRIPPER_NAME], Jaws.range_min))
+            Route["GripperOnly"] = (Final[GRIPPER_NAME] != Origin[GRIPPER_NAME] and Closing
+                                    and all(Point[Name] == Origin[Name] for Point in Route["Path"] for Name in self.servos
+                                            if Name != GRIPPER_NAME))
+        return bool(Route["GripperOnly"])
+
+    def ReanchorSqueezeDrift(self, Route: dict[str, Any]) -> list[str]:
+        """On a gripper-only route, every arm joint pushed off its place by the jaws' squeeze, by more than half the
+        tracking allowance and at most GRIPPER_SQUEEZE_DRIFT_RAW from where the route started, is re-anchored where it
+        reads: the route's planned places and its hold point move there, so the hold no longer pushes it back into the
+        object and the monitor checks it from there. A joint pushed farther is left alone: the monitor stops the route
+        as before. The joints re-anchored this frame."""
+        Anchor = Route.setdefault("SqueezeAnchor", {Name: Route["Origin"][Name] for Name in self.servos if Name != GRIPPER_NAME})
+        Near = Collision.Model["JointTrackingAllowanceRaw"] // 2
+        Moved = []
+        for Name, Servo in self.servos.items():
+            if Name == GRIPPER_NAME or not Servo.FeedbackOk or Servo.present_raw is None:
+                continue
+            Present = int(Servo.present_raw)
+            Planned = Route["Path"][-1][Name]
+            if self._circular_raw_distance(Present, Planned) <= Near:
+                continue
+            if self._circular_raw_distance(Present, Anchor[Name]) > GRIPPER_SQUEEZE_DRIFT_RAW:
+                continue
+            Raw = self._clamp_raw(Servo, Present)
+            for Point in Route["Path"]:
+                Point[Name] = Raw
+            Route["Start"][Name] = Route["Origin"][Name] = Raw
+            Servo.target_raw = Raw
+            Moved.append(Name)
+        if Moved:
+            self.RecordBridgeEvent("squeeze_reanchor", f"the jaws' squeeze pushed {', '.join(Moved)}: held where "
+                                   f"{'it reads' if len(Moved) == 1 else 'they read'} (within {GRIPPER_SQUEEZE_DRIFT_RAW} steps of the route's start)",
+                                   Details={"joints": {Name: {"present_raw": self.servos[Name].present_raw, "anchor_raw": Anchor[Name]} for Name in Moved}},
+                                   Diagnostic=True)
+        return Moved
 
     def HoldRouteExit(self, Name: str, Reason: str, Reads: list[int] | None, Envelope: dict[str, tuple[float, float, float]],
                       Details: dict[str, Any], Starting: bool = False) -> bool:
@@ -5303,16 +6008,18 @@ class BridgeController:
         return (self._slider_track_pos(Servo, Path[Index + 1][Name]) - Here) * (Here - self._slider_track_pos(Servo, Route["Start"][Name])) > 0
 
     @staticmethod
-    def RouteBrakingSpeed(Room: float, Overshoot: float = ROUTE_BRAKE_OVERSHOOT) -> float:
+    def RouteBrakingSpeed(Room: float, Overshoot: float = ROUTE_BRAKE_OVERSHOOT, Latency: float | None = None,
+                          Braking: float | None = None) -> float:
         """Highest speed (encoder steps/s) from which a joint can still stop within Room steps.
 
         Conservative for these servos under load: 0.18 s from feedback to a
         changed command taking effect, 1000 steps/s^2 of braking, and 20% speed
-        overshoot by default (see ROUTE_BRAKE_LATENCY_S).
+        overshoot by default (see ROUTE_BRAKE_LATENCY_S). Stream flight passes its own (MotionTuning).
         """
         if Room <= 0:
             return 0.0
-        Latency, Braking = ROUTE_BRAKE_LATENCY_S, ROUTE_BRAKE_ACCELERATION
+        Latency = ROUTE_BRAKE_LATENCY_S if Latency is None else Latency
+        Braking = ROUTE_BRAKE_ACCELERATION if Braking is None else Braking
         return Braking * (math.sqrt(Latency * Latency + 2 * Room / Braking) - Latency) / Overshoot
 
     def RouteStopRoom(self, Index, Name) -> tuple[float, float]:
@@ -5384,6 +6091,9 @@ class BridgeController:
         Ceilings = self.MotionSpeedCeilings(Percent * 100)
         RunEnd = self.RouteRunEnd() if not Settle and not Tight else Index
         Errors, Limits, Floors, Spans, Progress, Paces, Escapes = {}, {}, {}, {}, {}, {}, {}
+        Flight = Route.get("Flight", "velocity")
+        Tuning = Route.get("StreamTuning") or self.MotionTuning
+        Allowance = Collision.Model["JointTrackingAllowanceRaw"] - ROUTE_BRAKE_GUARD_RAW
         for Name, Servo in self.servos.items():
             Target = self._slider_track_pos(Servo, Path[Index][Name])
             Origin = self._slider_track_pos(Servo, Route["Start"][Name])
@@ -5391,12 +6101,19 @@ class BridgeController:
             Error, Spans[Name] = Target - Present, Target - Origin
             if abs(Spans[Name]) >= ROUTE_LEASH_MINIMUM_SPAN_RAW:
                 Progress[Name] = max(0.0, (Present - Origin) / Spans[Name])
-            Floor = SLIDER_VELOCITY_MIN_SPEED * Percent
+            # Stream flight (RouteFlights): the servo's own position profile brakes it onto its goal and breaks it out
+            # of stiction, so it needs no floor speed, slow zone, end ease or breakaway, and its speed bound is the
+            # stream's own braking toward its goal (the waypoint reach, none at a stop) rather than the host's.
+            Stream = Flight == "stream" and self.JointStreams(Name)
+            Floor = 0.0 if Stream else SLIDER_VELOCITY_MIN_SPEED * Percent
             Carrying = RunEnd > Index and Spans[Name] != 0 and self.RouteJointContinues(Name)
             if Carrying:
                 Floor = 0.0
             elif Settle:
                 if abs(Error) <= self._slider_goal_tolerance_raw(Name):
+                    continue
+                if (Stream and abs(Error) <= Tuning["settle_band_raw"]
+                        and self.StreamAtRest(Servo) >= Tuning["settle_still_s"]):
                     continue
             elif Tight:
                 if abs(Error) <= self.RouteTightToleranceRaw() or (Error * Spans[Name] < 0 and self.RouteJointContinues(Name)):
@@ -5424,14 +6141,21 @@ class BridgeController:
                     Remaining, Stop = Remaining + abs(Step), Next
             Room, Overshoot = self.RouteStopRoom(Index, Name)
             StopRoom, StopOvershoot = self.RouteStopRoom(Stop, Name)
+            if Stream:
+                # Its goal stops at the reach (RouteStreamGoal): the allowance is left for its hold's overshoot.
+                Room, Overshoot = max(0.0, Room - Allowance), Tuning["overshoot"]
+                StopRoom, StopOvershoot = max(0.0, StopRoom - Allowance), Tuning["overshoot"]
             Errors[Name], Floors[Name] = Way, Floor
-            Ramp = max(SLIDER_VELOCITY_MIN_SPEED * Percent, Ceilings[Name] * Remaining / ROUTE_SLOW_ZONE_RAW)
+            Ramp = (math.inf if Stream
+                    else max(SLIDER_VELOCITY_MIN_SPEED * Percent, Ceilings[Name] * Remaining / ROUTE_SLOW_ZONE_RAW))
             # The bounds that are not braking (the throttle's ceiling and the route end's ease; the slow zone's ramp only
             # shapes the approach), and the rooms, each with the overshoot it assumes, it must be able to stop in.
             Bounds = [Ceilings[Name]]
             Rooms = [(Remaining + StopRoom, StopOvershoot)]
-            if Stop >= len(Path) - 1:
+            if Stop >= len(Path) - 1 and not Stream:
                 Bounds.append(max(SLIDER_VELOCITY_MIN_SPEED * Percent, Remaining * ROUTE_END_EASE_PER_S))
+            Brake = ((lambda Steps, Over: self.RouteBrakingSpeed(Steps, Over, Tuning["latency_s"], Tuning["braking"]))
+                     if Stream else self.RouteBrakingSpeed)
             if Carrying:
                 # Each waypoint of the run bounds it by its distance to that waypoint's room: the current one's stops
                 # growing ROUTE_RUN_AHEAD_RAW short of it (none since 2026-11-10), one further on by the run's legs to it
@@ -5444,17 +6168,21 @@ class BridgeController:
                 for Next in range(Index + 1, RunEnd):
                     Along += abs(self._slider_track_pos(Servo, Path[Next][Name]) - self._slider_track_pos(Servo, Path[Next - 1][Name]))
                     NextRoom, NextOvershoot = self.RouteStopRoom(Next, Name)
+                    if Stream:
+                        NextRoom, NextOvershoot = max(0.0, NextRoom - Allowance), Tuning["overshoot"]
                     Rooms.append((Along + NextRoom, NextOvershoot))
                 EndRoom, EndOvershoot = self.RouteStopRoom(RunEnd, Name)
+                if Stream:
+                    EndRoom, EndOvershoot = max(0.0, EndRoom - Allowance), Tuning["overshoot"]
                 Rooms.append((Run + EndRoom, EndOvershoot))
                 Paces[Name] = max(0.0, Run)
             else:
                 Rooms.append((abs(Error) + Room, Overshoot))
                 Paces[Name] = abs(Error)
-            Limits[Name] = max(1e-6, min([Ramp] + Bounds + [self.RouteBrakingSpeed(Steps, Over) for Steps, Over in Rooms]))
+            Limits[Name] = max(1e-6, min([Ramp] + Bounds + [Brake(Steps, Over) for Steps, Over in Rooms]))
             # A joint breaking out of stiction may lurch to twice its command: a breakaway stays within the same rooms
             # at that overshoot, and within the ceiling and the end's ease (RouteBreakaway).
-            Escapes[Name] = min(Bounds + [self.RouteBrakingSpeed(Steps, max(Over, ROUTE_TIGHT_BRAKE_OVERSHOOT)) for Steps, Over in Rooms])
+            Escapes[Name] = min(Bounds + [Brake(Steps, max(Over, ROUTE_TIGHT_BRAKE_OVERSHOOT)) for Steps, Over in Rooms])
             if Carrying and Limits[Name] < 1:
                 # Out of room past its waypoint: it waits there. Timing the others to it stopped every joint until the
                 # stall protection tripped (2026-11-03).
@@ -5691,6 +6419,9 @@ class BridgeController:
         # Position mode supports multiple turns. Preserve the encoder turn count
         # when holding; modulo feedback is only for the GUI and slider arcs.
         hold_raw = Hardware + ((hold_raw - servo.present_raw + RESOLUTION // 2) % RESOLUTION - RESOLUTION // 2)
+        # Its Goal_Position: the hold point, past it by the gravity feedforward and hold integral (ParkGoalOffset; 0 with
+        # both flags off). hold_raw stays its target.
+        goal_raw = hold_raw + self.ParkGoalOffset(servo, hold_raw % RESOLUTION, hold_target)
 
         def Write(Register: str, Value: int) -> None:
             if tolerant:
@@ -5705,21 +6436,25 @@ class BridgeController:
                                 == OperatingMode.VELOCITY.value)
         if PreviousVelocity:
             Write("Goal_Speed", 0)
-        Write("Goal_Position", hold_raw)
+        Write("Goal_Position", goal_raw)
         Write("Goal_Time", 0)
         Write("Operating_Mode", OperatingMode.POSITION.value)
-        Write("Goal_Position", hold_raw)
+        Write("Goal_Position", goal_raw)
         # Verify the mode and goal before allowing a nonzero velocity command
         # to become a position profile. Zero in position mode is unlimited.
         if tolerant:
-            self.ConfirmHoldReadBack(servo, hold_raw, num_retry)
+            self.ConfirmHoldReadBack(servo, goal_raw, num_retry)
         else:
             Mode = self.bus.read("Operating_Mode", servo.name, normalize=False, num_retry=num_retry)
             Goal = self.bus.read("Goal_Position", servo.name, normalize=False, num_retry=num_retry)
-            if Mode != OperatingMode.POSITION.value or Goal != hold_raw:
-                raise RuntimeError(f"{servo.name} Hold read-back mismatch: mode {Mode}, goal {Goal}, expected {hold_raw}")
+            if Mode != OperatingMode.POSITION.value or Goal != goal_raw:
+                raise RuntimeError(f"{servo.name} Hold read-back mismatch: mode {Mode}, goal {Goal}, expected {goal_raw}")
         ProfileSpeed = max(1, round(NORMAL_GOAL_SPEED * self.ActiveMotionSpeedPercent() / 100))
         Write("Goal_Speed", ProfileSpeed)
+        if servo.StreamGoalHw is not None:
+            # Back to the hold's profile acceleration after stream flight (MotionTuning "acceleration").
+            Write("Acceleration", NORMAL_ACCELERATION)
+        servo.StreamGoalHw, servo.StreamSpeed, servo.StreamRest = None, 0, None
         servo.command_raw = None
         servo.command_speed = 0
         servo.homing = False
@@ -5728,10 +6463,11 @@ class BridgeController:
         # hand-posed joint back to its limit, unchecked (2026-10-07 audit H3). Targets are limited where commanded.
         servo.target_raw = hold_raw % RESOLUTION
         servo.last_write_s = time.perf_counter()
-        servo.ParkedAt, servo.ParkGoalRaw, servo.ParkGoalSpeed = time.monotonic(), hold_raw, ProfileSpeed
+        servo.ParkedAt, servo.ParkGoalRaw, servo.ParkGoalSpeed = time.monotonic(), goal_raw, ProfileSpeed
+        servo.HoldGoalHw = goal_raw if servo.HoldOffsetTarget is not None else None
         if not tolerant:
             # A joint whose replies read corrupted (tolerant) is left to the frame's status check and its streak.
-            self.ReassertParkTorqueOff(servo, hold_raw, ProfileSpeed, ParkStarted)
+            self.ReassertParkTorqueOff(servo, goal_raw, ProfileSpeed, ParkStarted)
 
     def ParkReassertGate(self) -> str | None:
         """Why no torque may be re-asserted right now, or None: torque is meant on, by the bridge's own Hold, with no Coast
@@ -5884,6 +6620,12 @@ class BridgeController:
     ) -> int:
         if self.bus is None:
             return servo.target_raw
+        if self.RouteStreams(servo):
+            return self._send_stream_locked(servo, set_mode=set_mode, num_retry=num_retry, route_speeds=route_speeds)
+        if servo.StreamGoalHw is not None:
+            # Streamed until now, in position mode with a goal ahead: velocity flight starts with the mode switch, never
+            # with a Goal_Speed that position mode would take as its profile speed toward that goal.
+            set_mode = True
         SpeedPercent = self.ActiveMotionSpeedPercent()
         Routed = self.MotionRoute is not None and servo.homing
         # Once a joint has settled, its drift corrections keep the old Hold response.
@@ -5919,6 +6661,7 @@ class BridgeController:
             return servo.command_raw if servo.command_raw is not None else servo.target_raw
 
         if set_mode:
+            servo.StreamGoalHw = None
             # Seed a current-position goal before clearing the profile speed:
             # speed zero means maximum speed while still in position mode.
             Mode = self.bus.read("Operating_Mode", servo.name, normalize=False, num_retry=num_retry)
@@ -5943,6 +6686,94 @@ class BridgeController:
         servo.command_raw = servo.target_raw
         servo.command_speed = motor_speed
         servo.AppliedSpeedPercent = SpeedPercent
+        servo.last_write_s = time.perf_counter()
+        return servo.command_raw
+
+    def _send_stream_locked(self, servo: ServoRuntime, *, set_mode: bool = False, num_retry: int = 0,
+                            route_speeds: dict[str, int] | None = None) -> int:
+        """Stream flight (RouteFlights) for one routed arm joint: position mode, its goal the farthest point of its checked
+        room on this stage (RouteStreamGoal), its profile speed the synchronized speed (RouteSpeeds). Writes only what
+        changed: the goal moves at a stage change, the speed when it changes by the deadband. Returns its command raw.
+
+        Never writes Goal_Speed 0 (in position mode that is the fastest profile there is): a joint the others wait for
+        keeps its goal, which it reaches and holds. At the route end a joint RouteSpeeds counts arrived is parked as
+        velocity flight parks it (_stop_slider_velocity_locked), which restores the hold profile."""
+        Route = self.MotionRoute
+        Speeds = self.RouteSpeeds() if route_speeds is None else route_speeds
+        TrackSpeed = Speeds.get(servo.name, 0)
+        if TrackSpeed == 0 and self.RouteStageSettles():
+            Error = abs(self._slider_track_error(servo))
+            self._stop_slider_velocity_locked(servo, hold_target=True, num_retry=num_retry)
+            if Error > self._slider_goal_tolerance_raw(servo.name):
+                # Arrived at rest within the settle band (RouteSpeeds), its load holding it off the tolerance: its
+                # servo's position hold keeps it there, settled in band, as a joint is after its hold re-arms
+                # (HoldSettledInBand). In the arm test of 2026-12-04 the elbow rested 15 steps short and the velocity
+                # re-arm chase that followed took 1 s of a 1.6 s move.
+                servo.HoldRearms, servo.HoldRearmTarget, servo.HoldSettled = HOLD_SETTLE_REARMS, servo.target_raw, True
+                self.NoteHoldSettle(servo, "hold_settled", f"{servo.name} arrived at rest {Error:.0f} steps off its target "
+                                    "in stream flight: its position hold keeps it", Error)
+            return servo.target_raw
+        Tuning = Route.get("StreamTuning") or self.MotionTuning
+        if self.RouteStageSettles() and servo.StreamGoalHw is not None:
+            # At the route end, a joint its load holds on its position hold outside the settle band is never pushed in
+            # (2026-12-04 05:54 UTC: the elbow sat 27 steps off at its goal until "Motion settling timed out" coasted the
+            # arm). Stalled there, told to move at its profile speed yet still at rest, it finishes in velocity flight,
+            # whose hold chase (the floor speed and its breakaway) brings it in as on every velocity route.
+            Error = abs(self._slider_track_error(servo))
+            Rest = self.StreamAtRest(servo)
+            if (Error > Tuning["settle_band_raw"] and Rest >= Tuning["settle_still_s"]
+                    and servo.StreamSpeed * Rest >= StreamStallSteps):
+                Route["StreamStages"][servo.name].discard(Route["Index"])
+                self.RecordBridgeEvent("stream_fallback", f"{servo.name} came to rest {Error:.0f} steps off its target, "
+                                       "outside the settle band: velocity flight's hold chase for the rest of the route",
+                                       servo.name, {"stage": Route["Index"], "error_raw": round(Error),
+                                                    "rest_s": round(Rest, 3), "stream_speed": servo.StreamSpeed},
+                                       Diagnostic=True)
+                return self._send_slider_velocity_locked(servo, set_mode=True, num_retry=num_retry)
+        if servo.StreamGoalHw is None:
+            # Into position mode at the profile it streams with, holding where it is first: written in this order a
+            # velocity-mode joint stops (speed 0 is stop there), and a position-mode one never sees speed 0.
+            Hardware = servo.HardwareRaw if servo.HardwareRaw is not None else servo.present_raw
+            Mode = self.bus.read("Operating_Mode", servo.name, normalize=False, num_retry=num_retry)
+            if Mode == OperatingMode.VELOCITY.value:
+                self.bus.write("Goal_Speed", servo.name, 0, normalize=False, num_retry=num_retry)
+            self.bus.write("Goal_Position", servo.name, Hardware, normalize=False, num_retry=num_retry)
+            self.bus.write("Goal_Time", servo.name, 0, normalize=False, num_retry=num_retry)
+            if Mode != OperatingMode.POSITION.value:
+                self.bus.write("Operating_Mode", servo.name, OperatingMode.POSITION.value, normalize=False, num_retry=num_retry)
+                self.bus.write("Goal_Position", servo.name, Hardware, normalize=False, num_retry=num_retry)
+                if self.bus.read("Operating_Mode", servo.name, normalize=False, num_retry=num_retry) != OperatingMode.POSITION.value:
+                    raise RuntimeError(f"{servo.name} position mode was not confirmed for stream flight")
+            self.bus.write("Acceleration", servo.name, int(Tuning["acceleration"]), normalize=False, num_retry=num_retry)
+            servo.StreamGoalHw, servo.StreamSpeed = Hardware, 0
+        Present = self._slider_track_present(servo)[0]
+        Goal = self.RouteStreamGoal(servo)
+        Hardware = servo.HardwareRaw if servo.HardwareRaw is not None else servo.present_raw
+        Direction = -1 if servo.arc_inverted else 1
+        GoalHw = int(round(Hardware + Direction * (Goal - Present)))
+        if not 0 <= GoalHw <= RESOLUTION - 1:
+            # RouteStreamStages keeps a streamed stage inside one turn; a joint that still reads across the wrap (it
+            # overshot the waypoint before it) finishes this stage in velocity flight, which follows the wrap.
+            Route["StreamStages"][servo.name].discard(Route["Index"])
+            self.RecordBridgeEvent("stream_fallback", f"{servo.name} stream goal {GoalHw} is outside the encoder turn: "
+                                   "velocity flight for the rest of this stage", servo.name,
+                                   {"stage": Route["Index"], "goal_hw": GoalHw, "hardware_raw": Hardware}, Diagnostic=True)
+            return self._send_slider_velocity_locked(servo, set_mode=True, num_retry=num_retry)
+        # Waiting (the others behind it, the leash, or at its goal): the slowest profile, 1 step/s, toward a goal inside
+        # its room; velocity flight writes 0 there, which here would be the fastest.
+        Speed = max(1, min(abs(int(TrackSpeed)), math.floor(self.MotionSpeedCeilings(self.ActiveMotionSpeedPercent())[servo.name])))
+        Deadband = max(1, round(SLIDER_VELOCITY_SPEED_DEADBAND * self.ActiveMotionSpeedPercent() / 100))
+        if Speed != servo.StreamSpeed and (set_mode or not servo.StreamSpeed or Speed == 1 or servo.StreamSpeed == 1
+                                           or abs(Speed - servo.StreamSpeed) >= Deadband):
+            self.bus.write("Goal_Speed", servo.name, Speed, normalize=False, num_retry=num_retry)
+            servo.StreamSpeed = Speed
+        if GoalHw != servo.StreamGoalHw:
+            self.bus.write("Goal_Position", servo.name, GoalHw, normalize=False, num_retry=num_retry)
+            servo.StreamGoalHw = GoalHw
+        servo.command_raw = servo.target_raw
+        # Signed as a velocity command would be, for the motion trace and the route timing log.
+        servo.command_speed = self._motor_velocity_speed(servo, (1 if Goal >= Present else -1) * servo.StreamSpeed) if TrackSpeed else 0
+        servo.AppliedSpeedPercent = self.ActiveMotionSpeedPercent()
         servo.last_write_s = time.perf_counter()
         return servo.command_raw
 
@@ -6009,6 +6840,16 @@ class BridgeController:
                         # hold keeps the bounded squeeze (SqueezeGrasp); a correction toward a
                         # target would push into the object or let it go.
                         servo.target_raw = self._clamp_raw(servo, servo.present_raw)
+                        continue
+                    if self.HoldIntegralOwns(servo):
+                        # Resting within the band of its true target: its goal is trimmed a step at a time
+                        # (HoldIntegral), never re-armed (each re-arm was a lurch, Test Record 2).
+                        try:
+                            self.StepHoldIntegral(servo)
+                        except Exception as exc:
+                            self.RaiseIfSerialLinkLost(exc)
+                            self.LatchWriteFault(servo, "hold", exc)
+                            break
                         continue
                     if not self._slider_target_reached(servo):
                         Error = abs(self._slider_track_error(servo))
@@ -6335,6 +7176,7 @@ class BridgeController:
         self.CheckMotionRoute()
         self.CheckContactAdvance()
         self.CheckDemoWatch()
+        self.SampleGripperLoad()
         Mark = self.Phase("route_check", Mark)
         self._write_active_slider_commands_locked()
         Mark = self.Phase("commands", Mark)
@@ -6394,6 +7236,8 @@ class BridgeController:
                             for Index in range(len(Route["Path"]))],
                 "calibration": Route.get("Calibration", False), "route_check_workers": RouteChecks.WorkerCount(),
                 "route_planner_version": Collision.PlannerVersion, "route_executor_version": RouteExecutorVersion,
+                "route_flight": Route.get("Flight", "velocity"),
+                **({"stream_tuning": Route["StreamTuning"]} if Route.get("Flight") == "stream" else {}),
                 "joints": list(MOTOR_NAMES), "start_raw": Route.get("Origin"), "waypoints_raw": Route["Path"], "frames": Frames})
         except Exception as Exc:
             print(f"[route-timing] could not record: {Exc}", file=sys.stderr)
@@ -7643,11 +8487,13 @@ class BridgeController:
         self.status = Reason
 
     def SendJointMotion(self, Targets, Label, SceneId=None, SceneRequired=False, SceneCarry=None, Home=False, Grip=None,
-                        Waypoints=None, SpeedCap=None):
+                        Waypoints=None, SpeedCap=None, SpeedBoost=1, GripperBlend=None):
         """A joint-space move to Targets (raw, limited). Home: Home's route (HomeGripperPlan, PlanHomeRoute).
         Grip: the grip strength a gripper close was asked with (SetGripStrength). Waypoints: through these goals (raw), in
         order, instead of a planned route (PlanWaypointRoute: the bottle demo's moves near the bottle); Targets is then
-        the last of them. SpeedCap: the route's speed at most, in percent (a skill's moves: SkillPolicy.SpeedCapPercent)."""
+        the last of them. SpeedCap: the route's speed at most, in percent (a skill's moves: SkillPolicy.SpeedCapPercent).
+        SpeedBoost: times this (RouteSpeedPercent; the wave's swings). GripperBlend: ("end" | "start", raw): the jaws
+        moved to raw during the arm's motion (BlendGripper), opening over its end or closing over its start."""
         Asked = time.monotonic()
         Starting = object()
         self.MotionsStarting.add(Starting)  # no depth-camera open starts from here until the route does (or is refused)
@@ -7684,9 +8530,9 @@ class BridgeController:
                     with self.lock:
                         self.HomePrePlanGeneration += 1  # it failed, was cancelled or is still planning: plan here instead
                 # Off the motor lock: binding copies the measured scene (up to ~1400 boxes), planning takes seconds.
-                Snapshot.BindScene(SceneId, SceneRequired, SceneCarry)
-                # As send_ik: no route around the camera's measured obstacles plans again against the certain geometry alone.
-                SceneFallback = None
+                # As send_ik: no route around the camera's measured obstacles (or a scene only too old) plans again
+                # against the certain geometry alone.
+                SceneFallback = Snapshot.BindSceneOrStale(SceneId, SceneRequired, SceneCarry)
                 try:
                     Path = (Snapshot.PlanHomeRoute(Targets, Gripper) if Home else Snapshot.PlanWaypointRoute(Waypoints)
                             if Waypoints else Snapshot.PlanMotionRoute(Targets))
@@ -7697,6 +8543,8 @@ class BridgeController:
                     Snapshot.BindScene(None)
                     Path = Snapshot.PlanHomeRoute(Targets, Gripper) if Home else Snapshot.PlanMotionRoute(Targets)
                 FullAllowance = Snapshot.StartHasAllowance()
+            if GripperBlend is not None:
+                Path = Snapshot.BlendGripper(Path, GripperBlend[1], GripperBlend[0] == "end")
             Clash = Snapshot.PeerRouteClash(Path, Start)  # beside the other arm's route (both arms at once)
             if Clash:
                 raise ValueError(Clash)
@@ -7723,7 +8571,8 @@ class BridgeController:
                 self.SetGripStrength(Path, Start, Grip)
                 try:
                     self.AdoptScene(Snapshot)
-                    self.StartMotionRoute(Path, PlannedStart=Start, PlanSeconds=time.monotonic() - Asked, Note=Note, SpeedCap=SpeedCap)
+                    self.StartMotionRoute(Path, PlannedStart=Start, PlanSeconds=time.monotonic() - Asked, Note=Note,
+                                          SpeedCap=SpeedCap, SpeedBoost=SpeedBoost)
                     if PrePlanned is not None and self.MotionRoute is not None:
                         self.MotionRoute["PrePlanSeconds"] = PrePlanned["PlanSeconds"]
                 except RouteHeld as Stopped:
@@ -8521,11 +9370,11 @@ class BridgeController:
                 Requested, Pitch, InitialAngles=dict(Initial) if Initial is not None else None, Elbow=Elbow,
                 AssignReach=Gripper is None)
             return Route if Gripper is None else Snapshot.BlendGripperIntoRoute(Route, Gripper)
-        Snapshot.BindScene(SceneId, SceneRequired, SceneCarry)
         # The camera's measured obstacles are estimates: a route is planned around them when one exists, and when none
         # does the move is planned again against the certain geometry alone (the robot's body, the basket, the floor),
         # never refused for them (Aaran, 2026-11-08: refuse a move only when it surely collides). SceneFallback: why.
-        SceneFallback = None
+        # (A scene that is only too old is planned without, too: BindSceneOrStale.)
+        SceneFallback = Snapshot.BindSceneOrStale(SceneId, SceneRequired, SceneCarry)
         try:
             Path = PlanRoute()
         except ValueError as Error:
@@ -8637,13 +9486,15 @@ class BridgeController:
 
     def send_ik(self, slow: bool = False, Target: dict | None = None, PlanId: str | None = None,
                 GripperRaw: Any = None, SceneId=None, SceneRequired=False, SceneCarry=None,
-                UntilContact: bool = False) -> tuple[bool, str]:
+                UntilContact: bool = False, ContactMonitor: Any = None) -> tuple[bool, str]:
         """A Cartesian move. GripperRaw: a gripper goal that opens the jaws on the way (GRIPPER_WITH_TIP_OPEN_BY).
         A route planned ahead for exactly this move from where the arm is (PrePlanIk, FindPrePlan) starts without
         planning again, through the same checks as one planned here.
         UntilContact: a contact advance (ContactStop.py): the same route, run slowly and ended, holding, where the arm
         meets something that resists. Only a short move straight to its target (the planner's stages along the one
-        joint-space line), the gripper as it is: anything else is refused, nothing sent."""
+        joint-space line), the gripper as it is: anything else is refused, nothing sent. ContactMonitor: the advance's
+        monitor class (ContactStop.Monitor's signature; default ContactStop.Monitor): press_down's adds its own load rule
+        (RouteRunner.PressMonitor)."""
         Asked = time.monotonic()
         Starting = object()
         self.MotionsStarting.add(Starting)  # no depth-camera open starts from here until the route does (or is refused)
@@ -8711,8 +9562,22 @@ class BridgeController:
             if UntilContact:
                 Along = lambda Raw: {Name: self._slider_track_pos(Servo, Raw[Name]) for Name, Servo in self.servos.items()}
                 if not ContactStop.StraightRun(Along(StartRaw), [Along(Point) for Point in Path]):
-                    raise ValueError(f"A contact advance runs straight to its target; the checked route there ({len(Path)} "
-                                     "stages) goes round something. No motion sent.")
+                    # The planner went round something its 6 degree gates could not certify the line past. The line
+                    # itself may still be clear (2026-12-02: beside the cart every real push-in was refused here):
+                    # certify it through finer gates, with the same checks, before refusing. The camera's measured
+                    # obstacles are estimates, as in PlanIkRoute: when only they block the line, it is certified
+                    # against the certain geometry alone (the advance is slow and stops where it meets something).
+                    Straight = Snapshot.PlanStraightRoute(Path[-1])
+                    if Straight is None and SceneHasObstacles(Snapshot):
+                        Snapshot.BindScene(None)
+                        Straight = Snapshot.PlanStraightRoute(Path[-1])
+                        if Straight is not None:
+                            SceneFallback = SceneFallback or "the camera's measured obstacles left no straight line for the contact advance"
+                    if Straight is None or not ContactStop.StraightRun(Along(StartRaw), [Along(Point) for Point in Straight]):
+                        raise ValueError(f"A contact advance runs straight to its target; the checked route there ({len(Path)} "
+                                         "stages) goes round something, and the straight line could not be certified. "
+                                         "No motion sent.")
+                    Path = Straight
             if PlanId:
                 SelfCalibration.RecordEvent("BasketRoute", {"plan_id": PlanId, "start_raw": StartRaw,
                     "waypoints_raw": Path, "collision_version": Collision.Model["Version"],
@@ -8744,7 +9609,8 @@ class BridgeController:
                 try:
                     self.AdoptScene(Snapshot)
                     self.StartMotionRoute(Path, Calibration=slow, PlannedStart=StartRaw, PlanSeconds=time.monotonic() - Asked,
-                                          Contact=ContactStop.Monitor(time.monotonic(), dict(Requested), Pitch) if UntilContact else None)
+                                          Contact=(ContactMonitor or ContactStop.Monitor)(time.monotonic(), dict(Requested), Pitch)
+                                          if UntilContact else None)
                     if PrePlanned is not None and self.MotionRoute is not None:
                         self.MotionRoute["PrePlanSeconds"] = PrePlanned["PlanSeconds"]
                 except RouteHeld as Held:
@@ -8926,6 +9792,7 @@ class BridgeController:
                 "collision_version": Collision.Model["Version"],
                 "route_planner_version": Collision.PlannerVersion,
                 "route_executor_version": RouteExecutorVersion,
+                "motion_tuning": dict(self.MotionTuning), "servo_tuning": self.ServoTuningSnapshot(),
                 "speed_control_version": SpeedControlVersion,
                 # send_ik takes gripper_raw: an opening the route makes while the arm moves.
                 "gripper_with_tip_version": GripperWithTipVersion,
@@ -8933,6 +9800,8 @@ class BridgeController:
                 # Torque_Limit is lowered for now ({"level", "torque_limit"}; None: full strength).
                 "grip_strength_version": GripStrength.Version,
                 "grip_strength": self.GripStrength,
+                # The gripper's last load reading (SampleGripperLoad): a hint for the model, never a gate.
+                "gripper_load": self.GripperLoad,
                 # send_ik takes "until_contact" (ContactStop.py): a slow advance that ends, holding, where the arm meets
                 # something that resists; and how the last one ended ({"contact", "target_cm", "tip_cm", "short_cm", ...}),
                 # None once any other motion has started since.
@@ -8950,6 +9819,12 @@ class BridgeController:
                                  {"stage": Resuming["Stage"], "stages": Resuming["Stages"], "held": True} if Resuming else None),
                 "route_exit_version": RouteExitVersion,
                 "hold_settle_version": HoldSettleVersion,
+                # Hold goals past the target by the gravity feedforward and hold integral (GravityFeedforward, HoldIntegral):
+                # per joint parked that way, its true target and the two parts of its goal's offset (raw steps).
+                "gravity_ff_version": GravityFfVersion,
+                "hold_offsets": {Name: {"target_raw": Each.HoldOffsetTarget, "ff_raw": Each.HoldFfRaw,
+                                        "integral_raw": Each.HoldIntegralRaw, "frozen_error_raw": Each.HoldIntegralFrozen}
+                                 for Name, Each in self.servos.items() if Each.HoldOffsetTarget is not None},
                 # A clean "torque off" reading is re-asserted instead of coasting the arm (ReassertCleanTorqueOff).
                 "torque_reassert_version": TorqueReassertVersion,
                 "motion_timeout_ms": self.MotionTimeoutMs,
@@ -9858,6 +10733,13 @@ class BridgeController:
             return self.SetMotionSpeed(message.get("percent"))
         if command == "set_peer_coast":
             return SetPeerCoast(message.get("enabled"))
+        if command == "set_motion_tuning":
+            return self.SetMotionTuning(message.get("tuning"))
+        if command == "set_servo_tuning":
+            # It changes the servos' control loops (RAM only): from this PC only, never another device.
+            if Access != "local":
+                return False, "Servo tuning is set from the PC the arm is plugged into, not another device: nothing sent."
+            return self.SetServoTuning(message.get("joints"), Restore=message.get("restore") is True)
         if command == "move_servo":
             return self.move_servo(str(message.get("name", "")), message.get("raw"), message.get("scene_id"),
                                    message.get("scene_required") is True, message.get("scene_carry"), message.get("grip"))
@@ -10019,6 +10901,31 @@ class SecondArmController(BridgeController):
     def _reload_persistent_data(self) -> None:
         self._Derived = self.DerivedLimits()
         super()._reload_persistent_data()
+
+    # --- the desk frame (CLANCY DUAL, 2026-12-17: /run_route and /run_dual take both arms' waypoints in one frame)
+
+    def DeskToModel(self, Display: dict[str, float]) -> dict[str, float]:
+        """A display-frame point (the AI's desk frame: /point_to_object's, the primary arm's) in this arm's own model
+        frame: through the primary arm's frame and this arm's mount, by its touch calibration while that holds, else by
+        the CAD's mounts (SkillModelPoint). RouteRunner.DisplayToModel asks an arm that has this."""
+        Point = SkillModelPoint(self, Display)
+        if isinstance(Point, str):
+            raise ValueError(Point)
+        return Point
+
+    def ModelToDesk(self, Model: dict[str, float]) -> dict[str, float]:
+        """DeskToModel's inverse (MountCalibration.Apply undone: Left = Rz(yaw) (Right + shift) + offset)."""
+        From, To = controller.MountSide(), self.MountSide()
+        Shift = BottleDemo.MountShift(From, To)
+        Point = np.array([float(Model[Axis]) for Axis in "xyz"], dtype=float)
+        Fit = self.MountFit if From == "Right" and self.MountFitProblem() is None else None
+        if Fit:
+            Yaw = math.radians(Fit["yaw_deg"])
+            Rotation = np.array([[math.cos(Yaw), -math.sin(Yaw), 0.0], [math.sin(Yaw), math.cos(Yaw), 0.0], [0.0, 0.0, 1.0]])
+            Point = Rotation.T @ (Point - np.asarray(Fit["offset_cm"], dtype=float))
+        Primary = Point - Shift
+        Visual = controller.VisualPointFromModelPoint({Axis: float(Value) for Axis, Value in zip("xyz", Primary)})
+        return {"x": -float(Visual["x"]), "y": float(Visual["y"]), "z": float(Visual["z"])}
 
     # --- what it takes, and what must hold first
 
@@ -10604,6 +11511,8 @@ def StateMessage() -> dict[str, Any]:
         State["two_arm_motion"] = Mode() if callable(Mode) else "one-at-a-time"
         State["peer_coast"] = PeerCoastState()
         State["bottle_demo"] = DemoRunner.State()
+    # The wave (WaveDemo.py): with one arm too (the right waves alone when the left is not ready).
+    State["wave_demo"] = WaveRunner.State()
     # The Qwen + Skills framework (SkillRunner.py): where a skill run is, and whether skills may move the arm.
     State["skills"] = SkillRun.State()
     # What the skill policy was last sent (its words; the frame itself is GET /skills/view.jpg), or None.
@@ -10615,6 +11524,7 @@ def EmergencyStopAll() -> tuple[bool, str]:
     """The emergency stop: every arm coasts and disconnects, the primary first. Ok only when every arm's torque-off is
     confirmed (or it was not connected)."""
     DemoRunner.Cancel("the emergency stop")
+    WaveRunner.Cancel("the emergency stop")
     SkillRun.Cancel("the emergency stop")
     Ok, Text = controller.emergency_stop()
     Texts = [Text]
@@ -10642,7 +11552,7 @@ def Preempts(Message: dict[str, Any]) -> bool:
     return Command in ("stop_motion", "disconnect", "emergency_stop") or (
         Command == "toggle_torque" and isinstance(Message.get("enable"), bool)) or (
         Command in ("hand_guide", "hand_guide_calibrate") and Message.get("enable") is False) or (
-        Command in ("bottle_demo", "skill") and Message.get("action") == "stop")
+        Command in ("bottle_demo", "skill", "wave_demo") and Message.get("action") == "stop")
 
 
 def BumpPreemptGeneration() -> int:
@@ -10680,14 +11590,19 @@ def QueuedCommandStale() -> bool:
 def RunArmCommand(Message: dict[str, Any], Access: str = "local") -> tuple[bool, str]:
     """Message on the arm it names (RouteArm), refused for an arm the bridge does not have. The bottle demo's commands
     go to its runner, and while it runs other commands wait for it (DemoRefusal); a preempting one ends it."""
+    if Message.get("type") == "wave_demo":
+        return WaveRunner.Command(Message)
     if Message.get("type") == "bottle_demo":
+        if Message.get("action") != "stop" and WaveRunner.Busy():
+            return False, "The wave is running: the bottle demo waits for it. Press Stop to end the wave first. Nothing sent"
         return DemoRunner.Command(Message)
     if Message.get("type") == "skill":
         return SkillCommand(Message, Access)
     if Preempts(Message):
         DemoRunner.Cancel(str(Message.get("type")).replace("_", " "))
+        WaveRunner.Cancel(str(Message.get("type")).replace("_", " "))
         SkillRun.Cancel(str(Message.get("type")).replace("_", " "))
-    Refusal = DemoRefusal(Message) or SkillRefusal(Message)
+    Refusal = DemoRefusal(Message) or WaveRefusal(Message) or SkillRefusal(Message)
     if Refusal:
         return False, Refusal
     Arm = RouteArm(Message)
@@ -10795,6 +11710,80 @@ DemoRunner = BottleDemoRun.Runner(BottleDemoRun.Hooks(Arms=DemoArms, Needs=DemoN
                                                       Enter=DemoEnter, Fingerprint=DemoFingerprint))
 
 
+# THE WAVE (WaveDemo.py; 2026-11-30: a friendly "wave hello" from one button, every move still checked, Stop and the
+# emergency stop always work). Each ready arm waves (the bottle demo's gates; the left arm not ready: the right waves
+# alone and says why). While it runs, only these commands run beside it; any other is refused. Stop, Hold, Coast,
+# disconnect and the emergency stop end it, as they end the bottle demo.
+WaveAllowedCommands = DemoAllowedCommands[:-1] + ("wave_demo",)
+
+
+def WaveArmProblem(Arm: BridgeController) -> str | None:
+    """Why this arm cannot wave now, or None: the bottle demo's gates (DemoNeeds), each arm on its own, and its jaws not
+    holding anything (opening them would drop it)."""
+    Name = Arm.Label()
+    if not Arm.arm_connected:
+        return f"connect the {Name}"
+    if not Arm.torque_enabled:
+        return f"hold the {Name} (torque on)"
+    if Arm.MotionFault or Arm.ProtectionTrip or Arm.TripsToAcknowledge:
+        return f"clear the {Name}'s fault"
+    if not Arm.ZeroPoseRecorded():
+        return f"record the {Name}'s zero pose"
+    if Arm.HandGuide is not None or Arm.CalibrationActive:
+        return f"end the {Name}'s hand guiding or calibration"
+    if Arm.MotionInProgress() or Arm.RouteResumePending():
+        return f"wait for the {Name} to stop moving"
+    if Arm.servos[GRIPPER_NAME].GraspHold:
+        return f"the {Name} is holding something: put it down first"
+    if Arm.MountSide() == "Left":
+        Setup = Arm.SetupNeeds() if callable(getattr(Arm, "SetupNeeds", None)) else []
+        if Setup:
+            return f"finish the {Name}'s setup ({', '.join(Setup)})"
+        Problem = Arm.MountFitProblem() if callable(getattr(Arm, "MountFitProblem", None)) else "no touch calibration"
+        if Problem:
+            return f"touch-calibrate the {Name}'s mount ({Problem})"
+    return None
+
+
+def WaveArms() -> tuple[list[BridgeController], list[str]]:
+    """(the arms that may wave now, the right mount's first; why each other arm sits out)."""
+    Sides = {Arm.MountSide(): Arm for Arm in ArmControllers().values()}
+    Ready, Out = [], []
+    for Side in ("Right", "Left"):
+        Arm = Sides.get(Side)
+        if Arm is None:
+            continue
+        Problem = WaveArmProblem(Arm)
+        if Problem is None:
+            Ready.append(Arm)
+        else:
+            Out.append(f"the {Arm.Label()} is not ready ({Problem})")
+    return Ready, Out
+
+
+def WaveBlocked() -> str | None:
+    """Another task that drives the arms is under way, or None."""
+    if DemoRunner.Busy():
+        return "wait for the bottle demo"
+    if SkillRun.Busy():
+        return "wait for the skill run"
+    return None
+
+
+def WaveRefusal(Message: dict[str, Any]) -> str | None:
+    """Why a command may not run beside the running wave, or None."""
+    if not WaveRunner.Busy():
+        return None
+    Command = Message.get("type")
+    if Command in WaveAllowedCommands or (Command in ("hand_guide", "hand_guide_calibrate") and Message.get("enable") is False):
+        return None
+    return (f"The wave is running ({WaveRunner.Status.Step or WaveRunner.Status.State}): {Command} waits for it. "
+            "Press Stop to end the wave first. Nothing sent")
+
+
+WaveRunner = WaveDemo.Runner(WaveDemo.Hooks(Arms=WaveArms, Generation=PreemptGeneration, Blocked=WaveBlocked, Enter=DemoEnter))
+
+
 # THE QWEN + SKILLS FRAMEWORK (SkillRunner.py; Settings > AI framework, off by default; Aaran 2026-11-18). Qwen picks a
 # skill and its target, the VLA (SkillPolicyServer.py, its own Python) proposes each action chunk, SkillPolicy.CheckChunk
 # gates it, and only the arms' own checked commands move anything (waypoint routes at SkillPolicy.SpeedCapPercent, the
@@ -10845,6 +11834,8 @@ def SkillNeeds() -> list[str]:
         Needs.append("the depth camera")
     if DemoRunner.Busy():
         Needs.append("wait for the bottle demo")
+    if WaveRunner.Busy():
+        Needs.append("wait for the wave")
     return Needs
 
 
@@ -10947,6 +11938,8 @@ def SkillCommand(Message: dict[str, Any], Access: str) -> tuple[bool, str]:
         return SkillPolicy.TakeSignOff(Policy, Health, str(Message.get("phrase") or ""))
     if Action == "start" and DemoRunner.Busy():
         return False, "The bottle demo is running: a skill run waits for it. Nothing sent"
+    if Action == "start" and WaveRunner.Busy():
+        return False, "The wave is running: a skill run waits for it. Nothing sent"
     Ok, Text = SkillRun.Command(Message)
     if Ok and Action == "start":
         SkillTargetView.Forget()   # the app shows what this run's policy is sent, not the last run's
@@ -11128,6 +12121,12 @@ SecondLoops = {Id: ControlLoop(Arm, BRIDGE_FRAME_S, Name=f"so101-control-loop-{I
 # The Orbbec depth camera belongs to the bridge (one process can stream it).
 # SO101_DEPTH_CAMERA=0 leaves it closed, e.g. for another program to use it.
 depth_camera = OrbbecCamera.DepthCamera()
+# The wrist camera (C920 on the right hand, 2026-12-14): an extra close-up view for Qwen, read by an ffmpeg child process
+# (WristCamera.py), so its open never holds this process's interpreter lock. It opens only once the head camera streams
+# (or the head camera has failed again and again): the two share a USB hub, and every coordinate needs the head camera.
+wrist_camera = WristCamera.WristCamera()
+wrist_camera.MayOpen = lambda: depth_camera.FirstOpenDone.is_set() and (
+    depth_camera.Connected or not depth_camera.Running or depth_camera.FailedOpens >= 3)
 # Nothing recorded is deleted by itself (2026-11-17): low disk space is warned about instead, in /health and the log.
 DiskWatch = DiskSpace.Watch(SessionLog.CapturesRoot())
 
@@ -11205,6 +12204,7 @@ async def _lifespan(_app: FastAPI):
     for _Loop in SecondLoops.values():
         _Loop.start()
     depth_camera.Start()
+    wrist_camera.Start()
     DiskWatch.Start()
     if DatasetBridge.ShouldRun():
         DatasetLog.Start()
@@ -11227,6 +12227,7 @@ async def _lifespan(_app: FastAPI):
         control_loop.stop()
         await asyncio.to_thread(DatasetLog.Stop)
         await asyncio.to_thread(depth_camera.Stop)
+        await asyncio.to_thread(wrist_camera.Stop)
         await asyncio.to_thread(FlushBridgeEvents, 2.0)
 
 
@@ -11243,7 +12244,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Frame-Seq", "X-Depth-Range-Cm"],
+    expose_headers=["X-Frame-Seq", "X-Depth-Range-Cm", "X-Frame-Age-S"],
 )
 # Training data from every session (DatasetRecorder.py, its routes in DatasetBridge.py): its own sampler and writer
 # threads read the arms and the camera; the control loop never calls into it.
@@ -11295,6 +12296,7 @@ def health(request: Request = None) -> dict[str, Any]:  # request is None when c
             "route_planner_version": Collision.PlannerVersion,
             "route_executor_version": RouteExecutorVersion, "route_exit_version": RouteExitVersion,
             "hold_settle_version": HoldSettleVersion, "torque_reassert_version": TorqueReassertVersion,
+            "gravity_ff_version": GravityFfVersion, "gravity_feedforward": GravityFeedforward, "hold_integral": HoldIntegral,
             "minimum_tip_height_cm": None,
             "calibration_version": "archive-v2", "cad_version": "so101-urdf-v1",
             "depth_camera_version": DEPTH_CAMERA_VERSION,
@@ -11302,6 +12304,8 @@ def health(request: Request = None) -> dict[str, Any]:  # request is None when c
             "ik_solver_source": IkSolverSource, "ik_solver_source_stale": IkSolverSourceStale(),
             "route_check_workers": RouteChecks.WorkerCount(),
             "two_arm_version": TwoArmVersion, "arms": list(ArmControllers()),
+            # CLANCY QUICK's /run_route and CLANCY DUAL's /run_dual (the page asks for /run_dual only when this is here).
+            "run_route_version": RouteRunner.Version, "run_dual_version": DualRoute.Version,
             # The drive the recordings are on: "low" and a "warning" below DiskSpace.WarnBelowBytes. Nothing is deleted.
             "disk": DiskWatch.Status()}
 
@@ -11341,6 +12345,76 @@ def MotionCommand(Payload: dict[str, Any], request: Request = None) -> dict[str,
         except Exception as Exc:
             Result.update(ok=False, error=f"Could not archive calibration motion result: {Exc}")
     return Result
+
+
+def RouteRunnerArm(Name: str) -> BridgeController | None:
+    """POST /run_route's arm: by mount ("right", "left") or by Arms.json id."""
+    Sides = {Arm.MountSide().lower(): Arm for Arm in ArmControllers().values()}
+    return Sides.get(Name.lower()) or RouteArm({"arm": Name})
+
+
+def RouteRunnerBlocked() -> str | None:
+    return "wait for the wave, the bottle demo or the skill run" if TaskUnderWay() else None
+
+
+def RouteRunnerLeave() -> None:
+    _CommandContext.Generation = None
+    _CommandContext.Connection = None
+
+
+RouteRunnerHooks = RouteRunner.Hooks(Arm=RouteRunnerArm, Generation=PreemptGeneration, Blocked=RouteRunnerBlocked,
+                                     Enter=DemoEnter, Leave=RouteRunnerLeave)
+
+
+@app.post("/run_route")
+def RunRoute(Payload: dict[str, Any]) -> dict[str, Any]:
+    """CLANCY QUICK (RouteRunner.py): the AI's whole pick route, checked as a whole, then run as one chain. A plain def:
+    FastAPI runs it in its thread pool, off the event loop. Stop and the emergency stop end it (the preempt generation)."""
+    return RouteRunner.Execute(Payload, RouteRunnerHooks, PreemptGeneration())
+
+
+@app.post("/run_dual")
+def RunDual(Payload: dict[str, Any]) -> dict[str, Any]:
+    """CLANCY DUAL (DualRoute.py): both arms' waypoint lists as one task, each arm's list its own route run at the same
+    time, with sync barriers between them; both checked before either moves, and one arm's early end stops the other.
+    A plain def (FastAPI's thread pool). Stop and the emergency stop end both (the preempt generation)."""
+    return DualRoute.Execute(Payload, RouteRunnerHooks, PreemptGeneration())
+
+
+@app.post("/dual_measure")
+def DualMeasure(Payload: dict[str, Any]) -> dict[str, Any]:
+    """CLANCY DUAL (DualRoute.Measure): every target Qwen pointed at measured in one call (/point_to_object's measure
+    once per target, the surface point under the pixel, and each arm's reach facts). Data only."""
+    import PointToObject
+    Model = calibration.camera_model()
+    Pose = lambda Time: controller.CaptureArmPose(Time, RobotReference.ReferenceRaw(Model))
+
+    def Under(Each: dict[str, Any]) -> dict[str, Any]:
+        # The surface point under the pixel (as /depthcam/point), the pixel scaled from the image Qwen saw to the depth
+        # frame; the capture's depth gone (the camera keeps about 1.5 s): the newest frame, as /point_to_object does.
+        Pin = _depth_pin(Each) or depth_camera.Depth(None)
+        Intrinsics = depth_camera.Intrinsics()
+        if Pin is None or Intrinsics is None:
+            return {"ok": False, "error": "no depth frame for that capture"}
+        Height, Width = Pin["depth_mm"].shape[:2]
+        Sx = Width / float(Each["image_width"]) if Each.get("image_width") else 1.0
+        Sy = Height / float(Each["image_height"]) if Each.get("image_height") else 1.0
+        Result = DepthGeometry.PointAtPixel(Pin["depth_mm"], float(Each["u"]) * Sx, float(Each["v"]) * Sy, Intrinsics,
+                                            bool(Each.get("mirrored", False)))
+        if Result.get("ok") and DepthGeometry.ModelUsesDepthCamera(Model, Intrinsics):
+            X, Y, Z = DepthGeometry.CameraToDisplay(np.array(Result["camera_cm"]), Model)[0]
+            Result["display_cm"] = {"x": round(float(X), 2), "y": round(float(Y), 2), "z": round(float(Z), 2)}
+        return Result
+
+    return DualRoute.Measure(Payload, RouteRunnerHooks,
+                             lambda Each: PointToObject.Handle(Each, depth_camera, Model, Pose), Under)
+
+
+@app.post("/press_down")
+def PressDown(Payload: dict[str, Any]) -> dict[str, Any]:
+    """PRESS DOWN (RouteRunner.py): the tool straight down until it touches the desk or the item, or max_cm (default 5),
+    from where the arm stands or after moving to x, y, z, pitch. One press_down waypoint of /run_route, for manual tests."""
+    return RouteRunner.PressDown(Payload, RouteRunnerHooks, PreemptGeneration())
 
 
 @app.get("/ports")
@@ -11727,6 +12801,30 @@ def depthcam_frame(after: int = 0) -> Response:
     return Response(content=jpeg, media_type="image/jpeg", headers={**headers, "X-Frame-Seq": str(seq)})
 
 
+# --- Wrist camera (C920 on the right gripper) -----------------------------------
+# Evidence only (what is between the jaws, whether a grasp held): no endpoint measures or points in it.
+
+
+@app.get("/wristcam/status")
+def wristcam_status() -> dict[str, Any]:
+    return wrist_camera.Status()
+
+
+@app.get("/wristcam/frame.jpg")
+def wristcam_frame(after: int = 0) -> Response:
+    """Newest wrist frame newer than `after` (long-polls briefly; after=0: the newest at once). 503 when there is no
+    fresh frame (no camera, or it stopped); X-Frame-Age-S says how old the frame is."""
+    headers = {"Cache-Control": "no-store"}
+    latest = wrist_camera.WaitJpeg(after, 1.5)
+    if latest is None:
+        return Response(status_code=503, headers=headers)
+    seq, age, jpeg = latest
+    if seq == after:
+        return Response(status_code=204, headers=headers)
+    return Response(content=jpeg, media_type="image/jpeg",
+                    headers={**headers, "X-Frame-Seq": str(seq), "X-Frame-Age-S": f"{age:.3f}"})
+
+
 @app.get("/skills/view.jpg")
 def skills_view() -> Response:
     """What the skill policy (SmolVLA) was last sent: the camera frame with the target's box and crosshair drawn in
@@ -11785,6 +12883,28 @@ def depthcam_point(payload: dict[str, Any]) -> dict[str, Any]:
         x, y, z = DepthGeometry.CameraToDisplay(np.array(result["camera_cm"]), model)[0]
         result["display_cm"] = {"x": round(float(x), 2), "y": round(float(y), 2), "z": round(float(z), 2)}
     result["seq"] = pin["seq"]
+    return result
+
+
+@app.post("/point_to_object")
+def point_to_object(payload: dict[str, Any]) -> dict[str, Any]:
+    """Clancy Quick: the vision model's pixel on an object, snapped to the object's 3D shape (PointToObject.py). Data only."""
+    import PointToObject
+    model = calibration.camera_model()
+    try:
+        result = PointToObject.Handle(payload, depth_camera, model,
+                                      lambda Time: controller.CaptureArmPose(Time, RobotReference.ReferenceRaw(model)))
+    except Exception as exc:
+        return {"ok": False, "reason": f"point_to_object failed: {type(exc).__name__}: {exc}", "in_basket": False}
+    # The item's reach facts in the display frame (pan axis, distance, steepest usable wrist pitch): data for the AI.
+    center = result.get("center_cm") if isinstance(result, dict) else None
+    if result.get("ok") and center and not result.get("in_basket"):
+        arm = RouteRunnerHooks.Arm(str(payload.get("arm") or "right")) if isinstance(payload, dict) else None
+        if arm is not None:
+            try:
+                result["reach"] = RouteRunner.ReachFacts(arm, center, result.get("top_z_cm"))
+            except Exception as exc:
+                result["reach"] = {"error": f"{type(exc).__name__}: {exc}"}
     return result
 
 

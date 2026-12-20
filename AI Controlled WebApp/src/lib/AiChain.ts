@@ -12,7 +12,9 @@ import type { Point3, TargetPose } from "./robotModel";
 // A chain counts as ONE motion of the task (MAX_AI_TASK_STEPS).
 // What may not be chained (ChainRefusalReason) keeps apart the steps the
 // GRASP PLAN and the guard rely on: the descent onto the object stays its own
-// motion (the next image checks the open jaws beside it before the close), a
+// motion (the next image checks the open jaws beside it before the close;
+// a THREE-LEG CHAIN, below, may lead a close and lift with the GRASP PLAN's
+// descent, its close gated on the gripper's reading instead), a
 // close is chained only before a straight lift (never after a move, which
 // would close the jaws wherever it ends), and the jaws never open or narrow
 // beside the object below its top, where the moving jaw swings toward it.
@@ -284,16 +286,108 @@ function ChainShapeReason(Shape: ChainShape): string | null {
 // the bridge, or not sent (a check against the arm as the first leg left it failed, or the send failed).
 export type ChainLegResult = "sent" | "skipped" | "refused" | "not-sent";
 // Together: it ran as one motion (one "together" leg, its result the first; the second stays null).
-export type ChainRun = { Order: ChainOrder; Gripper: string; Tip: string; Results: [ChainLegResult | null, ChainLegResult | null]; Why: string | null;
-  Together?: boolean };
+// First: a THREE-LEG CHAIN's first tip move in words (below), run before the gripper and tip legs; Results then has
+// three entries, the first move's first.
+export type ChainRun = { Order: ChainOrder; Gripper: string; Tip: string; Results: (ChainLegResult | null)[]; Why: string | null;
+  Together?: boolean; First?: string };
+
+// THREE-LEG CHAIN (2026-12-04, Aaran: chained moves approved, to cut a model round trip per pick): a motion_proposal
+// may also give "first_target_cm" (an absolute X, Y, Z, with "first_wrist_pitch_degrees"): a tip move run BEFORE the
+// chain's gripper action and tip move, so descend -> close -> lift (gripper_before) or lift-out/carry -> carry -> drop
+// (gripper_after) is ONE motion of the task, one approval, and one check-in after it. Its move_delta_cm, if any, is
+// from the first target. Every leg is still checked from the live arm before it is sent (App.tsx chainLegIssues) and
+// certified by the bridge, every motion-time stop still ends it, and any leg not sent ends the chain with a check-in
+// at once. What the image at a check-in between the descent and the close checked (the open jaws beside the object)
+// is checked instead by the CLOSE GATE (ChainCloseGateIssue) from the gripper's reading before the close is sent, and
+// the camera checks the whole chain at the check-in after it.
+export const ThreeLegRules = {
+  // The first move of a descend -> close -> lift ends within this of the GRASP PLAN's grasp point (a warning, as every
+  // chain rule; the close gate below decides at run time).
+  OnGraspCm: 1.0,
+  // CLOSE GATE: the jaws read within this (fraction) of where they were sent (an object they hit on the way pushes them),
+  GripperOffFraction: 0.05,
+  // and the gripper's load at most this (percent of the servo's; empty jaws read about 6%), when the bridge reports it.
+  MaxLoadPercent: 20,
+  // A load reading older than this (s) is not used.
+  LoadFreshS: 2,
+};
+
+/** The first move of a three-leg chain as the rules see it (AI display frame). */
+export type FirstLegShape = { Start: Point3; End: Point3; GripperKind: "open" | "narrow" | "close"; Order: ChainOrder;
+  // The GRASP PLAN's grasp point, when the task has one and the jaws do not hold its object.
+  GraspPoint: Point3 | null; Task: ChainTask | null; Held: ChainHeld | null };
+
+/**
+ * Why a three-leg chain's first move may not lead its chain, or null: a close after it only where the GRASP PLAN's
+ * grasp point is (the descent onto the object is the plan's, never one of the model's own), and an opening or a
+ * narrowing after it never low beside the task object (the moving jaw swings toward it). A warning, as every chain rule.
+ */
+export function FirstLegRefusalReason(Shape: FirstLegShape): string | null {
+  if (Shape.GripperKind === "close" && Shape.Order === "before") {
+    if (!Shape.GraspPoint) return "A descent is chained with the close only onto a GRASP PLAN's grasp point, and this task object has none: propose the descent alone.";
+    const Off = Math.hypot(Shape.End.x - Shape.GraspPoint.x, Shape.End.y - Shape.GraspPoint.y, Shape.End.z - Shape.GraspPoint.z);
+    if (Off > ThreeLegRules.OnGraspCm) {
+      return `first_target_cm ends ${Cm(Off)} cm from the GRASP PLAN's grasp point (X ${Cm(Shape.GraspPoint.x)}, Y ${Cm(Shape.GraspPoint.y)}, Z ${Cm(Shape.GraspPoint.z)}): a descent is chained with the close only onto the grasp point. Copy the NEXT STEP, or propose the descent alone.`;
+    }
+    return null;
+  }
+  if (Shape.GripperKind !== "close" && !Shape.Held && Shape.Task && Shape.Order === "before" && ChainLowBeside(Shape.Task, Shape.End) != null) {
+    return `first_target_cm ends beside the ${Shape.Task.Label} below its top, where the gripper would then ${Shape.GripperKind}: the moving jaw swings toward it. Propose the move alone.`;
+  }
+  return null;
+}
+
+/** What the close gate reads before a three-leg chain's close is sent, after its descent settled. */
+export type CloseGateReading = { CommandedFraction: number; PresentFraction: number; LoadPercent: number | null; LoadAgeS: number | null;
+  // The bridge stopped the descent's route (a motion abort since it was sent: lib/AiTaskLoop.ts BridgeStoppedSince).
+  BridgeStopped: boolean };
+
+/**
+ * CLOSE GATE: why a three-leg chain's close is not sent where its descent ended, or null. The check-in between them
+ * used to show the model the open jaws beside the object before it closed them; now the gripper says it: the jaws still
+ * where they were sent (an object hit on the way down pushes them), no load on them, and the bridge did not stop the
+ * descent. (The tip's arrival within ChainRules.ArrivedCm is checked before this, as for every leg.) The chain then
+ * ends with a check-in at once, whose image the model judges.
+ */
+export function ChainCloseGateIssue(Reading: CloseGateReading): string | null {
+  if (Reading.BridgeStopped) return "the bridge stopped the descent before the close";
+  const Off = Math.abs(Reading.PresentFraction - Reading.CommandedFraction);
+  if (Off > ThreeLegRules.GripperOffFraction) {
+    return `the jaws read ${Percent(Reading.PresentFraction)} open after the descent, not the ${Percent(Reading.CommandedFraction)} they were set to: something pushed them on the way down, so the close was not sent`;
+  }
+  const Load = Reading.LoadPercent == null ? null : Math.abs(Reading.LoadPercent);
+  if (Load != null && Reading.LoadAgeS != null && Reading.LoadAgeS <= ThreeLegRules.LoadFreshS && Load > ThreeLegRules.MaxLoadPercent) {
+    return `the gripper read a ${Math.round(Load)}% load after the descent (more than ${ThreeLegRules.MaxLoadPercent}%): the jaws are pressing on something, so the close was not sent`;
+  }
+  return null;
+}
+
+const Ordinal = (Index: number) => ["first", "second", "third", "fourth"][Index] ?? `#${Index + 1}`;
+/** A chain leg's place in words: "first", "second", "third". */
+export function ChainPartWord(Index: number) {
+  return Ordinal(Index);
+}
+
+/** The legs of a chain run in order, in words. */
+export function ChainRunLegs(Run: ChainRun): string[] {
+  const Two = Run.Order === "before" ? [Run.Gripper, Run.Tip] : [Run.Tip, Run.Gripper];
+  return Run.First ? [Run.First, ...Two] : Two;
+}
 
 /** Whether a split chain's Part (1 or 2) is its tip move: second when the gripper acts before it, first when after. */
 export function ChainPartIsTip(Order: ChainOrder, Part: 1 | 2) {
   return (Part === 2) === (Order === "before");
 }
 
+/** The leg number (1-based) of a chain's last tip move, the one that ends at its final target: a three-leg chain
+ *  (HasFirst) adds its first tip move in front. A refused leg at or before it means the final target never ran. */
+export function ChainLastTipPart(Order: ChainOrder, HasFirst: boolean) {
+  return (Order === "before" ? 2 : 1) + (HasFirst ? 1 : 0);
+}
+
 /** What an approved chain did, for the check-in after it: which leg ran, which did not and why. */
 export function DescribeChainRun(Run: ChainRun) {
+  if (Run.First) return DescribeThreeLegRun(Run);
   const Legs = Run.Order === "before" ? [Run.Gripper, Run.Tip] : [Run.Tip, Run.Gripper];
   const [First, Second] = Run.Results;
   const Why = Run.Why ? `: ${Run.Why.replace(/\.$/, "")}` : "";
@@ -310,4 +404,19 @@ export function DescribeChainRun(Run: ChainRun) {
   if (First === "skipped") return `${Head}; the first part had nothing to do (${Run.Order === "before" ? "the gripper was already there" : "the tip was already there"}), and the second ran.`;
   if (Second === "skipped") return `${Head}; the first part ran, and the second had nothing to do (${Run.Order === "before" ? "the tip was already there" : "the gripper was already there"}).`;
   return `${Head}; both parts ran, in that order.`;
+}
+
+/** A three-leg chain's run for the check-in: which legs ran and which did not, and why. */
+function DescribeThreeLegRun(Run: ChainRun) {
+  const Legs = ChainRunLegs(Run);
+  const Head = `It was a chained motion of ${Legs.length} parts: first ${Legs[0]}, then ${Legs.slice(1).join(", then ")}`;
+  const Why = Run.Why ? `: ${Run.Why.replace(/\.$/, "")}` : "";
+  const Stopped = Run.Results.findIndex(Result => Result === "refused" || Result === "not-sent");
+  if (Stopped < 0) {
+    const Skipped = Legs.filter((_, Index) => Run.Results[Index] === "skipped");
+    return `${Head}; ${Skipped.length ? `every part ran or had nothing to do (${Skipped.join("; ")} had nothing to do)` : "every part ran, in that order"}.`;
+  }
+  const Ran = Legs.slice(0, Stopped).filter((_, Index) => Run.Results[Index] === "sent");
+  const How = Run.Results[Stopped] === "refused" ? "was refused by the bridge" : "was not sent";
+  return `${Head}; ${Ran.length ? `only ${Ran.join(" and ")} ran` : "no part ran"}: the ${Ordinal(Stopped)} part (${Legs[Stopped]}) ${How}${Why}, and nothing after it was sent.`;
 }

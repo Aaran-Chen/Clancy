@@ -22,7 +22,13 @@
 // Kept in this browser; the task log and each training-data episode say which one ran. Settings and the AI tab's picker
 // (components/AiFrameworkPicker.tsx) read this one stored value through lib/UseAiFramework.ts, so each shows the other's change.
 
-export type AiFramework = "base" | "spatial" | "skills" | "pi05";
+//   "quick"    Clancy Quick (Aaran 2026-12-11, booth demo; lib/ClancyQuick.ts): Qwen drives the arm directly, one item at a
+//              time: it points at the item on the camera image, the bridge measures it (/point_to_object), Qwen writes the
+//              route's waypoints and the bridge runs them (/run_route) with its own checks. No red-line keep-out here.
+//   "dual"     Clancy Dual (Aaran 2026-12-17; lib/ClancyDual.ts): Qwen plans for BOTH arms: a step's roles (e.g. one arm holds
+//              a bag down while the other unzips it) and phases, each arm's waypoints run at once on the bridge (/run_route
+//              per arm), the next phase only when both finished; "lockstep" phases move two hands on one item together.
+export type AiFramework = "base" | "spatial" | "skills" | "pi05" | "quick" | "dual";
 /** The skill policies System 1 can be (back end/SkillPolicy.py Policies): the bridge's names for them. */
 export type SkillPolicyName = "smolvla" | "pi05";
 export const AiFrameworks: { Value: AiFramework; Label: string; Detail: string }[] = [
@@ -30,6 +36,8 @@ export const AiFrameworks: { Value: AiFramework; Label: string; Detail: string }
   { Value: "spatial", Label: "Clancy + Spatial", Detail: "Adds a pointing stage that checks the measured object against the model's own point on it, and falls back to Base when they disagree." },
   { Value: "skills", Label: "Clancy + SmolVLA", Detail: "Qwen plans each step and points at the target; a small learned policy (SmolVLA) does simple skills (pick, place, push) in short checked chunks; anything else, or any doubt, goes back to Base. Off by default; moves the arm only after your sign-off." },
   { Value: "pi05", Label: "Clancy + π0.5", Detail: "The same skills pipeline with π0.5 (Physical Intelligence's larger policy) doing the simple skills instead of SmolVLA: Qwen plans and points, every chunk passes the same checks, anything else, or any doubt, goes back to Base. Its sign-off is its own (SmolVLA's does not count), and until a fine-tuned π0.5 checkpoint runs it only runs dry." },
+  { Value: "quick", Label: "Clancy Quick", Detail: "Qwen points at one item at a time, the bridge measures it, and Qwen writes the arm's route (waypoints) itself; the bridge runs and checks each route. Fast, for the demo." },
+  { Value: "dual", Label: "Clancy Dual", Detail: "Qwen plans both arms together: one arm can hold something down or steady while the other works, or both take one large item. Each phase runs both arms at once and the next starts when both are done; the bridge checks every move, the other arm included." },
 ];
 /** Whether the framework runs the Qwen + Skills pipeline (the bridge runs the task with a learned skill policy). */
 export function IsSkillsFramework(Value: unknown): Value is "skills" | "pi05" {
@@ -63,7 +71,7 @@ export function SubscribeAiFramework(OnChange: () => void): () => void {
 }
 
 export function NormalizeAiFramework(Value: unknown): AiFramework {
-  return Value === "spatial" || Value === "skills" || Value === "pi05" ? Value : "base";
+  return Value === "spatial" || Value === "skills" || Value === "pi05" || Value === "quick" || Value === "dual" ? Value : "base";
 }
 export function GetAiFramework(): AiFramework {
   return NormalizeAiFramework(Read(FrameworkKey));

@@ -40,7 +40,8 @@ actual model availability, requests, proposal review, movement, settling and
 motor faults. The portrait is decorative; the adjacent text announces the
 state accessibly. Eye blinks and thinking animation respect reduced motion.
 An idle AI panel shows an approval placeholder instead of presenting current
-coordinates as a proposed movement. Proposal approval and all motor controls
+coordinates as a proposed movement. Base Clancy (the default) runs its moves without
+approval. Proposal approval and all motor controls
 continue through the existing command checks.
 
 The theme lives in src/components/ArcadeHud.css, SynthwaveTheme.css and
@@ -59,8 +60,9 @@ a drag. Handles can be switched off in Settings (Show joint handles).
 Select a joint by clicking its handle, its row or name, or a visible part of the
 active arm in the CAD view. The corresponding link lights up, and a green arc
 with an amber current-angle spoke appears around the actual calibrated joint
-axis. The arc shows configured joint limits; basket collision checks still
-decide whether a proposed motion is allowed. The inactive arm cannot be selected.
+axis. The arc shows configured joint limits; basket collision checks
+decide whether a proposed motion is allowed only while `ContactRefusals` in
+`back end/RouteRunner.py` is `True` (it is `False` at present). The inactive arm cannot be selected.
 
 In Manual mode the selected joint's arc in the 3D view is also a dial: a knob on
 the arc marks the joint's target. Dragging the knob, the arc or the selected

@@ -302,7 +302,7 @@
 /* The AI's one-line "what I'm doing" (action_line): one line in the text colour, the whole line in its title. */
 .ai-companion-copy p[data-action] { overflow: hidden; color: var(--text); white-space: nowrap; text-overflow: ellipsis; overflow-wrap: normal; }
 /* The last capture's one status line (color / depth, measured / estimated) under the route line; amber when degraded. */
-.dashboard-app .ai-capture-line { display: block; min-width: 0; margin: 0 14px; color: var(--muted); font-size: 11px; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dashboard-app .ai-capture-line, .dashboard-app .ai-in-use > div { display: block; min-width: 0; margin: 0 14px; color: var(--muted); font-size: 11px; line-height: 1.45; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dashboard-app .ai-capture-line[data-warn] { color: var(--caution, #ffc46b); }
 .ai-companion-light { position: absolute; right: 10px; top: 10px; width: 5px; height: 5px; border-radius: 1px; background: var(--go); }
 .ai-companion[data-state="offline"] .ai-companion-light { background: var(--dim); }

@@ -129,13 +129,27 @@ Test('the current roll is kept whenever it plans', () => {
   }
 });
 
-Test('the steps turn the roll first, out of the way, and only to the plan\'s roll', () => {
+Test('the steps turn the roll over the object, by the hover point, before the descent, and only to the plan\'s roll', () => {
   const Plan = Rolled.Plan, From = Plan.RollFromRaw;
   const HomeTip = New.mirrorDisplayPoint(New.forwardKinematics(New.currentAngles(Home())).at(-1));
   const Step = (Tip, RollRaw, Fraction = 0.04) => New.NextPlannedGraspStep(Plan, Tip, { GripperFraction: Fraction, Closed: false, RollRaw }, 'box');
-  const Turn = Step(HomeTip, From);
-  Assert.match(Turn, new RegExp(`turn the wrist roll \\d+ deg \\(raw ${From} to ${Plan.RollRaw}\\)`));
-  Assert.ok(Turn.includes(`"motion_proposal":{"direct_servo_targets":[{"name":"wrist_roll","target_raw":${Plan.RollRaw}}]}`), Turn);
+  // From Home, far from the hover point: the gripper opens and the arm goes over the object first, the roll as it is
+  // (2026-12-02 19:46: turned at Home, beside the robot's body, the jaws could not open there and the task ended).
+  const First = Step(HomeTip, From);
+  Assert.doesNotMatch(First, /wrist_roll/);
+  Assert.match(First, /open the gripper to \d+% and go to the HOVER POINT/);
+  const Opened = Step(HomeTip, From, Plan.OpenFraction);
+  Assert.doesNotMatch(Opened, /wrist_roll/);
+  Assert.match(Opened, /go to the HOVER POINT/);
+  // By the hover point (at it, or stopped a little off it), the jaws open: the turn, before any descent.
+  for (const Tip of [Plan.Hover, { ...Plan.Hover, x: Plan.Hover.x + 1.5, y: Plan.Hover.y - 1, z: Plan.Hover.z - 0.6 }]) {
+    const Turn = Step(Tip, From, Plan.OpenFraction);
+    Assert.match(Turn, new RegExp(`turn the wrist roll \\d+ deg \\(raw ${From} to ${Plan.RollRaw}\\) before going down to it`));
+    Assert.ok(Turn.includes(`"motion_proposal":{"direct_servo_targets":[{"name":"wrist_roll","target_raw":${Plan.RollRaw}}]}`), Turn);
+    Assert.doesNotMatch(Turn, /descend/);
+  }
+  // Turned there: the usual steps from the hover point, no roll in them.
+  Assert.doesNotMatch(Step(Plan.Hover, Plan.RollRaw, Plan.OpenFraction), /wrist_roll/);
   // Low beside it: rise first.
   const Low = { ...Plan.Grasp, x: Plan.Grasp.x + 0.5 };
   Assert.match(Step(Low, From), /rise straight up to the HOVER POINT height Z [\d.]+ before turning it/);

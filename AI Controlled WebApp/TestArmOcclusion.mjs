@@ -92,9 +92,10 @@ const Point = P => `X ${P.x.toFixed(1)}, Y ${P.y.toFixed(1)}, Z ${P.z.toFixed(1)
 const Deg = Pitch => Number(Pitch.toFixed(1));
 const StepCm = Value => Math.abs(Value) < 0.05 ? 0 : Number(Value.toFixed(1));
 const PlanText = Escape(`RIGHT ARM (from that measurement): graspable: GRASP POINT ${Point(Plan.Grasp)} with wrist ${Deg(Plan.Pitch)} deg; HOVER POINT ${Point(Plan.Hover)} with wrist ${Deg(Plan.HoverPitch)} deg`);
-const Descent = Escape(`descend straight down to the GRASP POINT Z ${Plan.Grasp.z.toFixed(1)}:`);
-const DescentFrom = Tip => ({ move_delta_cm: { left: StepCm(Plan.Grasp.x - Tip.x), farther: StepCm(Plan.Grasp.y - Tip.y), up: StepCm(Plan.Grasp.z - Tip.z) },
-  wrist_pitch_degrees: Deg(Plan.Pitch) });
+// (THREE-LEG CHAIN, lib/AiChain.ts, 2026-12-04: the descent, the close and the lift are ONE motion, from wherever the tip is.)
+const Descent = Escape(`descend straight down to the GRASP POINT Z ${Plan.Grasp.z.toFixed(1)}, then close the gripper`);
+const DescentFrom = () => ({ first_target_cm: { x: StepCm(Plan.Grasp.x), y: StepCm(Plan.Grasp.y), z: StepCm(Plan.Grasp.z) },
+  first_wrist_pitch_degrees: Deg(Plan.Pitch), move_delta_cm: { left: 0, farther: 0, up: Number((Plan.LiftStepCm ?? Api.GraspRules.LiftCm).toFixed(1)) }, gripper_before: 0 });
 // The arm stopped at the plan's HOVER POINT: the pose the plan checked there, the gripper 60% open as recorded.
 const IkJoints = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll'];
 const ServosHover = Snapshot({ ...Object.fromEntries(IkJoints.map(Name => [Name, Math.round(Api.rawFromAngle(Api.INITIAL_SERVOS[Name], Plan.Poses.Hover[Name]))])), gripper: 1599 });
@@ -276,5 +277,8 @@ Test('not seen with the arm away from its last spot, or after a close: still a l
 Test('the system prompt\'s HIDDEN RULE, and the chained-motion rule\'s image check that allows for it', () => {
   const Prompt = Api.AiPrompt('', true, true, 'Behind');
   Assert.match(Prompt, /HIDDEN RULE: when the TASK OBJECT line says the object is HIDDEN BY THE GRIPPER, the arm is over or beside where the camera last measured it and covers it in the image: that is normal while grasping, not a lost object\. Its last full measurement and GRASP PLAN stand: do not ask the user to confirm it from the image, and do not reply ask because you cannot see it; follow the NEXT STEP\./);
-  Assert.match(Prompt, /\(always its own motion, so the next image shows the open jaws beside it before the close, unless the gripper hides it there\)/);
+  // (THREE-LEG CHAIN, 2026-12-04: the descent, close and lift run as one motion when the NEXT STEP gives them so, the close
+  // gated on the gripper's reading instead of an image between them, so the rule no longer asks for that image.)
+  Assert.match(Prompt, /the descent to an object's grasp point \(its own motion unless the NEXT STEP gives it as first_target_cm\)/);
+  Assert.match(Prompt, /the app sends the close only if the gripper reads its open jaws untouched and unloaded where the descent ends, and you judge the image after the lift/);
 });

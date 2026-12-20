@@ -306,3 +306,40 @@
   .dashboard-app .dashboard-layout .wide-field input[type="number"] { height: 26px; }
   .dashboard-app .dashboard-layout .button-grid .action-button { height: 26px; }
 }
+
+/* ---- Free resizing (components/ResizeHandle.tsx). ----
+   Every section's bottom edge drags its height, and in AI mode the edge between the
+   AI card and the panels beside it drags their width; both are kept per mode. A
+   sized panel keeps its size: its content scrolls inside it and the column scrolls
+   instead of compacting or zooming. Double-click an edge for the fitted size. */
+.dashboard-app .dashboard-layout .dashboard-section { position: relative; }
+.dashboard-app .dashboard-layout .dashboard-section[data-user-height] > .dashboard-section-content { flex: 1 1 auto; overflow: auto; }
+.dashboard-app .dashboard-layout .dashboard-section[data-user-height].ai-panel > .dashboard-section-content > .ai-reply { flex: none; }
+.dashboard-app .dashboard-layout[data-mode="Ai"] .column-fit [data-section][data-user-height] { align-self: start; }
+.panel-resize-handle { position: absolute; z-index: 6; outline: none; touch-action: none; user-select: none; }
+.panel-resize-handle[data-axis="Height"] { left: 0; right: 0; bottom: 0; height: 7px; cursor: row-resize; }
+.panel-resize-handle[data-axis="Width"] { top: 0; bottom: 0; left: -10px; width: 8px; cursor: col-resize; pointer-events: auto; }
+.panel-resize-handle > span { position: absolute; border-radius: 2px; background: #828577; opacity: 0; transition: opacity .12s; }
+.panel-resize-handle[data-axis="Height"] > span { left: calc(50% - 22px); bottom: 2px; width: 44px; height: 3px; }
+.panel-resize-handle[data-axis="Width"] > span { top: calc(50% - 22px); left: 2px; width: 3px; height: 44px; }
+.panel-resize-handle:hover, .panel-resize-handle:focus-visible { background: #b08c484a; }
+.panel-resize-handle:hover > span, .panel-resize-handle:focus-visible > span { opacity: 1; background: #edbf76; }
+:root[data-panel-resizing="Height"], :root[data-panel-resizing="Height"] * { cursor: row-resize !important; user-select: none !important; }
+:root[data-panel-resizing="Width"], :root[data-panel-resizing="Width"] * { cursor: col-resize !important; user-select: none !important; }
+.dashboard-app .dashboard-layout[data-mode="Ai"] .control-column > .column-fit { position: relative; }
+.dashboard-app .dashboard-layout .ai-side-track { position: absolute; grid-column: 2; grid-row: 1 / -1; inset: 0; pointer-events: none; }
+
+/* The AI's reasoning for the current task (components/AiReasoningLog.tsx): the reply's
+   look, a scrolling list newest at the bottom, taking the AI card's spare height. */
+.dashboard-app .dashboard-layout .ai-panel > .dashboard-section-content > .ai-reasoning { flex: 1 1 96px; }
+.ai-reasoning { position: relative; display: flex; flex-direction: column; gap: 6px; min-height: 72px; margin: 0 14px; padding: 8px 10px 9px 8px; border-left: 2px solid var(--lamp-line, var(--line)); border-radius: 0 var(--radius-sm, 2px) var(--radius-sm, 2px) 0; background: var(--lamp-wash, transparent); color: var(--muted); font-size: 12px; line-height: 1.5; }
+.ai-reasoning-head { display: flex; align-items: center; gap: 8px; flex: none; }
+.ai-reasoning-head small { margin-left: auto; font-size: 11px; }
+.ai-reasoning-head button { height: 20px; padding: 0 7px; border: 1px solid var(--lamp-line, #ffffff24); border-radius: 2px; color: var(--lamp, #a2c7fa); background: transparent; font-size: 11px; cursor: pointer; }
+.ai-reasoning-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-wrap: anywhere; }
+.ai-reasoning-entry { display: flex; flex-direction: column; padding: 4px 0; border-top: 1px solid #ffffff0d; }
+.ai-reasoning-entry:first-child { border-top: 0; padding-top: 0; }
+.ai-reasoning-task { margin: 2px 0 3px; color: var(--lamp, var(--text)); font-size: 11px; }
+.ai-reasoning-meta { color: #85887c; font-size: 10px; }
+.ai-reasoning-text { color: var(--text); }
+.ai-reasoning-empty { font-size: 11px; }

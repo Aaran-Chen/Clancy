@@ -212,7 +212,7 @@ async function RunGroup(Group) {
       }
     }
   };
-  const Divider = Index => Page.getByRole("separator").nth(Index);
+  const Divider = Index => Page.locator(".dashboard-divider").nth(Index);
   const Submit = async Text => {
     await Page.getByPlaceholder("Describe a task or movement").fill(Text);
     await Page.getByRole("button", { name: "Send to AI", exact: true }).click();

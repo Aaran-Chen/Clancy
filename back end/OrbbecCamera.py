@@ -64,6 +64,12 @@ print(Marker + json.dumps({"devices": int(Ob.Context().query_devices().get_count
 """
 ColorSize = (1280, 720)
 DepthSizes = ((848, 480), (640, 480), (640, 400))
+# 2026-12-13: on the USB hub shared with both arms' adapters, raw BGR 1280x720@30 plus depth (~110 MB/s) opened but never
+# delivered a frame. MJPG color is ~10x lighter, so it is tried first; and each open that delivers nothing steps the
+# frame-rate ceiling down (30 -> 15 -> 10 -> 5) until one streams.
+ColorFormatOrder = ("MJPG", "BGR", "RGB")
+FrameRates = (30, 15, 10, 5)
+FpsSteps = 0
 # The SDK's own log (Log/OrbbecSDK.log.txt), errors only since 2026-10-03: rolled over past 10 MB, every old one kept (LogRotation, 2026-11-17), once per
 # bridge before the SDK opens it (2026-10-07 audit 2 M4: 102 MB were left from before; the SDK's own cap is 3 x 100 MB).
 SdkLogDirectory = Path(__file__).resolve().parent / "Log"
@@ -176,8 +182,8 @@ class OrbbecSource:
             except Exception:
                 return None
 
-        for Fps in (30, 15, 10, 5):
-            Color = next((P for Format in (Ob.OBFormat.BGR, Ob.OBFormat.RGB, Ob.OBFormat.MJPG)
+        for Fps in FrameRates[min(FpsSteps, len(FrameRates) - 1):]:
+            Color = next((P for Format in (getattr(Ob.OBFormat, Name) for Name in ColorFormatOrder)
                           if (P := Find(Colors, *ColorSize, Format, Fps)) is not None), None)
             Depth = next((P for Size in DepthSizes if (P := Find(Depths, *Size, Ob.OBFormat.Y16, Fps)) is not None), None)
             if Color is not None and Depth is not None:
@@ -330,6 +336,7 @@ class DepthCamera:
             Self.FailedOpens = 0
             Self.Source, Self.Info, Self.IntrinsicsValue, Self.Error = Source, dict(Source.Info), dict(Source.Intrinsics), None
             Misses = 0
+            SeqAtOpen = Self.Seq
             try:
                 while Self.Running:
                     Pair = Source.Read(500)
@@ -342,6 +349,9 @@ class DepthCamera:
                     Self.Push(*Pair)
             except Exception as Exc:
                 Self.Error = f"{type(Exc).__name__}: {Exc}"
+                global FpsSteps
+                if Self.Seq == SeqAtOpen and Self.Opener is OrbbecSource:
+                    FpsSteps = min(FpsSteps + 1, len(FrameRates) - 1)
             finally:
                 Source.Close()
                 Self.Source = None

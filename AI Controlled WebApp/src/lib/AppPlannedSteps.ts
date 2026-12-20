@@ -22,6 +22,10 @@ export const AppStepRules = {
   RunWhileHidden: true,
   // The task object counts as left where it stood (a grasp that did not hold it) within this of its planned spot.
   LeftBehindCm: 2,
+  // ... and after a close that reached its target with nothing stopping the jaws (a soft object's partial close, no grasp
+  // hold): anywhere this near where it stood, still on its support, it is not in the jaws (pushed aside, 2026-12-03 09:47:
+  // the ball 10 cm from its spot on the desk while the app carried empty jaws to the basket).
+  PushedAsideCm: 20,
   LeftBehindZCm: 1.5,
 } as const;
 

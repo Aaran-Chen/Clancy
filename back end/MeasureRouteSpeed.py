@@ -132,7 +132,12 @@ class ServoModel:
             else:
                 Error = (Goal - Exact + 2048) % 4096 - 2048
                 Cap = abs(Speed) or 3000
-                Wanted = max(-Cap, min(Cap, Error * 6.0))
+                # The STS3215's position profile: it brakes onto the goal at its Acceleration register (100 steps/s^2
+                # each) when one is set, else a plain proportional approach. Whether the joint can brake that hard is
+                # the model's own Braking below: a profile asking for more than that overshoots.
+                Profile = Bus.reg(Name, "Acceleration") * 100.0
+                Approach = math.sqrt(2 * Profile * abs(Error)) if Profile else abs(Error) * 6.0
+                Wanted = math.copysign(min(Cap, Approach, abs(Error) * 30.0), Error)
             if Name in Self.Stick:
                 # Starting from rest the joint sticks, then breaks away above its command.
                 Seconds, Lurch, LurchSeconds = Self.Stick[Name]
@@ -256,11 +261,13 @@ def Execute(Controller, Bus, Model, Frames=30 * 120, Trace=None, Tips=None):
     return None, "did not finish", Peaks
 
 
-def Measure(Name, Start, Request, Percents=(18, 100), Harsh=True, TraceAt=None):
+def Measure(Name, Start, Request, Percents=(18, 100), Harsh=True, TraceAt=None, Tuning=None):
     Result = {"case": Name, "planner": Collision.PlannerVersion}
     for Percent in Percents:
         Controller, Bus = MakeController(Start)
         Controller.SetMotionSpeed(Percent)
+        if Tuning:
+            assert Controller.SetMotionTuning(Tuning)[0]
         Began = time.perf_counter()
         Ok, Message = Send(Controller, Request)
         Planning = time.perf_counter() - Began
@@ -279,6 +286,7 @@ def Measure(Name, Start, Request, Percents=(18, 100), Harsh=True, TraceAt=None):
         Frames, Stopped, Peaks = Execute(Controller, Bus, NominalModel(Bus), Trace=Trace, Tips=Tips)
         Ceilings = Controller.MotionSpeedCeilings(Percent)
         Result[f"run_s_{Percent}"] = None if Frames is None else Frames * FrameSeconds
+        Result[f"flight_{Percent}"] = Controller.LastRouteFlight
         # The tip path the simulated arm actually flew, over the straight tip distance (route start to end).
         Flown = sum(float(np.linalg.norm(B - A)) for A, B in zip(Tips, Tips[1:]))
         Result[f"flown_tip_ratio_{Percent}"] = Flown / Result["tip_line_cm"] if Result["tip_line_cm"] > 0.05 else None
@@ -292,6 +300,8 @@ def Measure(Name, Start, Request, Percents=(18, 100), Harsh=True, TraceAt=None):
         for Label, Make in HarshModels.items():
             Controller, Bus = MakeController(Start)
             Controller.SetMotionSpeed(100)
+            if Tuning:
+                assert Controller.SetMotionTuning(Tuning)[0]
             Ok, Message = Send(Controller, Request)
             if Ok:
                 Frames, Stopped, _ = Execute(Controller, Bus, Make(Bus))
@@ -323,19 +333,27 @@ def Main():
     Parser.add_argument("--json", help="write every number to this file")
     Parser.add_argument("--trace", help="print the per-frame stage and commands for the first matching case (at 100%%)")
     Parser.add_argument("--no-harsh", action="store_true", help="skip the harsh-model completion check")
+    Parser.add_argument("--flight", choices=Bridge.RouteFlights, default="velocity", help="route flight (set_motion_tuning)")
+    Parser.add_argument("--acceleration", type=int, help="stream flight: Acceleration register")
+    Parser.add_argument("--braking", type=float, help="stream flight: its speed bound's braking, steps/s^2")
     Options = Parser.parse_args()
+    Tuning = {"flight": Options.flight}
+    if Options.acceleration is not None:
+        Tuning["acceleration"] = Options.acceleration
+    if Options.braking is not None:
+        Tuning["braking"] = Options.braking
     Guards = (patch.object(Bridge.depth_camera, "Opener", lambda: (_ for _ in ()).throw(RuntimeError("offline: no camera"))),
               patch.object(Bridge, "RaiseProcessPriority", lambda: "normal"))
     for Guard in Guards:
         Guard.start()
     Results = []
-    print(f"planner {Collision.PlannerVersion}, speed control {Bridge.SpeedControlVersion}")
+    print(f"planner {Collision.PlannerVersion}, speed control {Bridge.SpeedControlVersion}, tuning {Tuning}")
     print(f"{'case':44s} {'plan s':>6s} {'stages':>8s} {'joint x':>7s}  {'tip x (line)':12s} {'flown':>5s} {'18%':>6s} {'100%':>6s}  harsh peak/ceil")
     for Name, Start, Request in Cases:
         Match = Options.trace or Options.case
         if Match and Match not in Name:
             continue
-        Result = Measure(Name, Start, Request, Harsh=not Options.no_harsh, TraceAt=100 if Options.trace else None)
+        Result = Measure(Name, Start, Request, Harsh=not Options.no_harsh, TraceAt=100 if Options.trace else None, Tuning=Tuning)
         Results.append(Result)
         print(Row(Result), flush=True)
         if Options.trace:

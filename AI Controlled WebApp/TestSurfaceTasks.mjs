@@ -137,7 +137,8 @@ Test('the plan, the guard, the snap and the page\'s checks all accept the plan\'
     const StepGuard = Api.BuildGraspGuard([Can], Task, false, Step);
     let Parsed = { ...Parse(Motion, Servos), guard: StepGuard };
     if (Parsed.hasTargetMotion) {
-      const Snap = Api.SnapAiTarget({ Requested: Parsed.requestedTarget, Anchor: Parsed.anchor, Servos, ElbowMode: 'up', AbsoluteXY: Parsed.absoluteXY,
+      // (A three-part descent, close and lift: its lift starts from the first part's target, as the page's snap reads it.)
+      const Snap = Api.SnapAiTarget({ Requested: Parsed.requestedTarget, Anchor: Parsed.chainFirst?.target ?? Parsed.anchor, Servos, ElbowMode: 'up', AbsoluteXY: Parsed.absoluteXY,
         Unreliable: [], Grasp: StepGuard });
       Assert.notEqual(Snap.Kind, 'refused', `step ${Index}: ${JSON.stringify(Motion)}: ${Snap.Text}`);
       Kinds.push(Snap.Kind === 'exact' ? 'exact' : `${Snap.Kind} (wrist ${Snap.PitchChangeDeg.toFixed(1)} deg, tip ${Snap.DistanceCm.toFixed(2)} cm)`);
@@ -154,17 +155,19 @@ Test('the plan, the guard, the snap and the page\'s checks all accept the plan\'
       const Raw = Api.fractionToRaw(Servos.gripper, Jaw);
       Object.assign(Servos.gripper, { presentRaw: Raw, targetRaw: Raw });
     }
-    Steps.push(Motion.target_cm ? `to X ${Motion.target_cm.x} Y ${Motion.target_cm.y} Z ${Motion.target_cm.z}${Motion.gripper_before != null ? `, the gripper to ${Motion.gripper_before} on the way` : ""}` : Motion.move_delta_cm
-      ? `up ${Motion.move_delta_cm.up}${Motion.gripper_before != null ? ` after the gripper to ${Motion.gripper_before}` : ""}` : `gripper to ${Jaw}`);
+    const First = Motion.first_target_cm ? `down to X ${Motion.first_target_cm.x} Y ${Motion.first_target_cm.y} Z ${Motion.first_target_cm.z}, then ` : '';
+    Steps.push(First + (Motion.target_cm ?`to X ${Motion.target_cm.x} Y ${Motion.target_cm.y} Z ${Motion.target_cm.z}${Motion.gripper_before != null ? `, the gripper to ${Motion.gripper_before} on the way` : ""}` : Motion.move_delta_cm
+      ? `up ${Motion.move_delta_cm.up}${Motion.gripper_before != null ? ` after the gripper to ${Motion.gripper_before}` : ""}` : `gripper to ${Jaw}`));
   }
   console.log(`steps: ${Steps.join('; ')}; snaps: ${Kinds.join(', ')}`);
   // Across to the hover point opening the gripper on the way, down to the grasp point, close and lift: never under the
   // platform's top over it. (Since d95927b, Aaran 2026-11-11: from Home, 15-30 cm from the can, the open is chained with the
   // hover, no lone open and no rise first; before, 'gripper to 0.8' and a rise straight up to the hover height came first.)
+  // (2026-12-04: the descent, close and lift run as one three-part chained motion; before, 'up -8.5' was its own step.)
   Assert.deepEqual(Steps, [`to X ${Plan.Hover.x} Y ${Plan.Hover.y} Z ${Plan.Hover.z}, the gripper to ${Api.GraspRules.OpenFraction} on the way`,
-    `up ${(Plan.Grasp.z - Plan.Hover.z).toFixed(1)}`, 'up 6 after the gripper to 0']);
+    `down to X ${Plan.Grasp.x} Y ${Plan.Grasp.y} Z ${Plan.Grasp.z}, then up 6 after the gripper to 0`]);
   // Every tip move exactly as the step gives it: the lift too, at the grasp's wrist (no turn with the can in the jaws).
-  Assert.deepEqual(Kinds, ['exact', 'exact', 'exact']);
+  Assert.deepEqual(Kinds, ['exact', 'exact']);
   // A target under the platform's top beside the can: refused by the page and the snap, as a desk target under the desk is.
   const AtHover = At(Home, Solve(Plan.Hover, Plan.HoverPitch, Home).angles);
   const Low = { x: Plan.Grasp.x, y: Plan.Grasp.y, z: 10.5 };

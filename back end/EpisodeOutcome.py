@@ -28,7 +28,7 @@ RulesVersion = "auto-label-v1"
 SuccessSources = {"app_done": "strong"}
 ClaimedSources = {"model_done"}
 FailureSources = {"motion_fault", "emergency_stop", "step_limit", "timeout", "error", "motion_timeout",
-                  "motion_not_started", "camera_gate", "bridge_refused", "block", "not_ready"}
+                  "motion_not_started", "camera_gate", "bridge_refused", "block", "not_ready", "empty_close"}
 InterruptedSources = {"stop_task", "stop_and_hold", "new_task", "manual_mode", "disconnect", "context_reset",
                       "self_calibration", "configuration_change", "chain_interrupted", "arm_moving", "app"}
 UnknownSources = {"model_ask", "model_no_motion"}

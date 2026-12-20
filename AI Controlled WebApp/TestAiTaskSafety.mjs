@@ -527,10 +527,14 @@ Test('2026-10-03 14:47: the hover of a chain the bridge refused (its second part
   // App.tsx: the second-part refusal (one per task; the next ends it) clears the mark only when that part was the tip move.
   const Source = ReadFile(Path.join(Root, 'src/App.tsx'), 'utf8');
   const Refused = Source.slice(Source.indexOf('const BridgeRefusedTaskMotion = (Text: string) => {'), Source.indexOf('BridgeRefusedTaskMotionRef.current = BridgeRefusedTaskMotion;'));
-  const Second = Refused.slice(Refused.indexOf('if (Chain?.Part === 2 && Task && Motion && BridgeRefusalsRef.current < 1) {'));
+  const Second = Refused.slice(Refused.indexOf('if (Chain && Chain.Part >= 2 && Task && Motion && BridgeRefusalsRef.current < 1) {'));
   const Branch = Second.slice(0, Second.indexOf('TaskCheckIn();'));
-  Assert.ok(Branch.length > 0 && Branch.length < 2000, 'the second-part refusal branch is found');
-  Assert.match(Branch, /if \(Run && ChainPartIsTip\(Run\.Order, 2\)\) LastFinalTargetRef\.current = null;/);
+  Assert.ok(Branch.length > 0 && Branch.length < 2000, 'the later-part refusal branch is found');
+  Assert.match(Branch, /if \(Run && Chain\.Part <= ChainLastTipPart\(Run\.Order, Boolean\(Run\.First\)\)\) LastFinalTargetRef\.current = null;/);
+  // Two legs: the same as ChainPartIsTip(Order, 2) for the second part. Three legs: the final tip move is the third
+  // with gripper_before (a refused closing means the lift never ran) and the second with gripper_after.
+  const Lib = ReadFile(Path.join(Root, 'src/lib/AiChain.ts'), 'utf8');
+  Assert.match(Lib, /return \(Order === "before" \? 2 : 1\) \+ \(HasFirst \? 1 : 0\);/);
   Assert.equal((Branch.match(/LastFinalTargetRef\.current = null/g) ?? []).length, 1, 'never cleared unconditionally');
 });
 
@@ -854,17 +858,19 @@ Test('the floor holds the lowest point of the gripper, not only the tip', () => 
   // A flat wrist hangs the jaw under the tip: a tip at Z -3.0 is above the floor (-3.3), the jaw is not.
   const Low = Validate({ x: -34, y: 32, z: -3.0 }, -20);
   Assert.ok(Low.preview.reachable, Low.issues.join(' | '));
-  Assert.ok(Low.issues.some(Issue => /lowest point of the gripper .*below the table floor/.test(Issue)), Low.issues.join(' | '));
+  // Base Clancy like Clancy Quick (lib/BaseLikeQuick.ts, the default framework here): the floor warns, it never refuses.
+  Assert.ok(Low.warnings.some(Issue => /lowest point of the gripper .*below the table floor/.test(Issue)), Low.warnings.join(' | '));
+  Assert.ok(!Low.issues.some(Issue => /floor/.test(Issue)), Low.issues.join(' | '));
   // A grasp at an eraser's mid-height stays allowed at any wrist that reaches it.
   for (const Wrist of [-45, -30, -20]) {
     const Grasp = Validate({ x: -34, y: 32, z: -1.5 }, Wrist);
-    Assert.ok(!Grasp.issues.some(Issue => /floor/.test(Issue)), `${Wrist}: ${Grasp.issues.join(' | ')}`);
+    Assert.ok(![...Grasp.issues, ...Grasp.warnings].some(Issue => /floor/.test(Issue)), `${Wrist}: ${Grasp.issues.join(' | ')}`);
   }
   // Already that low (a hand move), rising out of it is allowed.
   const There = structuredClone(Servos);
   for (const Joint of Api.IK_JOINTS) There[Joint].presentRaw = There[Joint].targetRaw = Api.rawFromAngle(There[Joint], Low.preview.angles[Joint]);
   const Up = Validate({ x: -34, y: 32, z: -2.8 }, -20, There);
-  Assert.ok(!Up.issues.some(Issue => /floor/.test(Issue)), Up.issues.join(' | '));
+  Assert.ok(![...Up.issues, ...Up.warnings].some(Issue => /floor/.test(Issue)), Up.issues.join(' | '));
 });
 
 Test('a graspable task object gets the wrist pitches the app verified, for the hover and for the grasp', () => {
@@ -1754,17 +1760,17 @@ Test("a chain's second part follows only a first part nothing else cut across, a
 
 Test('the system prompt gives the chained motion: its JSON, its order, that it counts as one motion, and what is never chained', () => {
   const Prompt = App.AiPrompt('', false, false, 'Behind');
-  Assert.match(Prompt, /never both\. The one exception is a CHAINED MOTION: one gripper action chained with one tip move\./);
+  Assert.match(Prompt, /never both\. The one exception is a CHAINED MOTION: one gripper action chained with one tip move \(and, for the GRASP PLAN's descent, close and lift, a first tip move before them\)\./);
   Assert.match(Prompt, /CHAINED MOTION: to move the gripper and the tip with ONE motion_proposal, add "gripper_before" \(the gripper moves first, then the tip; a gripper_before that OPENS the gripper opens it WHILE the tip moves, as one motion\) or "gripper_after" \(the tip moves first, then the gripper\)/);
   Assert.match(Prompt, /the second only once the first has finished \(an opening gripper_before: both at once\)/);
   Assert.match(Prompt, /So "gripper_before":0\.8 added to a target_cm move opens the gripper to 80% while the tip moves there;/);
   Assert.match(Prompt, /\{"move_delta_cm":\{"left":0,"farther":0,"up":6\},"gripper_before":0\.0\} closes the gripper and then lifts straight up/);
-  Assert.match(Prompt, /Never chained \(the app warns the human about them\): the descent to an object's grasp point \(always its own motion, so the next image shows the open jaws beside it before the close, unless the gripper hides it there\), a close after a tip move, a close followed by anything but a straight lift/);
+  Assert.match(Prompt, /Never chained otherwise \(the app warns the human about them\): the descent to an object's grasp point \(its own motion unless the NEXT STEP gives it as first_target_cm\), a close after a tip move, a close followed by anything but a straight lift/);
   Assert.match(Prompt, /and opening or narrowing the gripper beside an object below its top \(not one the jaws hold: putting a held object down and letting go may be chained\)\. A chained open goes to at most 0\.8: a chained fraction above 0\.8 runs to 0\.8\./);
   Assert.match(Prompt, /A chained motion counts as ONE of your motions\./);
   Assert.match(Prompt, /LEAVE AN OBJECT UPWARD: .*straight up to its hover height, on its own.*Only then does a separate motion go sideways/);
   Assert.match(Prompt, /GRASP CLOSE: grab objects close\. Use the GRASP PLAN's grasp point exactly as given: never add standoff/);
-  Assert.match(Prompt, /GRASP SEQUENCE: open the gripper and go to the GRASP PLAN's hover point \(one chained motion\), descend straight down to its grasp point with the jaws open \(always its own motion\), then close the gripper .* and lift \(one chained motion/);
+  Assert.match(Prompt, /GRASP SEQUENCE: open the gripper and go to the GRASP PLAN's hover point \(one chained motion\), descend straight down to its grasp point with the jaws open, then close the gripper .* and lift \(the NEXT STEP gives the descent, close and lift as ONE chained motion of three parts; after a descent run alone, the close and lift are one chained motion/);
   Assert.match(Prompt, /move above that place and open the gripper there in one chained motion \("gripper_after":0\.8 with that move\)/);
   Assert.match(Prompt, /You have at most 8 motions per task \(a chained motion counts as one\)/);
   // The prompt's own close-and-lift JSON is what the NEXT STEP offers, and parses as a chain.
@@ -2028,4 +2034,18 @@ Test('a withheld task object stops the task only out of the workspace', () => {
   Assert.equal(Stops("the robot's own arm fills the box"), false);
   Assert.equal(Stops('not measurable: X 18 Y 112 is outside the workspace'), true);
   Assert.equal(Stops('not measurable: 112 cm from the camera (limit 110)'), true);
+});
+
+// TARGET LOCK (2026-12-03 15:28): the arm hid the red wrapper and the binding moved to a "red" thing 57 cm out. Once
+// measured clean, nothing farther than RebindGateCm from that spot is the task object for the rest of the typed task.
+Test('target lock: a named object is never rebound more than 8 cm from its last clean spot; a generic phrase is not locked', () => {
+  const Query = Api.ParseTaskObject('Pick up the red wrapper on the desk and drop it into your own basket.');
+  const Anchor = { x: -21, y: 28 };
+  Assert.ok(Api.WithinTaskAnchor({ x: -20.4, y: 27.2 }, Anchor, Query), 'the wrapper a little moved');
+  Assert.ok(!Api.WithinTaskAnchor({ x: -5, y: 44.8 }, Anchor, Query), 'the far red thing');
+  Assert.ok(Api.WithinTaskAnchor({ x: -5, y: 44.8 }, null, Query), 'no clean spot yet');
+  Assert.ok(Api.WithinTaskAnchor({ x: -5, y: 44.8 }, Anchor, { ...Query, Generic: true }), 'a generic phrase may mean the next one');
+  const Objects = [{ label: 'red wrapper', x: -5, y: 44.8, z: -2, topZ: -1, sizeCm: [4, 3] }];
+  const Locked = Objects.filter(Object_ => Api.WithinTaskAnchor(Object_, Anchor, Query));
+  Assert.equal(Api.ResolveTaskObject(Query, Locked, {}).Binding, null, 'nothing to bind once the far one is filtered out');
 });

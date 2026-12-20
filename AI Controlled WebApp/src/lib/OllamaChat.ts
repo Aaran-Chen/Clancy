@@ -21,6 +21,9 @@ export const PreferredModel = typeof SavedOptions.model === "string" && SavedOpt
 // loaded context (253952 at 262k), so a runaway reply could run for 20+ minutes.
 // If thinking is ever turned back on, this must grow or replies are cut off.
 export const AiMaxOutputTokens = 1024;
+// Muse Glimmer 1.5 still thinks a little with think:false (2026-12-20: 130-850 characters a call, a route cut off at 1024
+// tokens), and its thinking counts toward num_predict, so it gets this much on top. Other models: 0.
+export const ThinkingHeadroomTokens = (Model: string) => /muse-glimmer/i.test(Model) ? 1024 : 0;
 export const AiTemperature = 0.2;
 
 export type ChatContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
@@ -48,7 +51,7 @@ export function BuildOllamaChatBody(Messages: ChatMessage[], Model: string, MaxT
     think: false,
     keep_alive: OllamaOptions.KeepAlive,
     options: { num_ctx: OllamaOptions.NumCtx, num_batch: OllamaOptions.NumBatch, temperature: AiTemperature,
-      num_predict: Math.max(1, Math.min(AiMaxOutputTokens, Math.floor(MaxTokens) || AiMaxOutputTokens)) },
+      num_predict: Math.max(1, Math.min(AiMaxOutputTokens, Math.floor(MaxTokens) || AiMaxOutputTokens)) + ThinkingHeadroomTokens(Model) },
   };
 }
 

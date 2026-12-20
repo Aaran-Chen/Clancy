@@ -10,6 +10,13 @@ approval -> motion pipeline.
 It describes THIS build as it actually is in the code today. Where a feature
 exists in the code but is not wired into the live flow, that is called out.
 
+SAFETY NOTE: in the default mode (Base Clancy) the app runs every AI move
+without waiting for approval, and so do Clancy Quick and Clancy Dual. Most
+contact with the basket, the body, the other arm or measured obstacles does not
+block a move while ContactRefusals in back end/RouteRunner.py is False. Where
+this document says the user approves a move, or that a move is refused for such
+a contact, it describes the other modes, or that setting as True.
+
 If you only read one section, read section 2 (Big Picture) and section 8
 (The AI Loop).
 
@@ -44,7 +51,8 @@ A web page for controlling a 6-joint SO-101 robotic arm by chatting with a
 local AI model. The operator types a request in plain language
 ("move 5 cm to the left and open the gripper"). The AI replies with a structured
 motion proposal. The app previews that motion on a 3D model and checks whether it
-is physically reachable. The arm only moves after the human clicks **Approve**.
+is physically reachable. In the default mode (Base Clancy) the arm then moves
+without waiting for approval.
 
 The 6 joints, in order, are:
 
@@ -202,7 +210,7 @@ When the page loads, App.tsx runs several effects:
 
   2. PICK AN AI MODEL (loadModel effect):
        First choice: the model back end/OllamaOptions.json names ("model":
-       qwen3.8:27b) if it is installed and /api/show lists vision for it; then
+       muse-glimmer-1.5:30b-q4_K) if it is installed and /api/show lists vision for it; then
        the largest installed model whose /api/show capabilities include vision
        (GET /ollama/api/tags, then /api/show). Otherwise:
        a. GET /ollama/api/ps  - asks Ollama which models are already loaded in
@@ -1302,7 +1310,8 @@ STEP 9 - SHOW THE RESULT
   recorded as context_compacted in the session record.
 
 STEP 10 - HUMAN APPROVAL
-  Nothing has moved yet. The operator clicks:
+  Nothing has moved yet. Base Clancy (the default) approves each move itself at
+  once, with the same checks. In Clancy + Spatial the operator clicks:
     APPROVE (approveAiMotion):
         - if there is an XYZ/wrist motion -> updateTarget + sendTargetPose (which
           sends set_target + send_ik to the bridge)
@@ -2277,7 +2286,8 @@ rule in scripts/RemoteAccess.ts)
   OllamaOptions.json  num_ctx, num_batch, keep_alive and the message layout
                       ("split") every Ollama call sends, the app's and the
                       bridge's alike (a mismatch reloads the model), and
-                      "model": the one the app tries first (qwen3.8:27b).
+                      "model": the one the app tries first
+                      (muse-glimmer-1.5:30b-q4_K).
 
   BridgeVersion.json  The bridge's code version, reported as bridge_version
                       and required by the page and RestartBridge.ps1.
@@ -2343,13 +2353,15 @@ rule in scripts/RemoteAccess.ts)
 12. SAFETY MODEL
 ================================================================================
 
-  - HUMAN IN THE LOOP: the AI never moves the arm. Every motion waits in the
-    approval box until the operator clicks Approve. Block discards it. A
+  - APPROVAL: Base Clancy (the default), Clancy Quick and Clancy Dual move the
+    arm without approval. In Clancy + Spatial every motion waits in the
+    approval box until the operator clicks Approve, unless Auto-approve is on.
+    Block discards it. A
     chained motion's two legs are shown in order and approved together; its
     second leg runs only after the first has settled, is checked again
     first, and is dropped by every stop.
   - FEASIBILITY GATE: a proposal is checked against the local IK solver and the
-    configured joint limits before it can be approved; impossible proposals are
+    configured joint limits before it is sent; impossible proposals are
     auto-revised (up to 4 times) or dropped.
   - HARDWARE GUARDS: moving the arm requires bridge live + arm connected + torque
     on; the app refuses and explains otherwise.
@@ -2362,8 +2374,8 @@ rule in scripts/RemoteAccess.ts)
   - DESK FLOOR: an AI target, and the gripper's lowest point in its pose, may
     not go more than 1 cm under the desk outside the top tray's open top; a
     target the arm cannot reach is snapped at most 3 cm (at most 0.5 cm
-    lower, never below the floor) or refused. The manual controls are not held
-    to the floor.
+    lower, never below the floor) or refused. In Base Clancy the floor only
+    warns. The manual controls are not held to the floor.
   - STOP FIRST: Stop and hold, Hold/Coast, Disconnect and Emergency Shutoff
     run ahead of anything queued or planning (a POST /motion move that arrived
     before them is cancelled too); Set Home, limit changes, a current angle and

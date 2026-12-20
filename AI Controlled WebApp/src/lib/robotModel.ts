@@ -285,17 +285,20 @@ export const IkWork = { Solves: 0 };
 // Explain: for a pose the IK cannot reach, say why (IkFailure). It costs one
 // more solve without joint limits, so the searches that try hundreds of
 // pitches leave it off and get failure null and jointLimitsApplied false.
+// ContactAdvisory (Base Clancy like Clancy Quick, lib/BaseLikeQuick.ts): a basket contact is reported (collisionReason)
+// but does not make the pose unreachable, and a pose clear of the basket is only preferred (solved again without it).
 export function solveIkPreview(Target: TargetPose, ElbowMode: "up" | "down", Servos?: Record<ServoName, ServoState>, AngleLimits?: IkAngleLimits | null,
-  Explain = false): IkPreview {
+  Explain = false, ContactAdvisory = false): IkPreview {
   IkWork.Solves += 1;
   const Initial = currentAngles(Servos ?? INITIAL_SERVOS);
   const Limits = GetIkAngleLimits(Servos, AngleLimits);
   const PoseAllowed = (Angles: CadAngles) => BasketPoseReason(Angles) === null;
-  const Result = CadSolve(Target, Target.wristPitch, ElbowMode, Initial, Limits, false, PoseAllowed);
+  let Result = CadSolve(Target, Target.wristPitch, ElbowMode, Initial, Limits, false, PoseAllowed);
+  if (ContactAdvisory && !Result.Reachable) Result = CadSolve(Target, Target.wristPitch, ElbowMode, Initial, Limits, false);
   const Angles = Result.Angles as ArmAngles;
   const CollisionReason = BasketTargetReason(Target) ?? (Result.Reachable ? BasketPoseReason(Angles as CadAngles) : null);
   const Failure = Explain && !Result.Reachable ? ExplainIkFailure(Target, ElbowMode, Initial, Limits, PoseAllowed) : null;
-  return { angles: Angles, joints: mirrorDisplayJoints(forwardKinematics(Angles)), reachable: Result.Reachable && !CollisionReason,
+  return { angles: Angles, joints: mirrorDisplayJoints(forwardKinematics(Angles)), reachable: Result.Reachable && (ContactAdvisory || !CollisionReason),
     collisionReason: CollisionReason,
     errorCm: Result.ErrorCm, requestedWristPitch: Target.wristPitch, effectiveWristPitch: Result.PitchDegrees,
     // Every unreachable pose used to count as a limit hit, at 16:05 with each joint far from its stop.

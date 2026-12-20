@@ -63,6 +63,10 @@ StallMinRemainingRaw = 40
 # A contact advance's route is one straight run: every waypoint within this many steps of the joint-space line from its
 # start to its end, each farther along it than the one before (the planner's stages along the line; a detour is refused).
 StraightRaw = 6
+# When the planner's route for an advance is not straight (its 6 degree gates went round something), the straight line is
+# certified through gates this many degrees apart instead, the coarsest that certifies (bridge_server.py send_ik,
+# BasketCollision.py StraightLeg): the same edge check, each edge's box nearer the line itself.
+StraightGateDegrees = (3.0, 2.0, 1.5, 1.0, 0.5)
 # LOAD. Read every LoadEveryFrames control frames (each read is a bus transaction: four joints at 15 Hz), and recorded.
 # LoadStop: whether a load contact ends the advance. False until RiseUnits and RiseSamples are tuned on the arm.
 LoadStop = False

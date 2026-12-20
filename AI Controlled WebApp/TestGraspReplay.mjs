@@ -876,8 +876,9 @@ Test('2026-10-03 14:48: planned now, the jaws surround the can: the fixed pad c 
   const Line = Api.TaskObjectLine(Task, TipOf(Home1003), { GripperFraction: 0.8, Closed: false });
   Assert.match(Line, /The jaws reach around it before they close: the GRASP POINT is \d\.\d cm farther out along the fingers than its centre, so the fixed finger reaches 1\.9 cm past its middle and the moving jaw, swinging closed, 1\.9 cm past it/);
   Assert.doesNotMatch(Line, /real fixed finger stands about/);
+  // (2026-12-04: from the hover, straight down, the close and the lift are one three-part chained motion.)
   Assert.deepEqual(MotionIn(Api.TaskObjectLine(Task, Plan.Hover, { GripperFraction: 0.8, Closed: false })),
-    { move_delta_cm: { left: 0, farther: 0, up: Number((Plan.Grasp.z - Plan.Hover.z).toFixed(1)) }, wrist_pitch_degrees: Plan.Pitch });
+    { first_target_cm: Plan.Grasp, first_wrist_pitch_degrees: Plan.Pitch, move_delta_cm: { left: 0, farther: 0, up: 6 }, gripper_before: 0 });
   const Close = { move_delta_cm: { left: 0, farther: 0, up: 6 }, gripper_before: 0 };
   Assert.deepEqual(MotionIn(Api.TaskObjectLine(Task, Plan.Grasp, { GripperFraction: 0.8, Closed: false })), Close);
   // Stopped 0.9 cm short along the fingers and 1.4 cm away along the jaw axis, inside the alignment's window (1.5 away, 1.0

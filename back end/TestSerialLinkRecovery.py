@@ -38,6 +38,12 @@ def setUpModule():
                   patch.object(Bridge, "RaiseProcessPriority", lambda: HardwareCalls.append("priority raised") or "normal")):
         Patch.start()
         unittest.addModuleCleanup(Patch.stop)
+    # Routes here fly velocity flight, as contact advances, calibration routes, stages across the encoder wrap and
+    # set_motion_tuning {"flight": "velocity"} still do; stream flight (opt-in since the 2026-12-04 arm trip) is
+    # TestStreamFlight's.
+    VelocityFlight = patch.dict(Bridge.MotionTuningDefaults, {"flight": "velocity"})
+    VelocityFlight.start()
+    unittest.addModuleCleanup(VelocityFlight.stop)
 
 
 class SerialLinkTests(unittest.TestCase):
@@ -274,6 +280,38 @@ class SerialLinkTests(unittest.TestCase):
                         Controller.status)
         Self.assertEqual(Self.Kinds(), ["serial_link_lost", "motion_fault", "serial_link_recovered"])
         Self.assertTrue(Self.Events[0]["details"]["moving"])
+
+    def TestDropMidWriteDuringAStreamedMoveStopsAndCoastsOnReturn(Self):
+        # The same in stream flight (opt-in, set_motion_tuning): the elbow streams its goal in position mode, the link
+        # drops on its next speed write as it brakes, and the arm coasts once the adapter is back.
+        Controller = Self.Controller
+        Self.Connect()
+        Self.AllowRoutes()
+        Ok, Text = Controller.SetMotionTuning({"flight": "stream"})
+        Self.assertTrue(Ok, Text)
+        Elbow = Controller.servos["elbow_flex"]
+        Ok, Text = Controller.move_servo("elbow_flex", Elbow.present_raw - 300)
+        Self.assertTrue(Ok, Text)
+        Self.Frames(0.3)
+        Self.assertIsNotNone(Controller.MotionRoute)
+        Self.assertEqual(Controller.MotionRoute["Flight"], "stream")
+        Self.assertEqual(Self.Device.Register(Ids["elbow_flex"], 33), 0, "the move streams in position mode")
+        Self.assertIsNotNone(Elbow.StreamGoalHw)
+        Since = len(Self.Device.Received)
+        Self.Device.RemoveOnRequest = (Ids["elbow_flex"], 46)  # the next elbow speed change, as it brakes
+        Self.assertTrue(Self.Frames(3.0, Until=lambda: Controller.MotionFault is not None))
+        Self.assertEqual(Controller.MotionFault, "USB serial link to the arm dropped during a move; the move is cancelled")
+        Self.assertIsNone(Controller.MotionRoute)
+        Self.assertFalse(Controller.ProtectionTrip["coast_confirmed"])
+        Self.AllTorque(1)
+        Self.Frames(0.3)
+        Self.Device.Arrive()
+        Self.assertTrue(Self.Frames(0.5, Until=lambda: Controller.ProtectionTrip["coast_confirmed"]))
+        Self.AllTorque(0)
+        Self.assertFalse(Self.Device.Writes(Driver.CONTROL_TABLE["Goal_Position"][0], Since=Since))
+        Self.assertTrue(Controller.status.endswith("reconnected; all motors coasting. Support the arm, then press Hold."),
+                        Controller.status)
+        Self.assertEqual(Self.Kinds(), ["motion_tuning", "serial_link_lost", "motion_fault", "serial_link_recovered"])
 
     # -- a drop during the emergency torque-off ---------------------------------------
 

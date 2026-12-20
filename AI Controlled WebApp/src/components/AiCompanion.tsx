@@ -11,6 +11,8 @@ type AiCompanionProps = {
   /** One plain line saying what Clancy is doing now (the reply's action_line, or the app's planned step), shown under
    *  the title while it works: thinking, waiting for the arm, moving and with a move to review. */
   Action?: string | null;
+  /** Moves run without approval (Base Clancy like Clancy Quick, lib/BaseLikeQuick.ts): the copy says so. */
+  AutoRun?: boolean;
 };
 
 /** Decorative vector pixels stay sharp without an image download or canvas loop.
@@ -170,7 +172,7 @@ function useCrispPortrait() {
   return PortraitRef;
 }
 
-export default function AiCompanion({ Model, Busy, Moving, Waiting, HasProposal, Fault, Status, Action = null }: AiCompanionProps) {
+export default function AiCompanion({ Model, Busy, Moving, Waiting, HasProposal, Fault, Status, Action = null, AutoRun = false }: AiCompanionProps) {
   const PortraitRef = useCrispPortrait();
   const State = Fault ? "fault" : !Model ? "offline" : Busy ? "thinking" : Waiting ? "settling" : Moving ? "moving" : HasProposal ? "review" : "ready";
   const Copy = {
@@ -180,8 +182,8 @@ export default function AiCompanion({ Model, Busy, Moving, Waiting, HasProposal,
     thinking: ["Thinking it through", Action ?? Status],
     settling: ["Waiting for the arm", Action ?? "The next observation starts after motion settles."],
     moving: ["Motion in progress", Action ?? "You can stop the arm at any time."],
-    review: ["A move to review", Action ?? "Check the proposed target before approving."],
-    ready: ["Ready when you are", "Describe a task. You approve every move."],
+    review: AutoRun ? ["Starting the move", Action ?? "Runs by itself after the checks; Stop stops it."] : ["A move to review", Action ?? "Check the proposed target before approving."],
+    ready: ["Ready when you are", AutoRun ? "Describe a task. Clancy runs every move; Stop stops it." : "Describe a task. You approve every move."],
   }[State];
 
   return (

@@ -35,12 +35,14 @@ task's object.
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import contextvars
 import functools
 import json
 import math
 import re
 import sys
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -897,6 +899,21 @@ def _NoDepthObject(reason: str | None) -> bool:
     return bool(reason) and any(text in reason for text in NO_DEPTH_OBJECT)
 
 
+# The single call's strict task query runs its model call on this pool, started as soon as the query is known to be
+# needed (the task's row missing from the reply, or its box holding no object in depth), while the other rows are
+# measured from depth; its answer is read after them, exactly where it was read when the call ran after them.
+_RETRY_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="locate-task-query")
+
+
+def _StartTaskQuery(image_data_url: str, model: str, width: int, height: int, task: dict[str, str], why: str):
+    """The strict task query's model call, started on _RETRY_POOL in this locate's context (its deadline, _Late):
+    (future of _detect_once's answer, perf_counter at the start)."""
+    Context = contextvars.copy_context()
+    return _RETRY_POOL.submit(Context.run, _detect_once, image_data_url, None, model, width, height, 0,
+                              _task_query_prompt(task["phrase"]), {"kind": "task_query", "task_object": task, "why": why}), \
+        time.perf_counter()
+
+
 def _OutlineMask(outline, box, width: int, height: int, mirrored: bool) -> np.ndarray | None:
     """The model's outline (capture fractions) as a native full-frame mask grown OUTLINE_GROW_PX, or None when it is
     degenerate or covers under OUTLINE_MIN_BOX_SHARE of its box (it then limits nothing)."""
@@ -1425,6 +1442,7 @@ def locate_objects(
               "refine_skipped": refine_skipped} if task else {}
     calls = len(samples) + (1 if task and mode == "vlm" else 0)
     model_ms = None
+    phase_ms: dict[str, Any] = {}
     if mode == "single_call":
         # One model call names the objects; depth measures, trims and checks every box (LOCATE_MODES).
         called = time.perf_counter()
@@ -1441,7 +1459,14 @@ def locate_objects(
         task_box = next((tuple(row["box"]) for row in rows if row["task_row"]), None)
         task_missing: str | None = "not in the reply" if task and task_box is None else None
         listed: list[tuple[float, float, float, float]] = []
+        measure_started = time.perf_counter()
+        # The strict task query (below), started early: its model call runs while the rows are measured.
+        pending = None
+        if task and task_missing and not _Late():
+            pending = _StartTaskQuery(image_data_url, picked_model, width, height, task, task_missing)
         for row in rows:
+            if task and task_missing and pending is None and not _Late():
+                pending = _StartTaskQuery(image_data_url, picked_model, width, height, task, task_missing)
             if _Late():
                 break
             label = row["label"]
@@ -1470,15 +1495,20 @@ def locate_objects(
                           "box": [round(value, 4) for value in box], "task_match": row["task_row"], "task_query_only": False,
                           "depth_refined": whole, "outline": bool(diagnostics and diagnostics[-1].get("outline"))})
             objects.append(entry)
-        # The single call missed the task's object (no row, a null row, or a box with nothing in it): one strict query.
+        measure_ms = round((time.perf_counter() - measure_started) * 1000, 1)
+        # The single call missed the task's object (no row, a null row, or a box with nothing in it): one strict query
+        # (its model call started above, as soon as that was known).
         retried = None
-        if task and task_missing and not _Late():
+        retry_wait_ms = None
+        if pending is None and task and task_missing and not _Late():
+            pending = _StartTaskQuery(image_data_url, picked_model, width, height, task, task_missing)
+        if pending is not None and not _Late():
             retried = task_missing
-            called = time.perf_counter()
-            answer = _detect_once(image_data_url, None, picked_model, width, height, temperature=0,
-                                  prompt=_task_query_prompt(task["phrase"]), record={"kind": "task_query", "task_object": task,
-                                                                                    "why": task_missing})
+            future, called = pending
+            waited = time.perf_counter()
+            answer = future.result()
             calls += 1
+            retry_wait_ms = round((time.perf_counter() - waited) * 1000, 1)
             model_ms = round(model_ms + (time.perf_counter() - called) * 1000, 1)
             for detection in (answer[:1] if isinstance(answer, list) else []):
                 query = tuple(detection["box"])
@@ -1504,6 +1534,9 @@ def locate_objects(
                     objects.append(entry)
         review ={"task_query_boxes": [[round(value, 4) for value in query] for query in query_boxes],
                   "task_absent": task_absent, "task_retry": retried} if task else {}
+        # Where the depth work's time went (ms): the rows measured while any task query ran, and how long the
+        # query's answer was then still waited for (none: no query).
+        phase_ms = {"measure": measure_ms, "task_query_wait": retry_wait_ms}
 
     if _Late():
         return timed_out()
@@ -1522,8 +1555,9 @@ def locate_objects(
         "locate_mode": mode,
         "model_calls": calls,
         "timing_ms": {"before_model": checked_ms, "model": model_ms,
-                      "total": round((time.perf_counter() - Started) * 1000, 1)},
+                      "total": round((time.perf_counter() - Started) * 1000, 1), **phase_ms},
     }
+    scene_started = time.perf_counter()
     # How the camera was checked ("verified" by the gripper tip, or "assumed"); the desk never checks it.
     result["no_desk"] = {"robot_check": camera_check.get("robot_check"), "supports": "measured"}
     if use_depth and task and Carrying:
@@ -1562,5 +1596,8 @@ def locate_objects(
                 result["scene_error"] = str(Exc)
         else:
             result["scene_error"] = "a unique task object and its supporting surface were not measured"
+    # The scene's build and registration, and the whole locate with them (total stops before the scene).
+    result["timing_ms"]["scene"] = round((time.perf_counter() - scene_started) * 1000, 1)
+    result["timing_ms"]["with_scene"] = round((time.perf_counter() - Started) * 1000, 1)
     _Record({**result, **review}, labels, depth if use_depth else None, diagnostics, task)
     return result

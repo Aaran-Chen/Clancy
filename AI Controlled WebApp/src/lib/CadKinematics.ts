@@ -50,6 +50,34 @@ export function CadForwardUrdf(Radians: CadAngles) {
   const Tool = Position(Links[CadModel.ToolLink]);
   return { Links, Frames, Tool, Joints: [...CadJointNames.slice(0, 5).map(Name => Point(Position(Frames[Name]))), Point(Tool)] };
 }
+// THE IK'S OWN FORWARD PASS (2026-12-04 grasp-plan profile: the IK is ~75% of a plan's time, and CadForwardUrdf's matrix
+// allocations about a third of that). The tool's position and the tool link's pitch elements only, computed with the same
+// three.js products in the same order as CadForwardUrdf on matrices allocated once, so the numbers are bit for bit the
+// same (TestCadKinematicsFast.mjs). Angles: the four solved joints' radians, then wrist roll and gripper.
+const FastLinks = new Map<string, Matrix4>(), FastFrame = new Matrix4(), FastRotation = new Matrix4();
+// Each joint's place among the solved values (-1: wrist roll, gripper or a fixed joint, read from Fixed).
+const FastSolveIndex = JointOrder.map(Joint => (SolveNames as readonly string[]).indexOf(Joint.Name));
+function CadToolUrdf(Values: number[], Fixed: CadAngles): { x: number; y: number; z: number; E8: number; E9: number; E10: number } {
+  const Root = FastLinks.get(CadModel.Root) ?? new Matrix4();
+  FastLinks.set(CadModel.Root, Root.copy(BaseTransform));
+  for (let Index = 0; Index < JointOrder.length; Index++) {
+    const Joint = JointOrder[Index];
+    FastFrame.copy(FastLinks.get(Joint.Parent)!).multiply(Origins[Joint.Name]);
+    const Solved = FastSolveIndex[Index];
+    const Angle = Solved >= 0 ? Values[Solved] : Fixed[Joint.Name] ?? 0;
+    if (!Number.isFinite(Angle)) throw new Error("CAD joint angles must be finite");
+    const Child = FastLinks.get(Joint.Child) ?? new Matrix4();
+    FastLinks.set(Joint.Child, Joint.Type === "fixed" ? Child.copy(FastFrame) : Child.copy(FastFrame).multiply(FastRotation.makeRotationZ(Angle)));
+  }
+  const Elements = FastLinks.get(CadModel.ToolLink)!.elements;
+  return { x: Elements[12], y: Elements[13], z: Elements[14], E8: Elements[8], E9: Elements[9], E10: Elements[10] };
+}
+/** The IK residual's forward pass (CadSolveCandidates Evaluate), exported for its equivalence test. */
+export function CadToolPose(Values: number[], Fixed: CadAngles) {
+  const Tool = CadToolUrdf(Values, Fixed);
+  const Pan = Values[0];
+  return { x: Tool.x, y: Tool.y, z: Tool.z, Pitch: Math.atan2(Tool.E10, Tool.E8 * Math.sin(Pan) + Tool.E9 * Math.cos(Pan)) };
+}
 export function CadForward(Angles: CadAngles) { return CadForwardUrdf(CadUrdfAngles(Angles)); }
 function PitchUrdf(Radians: CadAngles, State = CadForwardUrdf(Radians)) {
   const Elements = State.Links[CadModel.ToolLink].elements;
@@ -125,10 +153,10 @@ export function CadSolveCandidates(Target: CadPoint, PitchDegrees: number, Elbow
     (Alignment.UrdfAtReferenceDegrees[Name] + Alignment.Direction[Name] * Value) * Degrees).sort((A, B) => A - B));
   const Clamp = (Values: number[]) => Values.map((Value, Index) => Math.max(Bounds[Index][0], Math.min(Bounds[Index][1], Value)));
   const RadiansFor = (Values: number[]): CadAngles => ({ ...Fixed, ...Object.fromEntries(SolveNames.map((Name, Index) => [Name, Values[Index]])) });
+  // (CadToolPose: the same numbers as CadForwardUrdf and PitchUrdf of RadiansFor(Values), without their allocations.)
   const Evaluate = (Values: number[]) => {
-    const Radians = RadiansFor(Values);
-    const State = CadForwardUrdf(Radians);
-    return [State.Tool.x - Target.x, State.Tool.y - Target.y, State.Tool.z - Target.z, FreePitch ? 0 : Wrap(PitchUrdf(Radians, State) - PitchTarget) * 10];
+    const Tool = CadToolPose(Values, Fixed);
+    return [Tool.x - Target.x, Tool.y - Target.y, Tool.z - Target.z, FreePitch ? 0 : Wrap(Tool.Pitch - PitchTarget) * 10];
   };
   const Norm = (Values: number[]) => Values.reduce((Sum, Value) => Sum + Value * Value, 0);
   const Seeds = [...AnalyticSeeds(Target, PitchTarget, Fixed), SolveNames.map(Name => Initial[Name])];

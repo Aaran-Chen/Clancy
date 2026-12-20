@@ -51,7 +51,11 @@ Test('the Settings choice: Auto unless it names a level', () => {
 Test('the task\'s words pick a level; anything else leaves the choice to Settings and the AI', () => {
   const Cases = { 'grab the bag of chips': null, 'gently pick up the bag of chips': 'gentle', 'pick up the cup carefully': 'gentle', 'grab the egg softly': 'gentle',
     'grab the bag without crushing it': 'gentle', "pick up the chips, don't squeeze them": 'gentle', 'grip the wrench firmly': 'firm', 'hold the bottle tight': 'firm',
-    'grab the can as hard as you can': 'firm', 'put the can in the basket': null, 'grab the hardware box': null, 'grab the lighter': null, 'grab the software manual': null };
+    'grab the can as hard as you can': 'firm', 'put the can in the basket': null, 'grab the hardware box': null, 'grab the lighter': null, 'grab the software manual': null,
+    // Q24 2026-12-04: a fallback sentence's or a push's words are not about the grasp.
+    'pick up the green paper cup and drop it into your basket. It is lying on its side across the cup holder, right next to your open gripper. If the grasp is refused or misses, gently push the cup toward the basket so it falls in': null,
+    'pick up the cup; otherwise gently nudge it into the basket': null, 'gently push the cup into the basket': null,
+    'pick up the cup gently, and if it slips push it in': 'gentle', 'grab the egg softly, then push the door shut': 'gentle' };
   for (const [Text, Want] of Object.entries(Cases)) Assert.equal(Api.TaskGripStrength(Text), Want, Text);
 });
 

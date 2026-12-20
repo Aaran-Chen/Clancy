@@ -47,6 +47,12 @@ def setUpModule():
                   patch.object(Bridge, "RaiseProcessPriority", lambda: HardwareCalls.append("priority raised") or "normal")):
         Patch.start()
         unittest.addModuleCleanup(Patch.stop)
+    # Routes here fly velocity flight, as contact advances, calibration routes, stages across the encoder wrap and
+    # set_motion_tuning {"flight": "velocity"} still do; stream flight (opt-in since the 2026-12-04 arm trip) is
+    # TestStreamFlight's.
+    VelocityFlight = patch.dict(Bridge.MotionTuningDefaults, {"flight": "velocity"})
+    VelocityFlight.start()
+    unittest.addModuleCleanup(VelocityFlight.stop)
 
 
 class Harness(unittest.TestCase):
@@ -620,6 +626,8 @@ class RouteTests(Harness):
         Self.AssertHolding()
         Self.assertEqual(len(Kinds(Self.Events, "torque_reasserted")), 1)
 
+    @patch.object(Bridge, "ParkWhereStopped", False)  # its last check: the pan stays put; parked where it stopped, the
+    # hold integral would walk it the rest of the way onto its target (gravity-ff-v3, TestGravityHold)
     def TestAOneJointMovesLastStopThatDropsTorqueIsReassertedAfterTheRouteEnded(Self):
         # Only the pan moves, so its stop ends the route in that same frame: the torque reads off a frame later, the
         # arm at rest. Re-asserted, and there is nothing to stop.
@@ -666,6 +674,61 @@ class RouteTests(Harness):
         Self.Frames(1.0)
         Self.AssertHolding()
         Self.assertEqual({Id: Self.Device.Position(Id) for Id in Self.Start}, Held)
+
+class StreamRouteTests(Harness):
+    """The same Home in stream flight (opt-in, set_motion_tuning): the arm joints stay in position mode, each streaming
+    a goal inside its checked room. A joint whose torque drops mid-route is never re-asserted onto that goal ahead of it
+    (it is streaming a command): latched and coasted, as in velocity flight. Stop holds every joint where it is."""
+
+    Start = RouteTests.Start
+
+    def StartHome(Self):
+        Ok, Text = Self.Controller.SetMotionTuning({"flight": "stream"})
+        Self.assertTrue(Ok, Text)
+        Ok, Text = Self.Controller.go_home()
+        Self.assertTrue(Ok, Text)
+        Self.Frames(6 / 30)
+        Route = Self.Controller.MotionRoute
+        Self.assertIsNotNone(Route)
+        Self.assertEqual(Route["Flight"], "stream")
+        Pan = Self.Controller.servos["shoulder_pan"]
+        Self.assertEqual(Self.Device.Register(Ids["shoulder_pan"], Mode), 0, "the pan streams in position mode")
+        Self.assertIsNotNone(Pan.command_raw)
+        Self.assertIsNotNone(Pan.StreamGoalHw)
+        Self.assertGreater(abs(Self.Device.Register(Ids["shoulder_pan"], Goal, 2) - Self.Device.Position(Ids["shoulder_pan"])), 2,
+                           "its goal is ahead of it")
+
+    def TestAStreamedJointWhoseTorqueDropsMidRouteIsNeverReassertedOntoItsGoal(Self):
+        Self.StartHome()
+        Self.Drop("shoulder_pan")
+        Since = len(Self.Device.Received)
+        Self.assertTrue(Self.Frames(4 / 30, Until=lambda: Self.Controller.MotionFault is not None))
+        Self.AssertCoasted("shoulder pan torque unexpectedly off: not re-asserted, it is streaming a command")
+        Self.assertIsNone(Self.Controller.MotionRoute)
+        Self.assertFalse(Kinds(Self.Events, "torque_reasserted"))
+        Self.assertNotIn((Torque, 1), Self.WritesTo("shoulder_pan", Since))
+
+    def TestStopMidRouteHoldsEveryJointWhereItIs(Self):
+        Self.StartHome()
+        Self.Frames(4 / 30)
+        Self.assertIsNotNone(Self.Controller.MotionRoute)
+        Ok, Text = Self.Controller.StopMotion()
+        Self.assertTrue(Ok, Text)
+        Self.assertIsNone(Self.Controller.MotionRoute)
+        Arm = [Ids[Name] for Name in Bridge.MOTOR_NAMES if Name != Bridge.GRIPPER_NAME]
+        for Id in Arm:
+            Self.assertEqual(Self.Device.Register(Id, Mode), 0, Id)
+            # The goal streamed ahead is replaced by the hold where the joint is, and the hold's profile is back.
+            Self.assertLessEqual(abs(Self.Device.Register(Id, Goal, 2) - Self.Device.Position(Id)), 2, Id)
+            Self.assertEqual(Self.Device.Register(Id, 41), Bridge.NORMAL_ACCELERATION, Id)
+        Self.assertTrue(all(Servo.StreamGoalHw is None and Servo.command_raw is None
+                            for Servo in Self.Controller.servos.values()))
+        Held = {Id: Self.Device.Position(Id) for Id in Arm}
+        Self.Frames(1.0)
+        Self.AssertHolding()
+        for Id in Arm:
+            Self.assertLessEqual(abs(Self.Device.Position(Id) - Held[Id]), 2, Id)
+
 
 class HomeCloseTests(Harness):
     """Home with the jaws open: its last stage closes them once the arm has arrived, and every arm joint parks as that
@@ -1039,13 +1102,15 @@ def load_tests(Loader, Tests, Pattern):
     Prefixed = unittest.TestLoader()
     Prefixed.testMethodPrefix = "Test"
     return unittest.TestSuite([*(Prefixed.loadTestsFromTestCase(Each)
-                                 for Each in (CleanTorqueReassertTests, RouteTests, HomeCloseTests, ParkDropTests, FakeBusTests))])
+                                 for Each in (CleanTorqueReassertTests, RouteTests, StreamRouteTests, HomeCloseTests, ParkDropTests,
+                                              FakeBusTests))])
 
 
 if __name__ == "__main__":
     Loader = unittest.TestLoader()
     Loader.testMethodPrefix = "Test"
     Suite = unittest.TestSuite([*(Loader.loadTestsFromTestCase(Each)
-                                  for Each in (CleanTorqueReassertTests, RouteTests, HomeCloseTests, ParkDropTests, FakeBusTests))])
+                                  for Each in (CleanTorqueReassertTests, RouteTests, StreamRouteTests, HomeCloseTests, ParkDropTests,
+                                               FakeBusTests))])
     Result = unittest.TextTestRunner(verbosity=2).run(Suite)
     raise SystemExit(not Result.wasSuccessful())

@@ -3,6 +3,7 @@ import { SlidersHorizontal, RotateCcw, Settings2 } from "lucide-react";
 import { PixelBot } from "./AiCompanion";
 import { ColumnMinimums, ColumnWeights, DefaultAiWeights, DefaultColumnWeights, FitColumnWidths, MinimumFitScale, ReadColumnWeights,
   ReadSavedColumnWeights, ResizeColumnPair, SaveDashboardSetting, type DashboardMode } from "../lib/DashboardLayout";
+import ResizeHandle, { UseSavedHeight } from "./ResizeHandle";
 import "./Dashboard.css";
 
 type DashboardLayoutProps = {
@@ -48,6 +49,8 @@ function FitColumn(Column: HTMLElement, Seen: WeakMap<HTMLElement, string>) {
     Content.dataset.fitDensity = String(Step);
   };
   Apply(1);
+  // A panel the user sized by hand keeps that size: the column scrolls instead of compacting or zooming it.
+  if (Content.querySelector(".dashboard-section[data-user-height]:not([hidden]), .ai-reasoning[data-user-height]")) { Density(0); return; }
   for (let Step = 0; Step <= 3; Step++) {
     Density(Step);
     if (Fits()) return;
@@ -78,7 +81,7 @@ function UseColumnFit(Columns: RefObject<HTMLElement | null>[]) {
     for (const Ref of Columns) {
       if (!Ref.current) continue;
       Resize.observe(Ref.current);
-      Mutation.observe(Ref.current, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["hidden", "class", "data-minimized", "data-truncated"] });
+      Mutation.observe(Ref.current, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["hidden", "class", "data-minimized", "data-truncated", "data-user-height", "style"] });
     }
     void document.fonts?.ready.then(() => { for (const Ref of Columns) if (Ref.current) Seen.delete(Ref.current); Schedule(); });
     Schedule();
@@ -100,6 +103,9 @@ export default function DashboardLayout({ Mode, OnModeChange, OnSettings, Settin
   const Widths = FitColumnWidths(Available, Weights, Minimums);
   const Names = Mode === "Manual" ? ["Workspace", "Joints", "Controls"] : ["AI", "Workspace"];
   UseColumnFit([ControlRef, SliderRef]);
+  // AI mode: the width of the panel column beside the AI card (Current Position, Motion, statistics).
+  const SideRef = useRef<HTMLDivElement>(null);
+  const [SideWidth, SetSideWidth, ResetSideWidth] = UseSavedHeight("Ai.SideColumn.Width");
 
   const Apply = (ForMode: DashboardMode, Values: number[], Save = false) => {
     const Next = ColumnWeights(Values);
@@ -191,7 +197,13 @@ export default function DashboardLayout({ Mode, OnModeChange, OnSettings, Settin
             <div className="column-fit">{Joints}</div>
           </aside>
           <aside className="control-column" ref={ControlRef} style={{ gridColumn: Mode === "Ai" ? 1 : 5, gridRow: 1 }}>
-            <div className="column-fit"><div className="ai-column" hidden={Mode === "Manual"}>{Left}</div>{Controls}</div>
+            <div className="column-fit" style={Mode === "Ai" && SideWidth !== null ? { gridTemplateColumns: `minmax(0, 1fr) ${SideWidth}px` } : undefined}>
+              <div className="ai-column" hidden={Mode === "Manual"}>{Left}</div>{Controls}
+              {Mode === "Ai" ? <div className="ai-side-track" ref={SideRef} aria-hidden="false">
+                <ResizeHandle Label="the AI card and the panels beside it" Axis="Width" Invert Target={() => SideRef.current}
+                  OnResize={SetSideWidth} OnReset={ResetSideWidth} />
+              </div> : null}
+            </div>
           </aside>
           {Divider(0)}
           <section className="scene-column" style={{ gridColumn: Mode === "Ai" ? 3 : 1, gridRow: 1 }}>{Scene}</section>

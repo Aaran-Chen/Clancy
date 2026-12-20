@@ -96,7 +96,10 @@ DiskCheckS = 30.0
 # The demo-area webcam (DirectShow name; SO101_WEBCAM overrides, "" turns it off).
 # Read as MJPEG at its full rate and kept at WebcamFps, the depth camera's rate,
 # so a recording costs about one core while Aaran games on the same PC.
-DefaultWebcam = os.environ.get("SO101_WEBCAM", "HD Pro Webcam C920")
+# 2026-12-16: the C920 is now the wrist camera on the right gripper, owned by the bridge (WristCamera.py); this
+# recorder held it open (DirectShow allows one reader), so the bridge never got a frame. No webcam by default now;
+# SO101_WEBCAM names one to record again.
+DefaultWebcam = os.environ.get("SO101_WEBCAM", "")
 WebcamOptions = {"vcodec": "mjpeg", "video_size": "1280x720", "framerate": "30", "rtbufsize": "64M"}
 WebcamFps = 15.0
 # A webcam that is unplugged or held by another program is tried again this often.

@@ -35,9 +35,21 @@ export function SaveGripStrength(Value: GripStrengthSetting) {
   SaveDashboardSetting(GripStrengthKey, NormalizeGripStrength(Value));
 }
 
-/** The level a task's words ask for ("gently grab the bag", "grip it firmly"), or null when they name none. */
+// Words that say how to grip only count in the part of the task about the grasp. A fallback ("If the grasp is refused or
+// misses, gently push the cup toward the basket", Q24 2026-12-04 09:15: the close went gentle) or a push, nudge or slide
+// is another action: its sentence, or its clause, is left out (GraspWords).
+const FallbackSentence = /^\s*(if|when|unless|otherwise|or else|else|in case|should|failing that)\b/;
+const NotGraspClause = /\b(push(es|ed|ing)?|nudg(e|es|ed|ing)|slid(e|es|ing)|tap(s|ped|ping)?|knock(s|ed|ing)?|tip(s|ped|ping)? (it|the)|sweep(s|ing)?|roll(s|ed|ing)? (it|the))\b/;
+/** The task's words about the grasp itself: every sentence and clause but a fallback's or a push's. */
+export function GraspWords(Task: string): string {
+  return Task.toLowerCase().split(/[.;!?\n]+/).filter(Sentence => !FallbackSentence.test(Sentence))
+    .flatMap(Sentence => Sentence.split(/,|\b(?:and then|then|and)\b/)).filter(Clause => !NotGraspClause.test(Clause)).join(" , ");
+}
+
+/** The level a task's words ask for ("gently grab the bag", "grip it firmly"), or null when they name none. Only the
+ * words about the grasp count (GraspWords): not a fallback's or a push's. */
 export function TaskGripStrength(Task: string): GripStrengthName | null {
-  const Text = Task.toLowerCase();
+  const Text = GraspWords(Task);
   if (/\b(gentl[ey]|soft(ly)?|light(ly)?|delicate(ly)?|careful(ly)?|without (crushing|squashing|squeezing)|(do not|don't|dont) (crush|squash|squeeze))\b/.test(Text)) return "gentle";
   if (/\b(firm(ly)?|tight(ly)?|hard|strong(ly)?|full (strength|force))\b/.test(Text)) return "firm";
   return null;

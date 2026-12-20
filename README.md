@@ -2,7 +2,10 @@
 
 Control stack for a 6-joint **SO-101 / LeRobot SO-100** robotic arm. A browser UI
 drives the arm either by hand (per-joint sliders, XYZ target) or by chatting with
-a local AI model that proposes motions you approve before anything moves.
+a local AI model that plans the arm's moves.
+
+> **Safety warning:** In the default mode (Base Clancy), the AI moves the arm on its own, without waiting for approval. Collision and contact checks at most warn about or score the risk of a move, and most do not block it, so the arm can hit its basket, its body, the other arm, or you. Some collision and contact tests currently fail. Keep people clear, start at low speed, and stay within reach of the emergency stop.
+
 
 ## Clancy picking things up
 
@@ -192,7 +195,7 @@ whose page the bridge would refuse).
 |---|---|
 | Node.js 18+ | `npm install` in `AI Controlled WebApp` |
 | Python 3.12+ 64-bit | `python -m pip install -r "back end\requirements.txt"` |
-| Ollama | a vision-capable model pulled. The app tries `qwen3.8:27b` first (`"model"` in `back end/OllamaOptions.json`), then the largest installed model with vision. In the 2026-10-01 replay of 20 recorded check-ins qwen3.8:27b copied the app's NEXT STEP exactly 93% of the time against qwen3.6's 71% (about 3.8 s against 1.7 s a call, 16 against 22 GiB of VRAM) |
+| Ollama | a vision-capable model pulled. The app tries `muse-glimmer-1.5:30b-q4_K` first (`"model"` in `back end/OllamaOptions.json`; it needs Ollama 0.40.25 or newer), then the largest installed model with vision. In the 2026-10-01 replay of 20 recorded check-ins qwen3.8:27b copied the app's NEXT STEP exactly 93% of the time against qwen3.6's 71% (about 3.8 s against 1.7 s a call, 16 against 22 GiB of VRAM) |
 | Orbbec Gemini 335L | optional depth camera; `pyorbbecsdk2` is in `requirements.txt`. Use a USB 3 port: on USB 2 it runs at 15 fps |
 | SO-101 arm | optional — without it the app runs in local preview mode |
 
@@ -297,7 +300,9 @@ arm panel:
   pan mirrored for the other mount (`MapArmLimits`), until it has its own
   `gui_limits.json` (a slider's right-click menu sets them). This is a default to
   check.
-- **The two arms and each other:** each arm's routes are checked against the other
+- **The two arms and each other** (while `ContactRefusals` is `False`, see
+  [Safety](#safety), a route is refused only for meeting an arm that is moving, not
+  one that stands still): each arm's routes are checked against the other
   arm's CAD link boxes where it stands, on its own mount (`CollisionModel.json`
   Mounts; the left mount is the CAD's, `MountVerified` false until confirmed).
   Each box is checked as it lies (oriented) and within its axis-aligned bound, both
@@ -403,8 +408,9 @@ arms), `BottleDemoRun.py` runs it, one checked move at a time, through the same
   goal 120 steps past the jaws, at most 15 s, only below 50 C; any Stop, coast or
   trip ends it. Not the full 1000: the servo's own overload cuts out above 80% for
   2 s, which would drop the bottle mid-twist.
-- **Safety:** every move is a planned, checked route (basket, body, desk, the
-  bottle as a solid, the other arm). Beside the right's jaws the left is checked
+- **Safety:** every move is a planned route. Contact with the basket, body, desk,
+  bottle or a standing other arm does not block it while `ContactRefusals` is `False`
+  (see [Safety](#safety)). Beside the right's jaws the left is checked
   against the right grown by 10 steps on its arm joints instead of 24
   (`DemoPeerToleranceRaw`), and the left's move stops if the right settles further.
   **Stop and hold** and the emergency stop end the demo at once; while it runs,
@@ -413,7 +419,9 @@ arms), `BottleDemoRun.py` runs it, one checked move at a time, through the same
 
 ### Faster conversation with Nimble
 
-Nimble decides what each new prompt sends the main AI (qwen3.8:27b), using
+Nimble routing is off by default (`router_enabled` is `false` in
+`back end/OllamaOptions.json`); the rule classifier below then picks the route. When it
+is on, Nimble decides what each new prompt sends the main AI, using
 Ollama's typed `/v1/systemone` decision endpoint (a `choice` question with three
 options):
 
@@ -434,7 +442,8 @@ inputs when it is at least 90% sure. The AI panel shows the route, who chose it
 (Nimble, safety rule, rules or fallback) and how long it took, for example
 `Prompt + camera (Nimble, 180 ms): ...` or `Prompt only (rules, 0 ms): ...`.
 
-Install [Ollama 0.35 or newer](https://ollama.com/download/windows), then install
+Nimble needs Ollama 0.35 or newer, and the default main model needs
+[Ollama 0.40.25 or newer](https://ollama.com/download/windows). Install
 the [Nimble decision model](https://ollama.com/library/nimble):
 
 ```powershell
@@ -453,7 +462,7 @@ desk?"), and everything else falls back to `camera_depth`, the path every prompt
 took before routing. An uncertain Nimble answer keeps more inputs. The app does
 not silently substitute another model.
 
-GPU memory: on the 32 GB RTX 5090, qwen3.8:27b runs at `num_ctx` 32768 (since
+GPU memory (measured with the earlier default model): on the 32 GB RTX 5090, qwen3.8:27b ran at `num_ctx` 32768 (since
 2026-11-10; 65536 before). Recorded prompts never passed 10526 tokens, and a
 check-in's worst case with every revision is about 17100, so 32768 fits them with
 room to spare while leaving about 1.4 GiB of VRAM free beside Nimble against
@@ -473,7 +482,7 @@ turns that warm-up off). To keep
 Ollama from evicting the main model to make room, the router does not load
 Nimble while the loaded models (`/api/ps`) plus 1.1 x Nimble's size would exceed
 `router_vram_budget_gb` (29; 0 turns the check off); it then falls back to
-`camera_depth`. If `ollama ps` still shows qwen3.8:27b being reloaded, lower the
+`camera_depth`. If `ollama ps` still shows the main model being reloaded, lower the
 budget or set `router_enabled` to false.
 
 `back end/OllamaOptions.json` controls `router_enabled`, `router_model`,
@@ -1069,15 +1078,19 @@ anything: its README lists what would be needed, for approval.
 python "back end\training\EvalPointing.py"
 ```
 
-### AI framework: Base Clancy, Clancy + Spatial, Clancy + SmolVLA or Clancy + π0.5
+### AI framework: Base Clancy, Clancy Quick, Clancy Dual, Clancy + Spatial, Clancy + SmolVLA or Clancy + π0.5
 
 Settings > AI framework (and the picker under the AI tab's task box) picks how
 an AI task runs (kept in this browser; the task log says which one each task ran
 on, and so does its training-data episode). The stored values are `base`,
-`spatial`, `skills` and `pi05`:
+`quick`, `dual`, `spatial`, `skills` and `pi05`:
 
-- **Base Clancy** (the default): the task loop exactly as it was. Not one extra
-  request.
+- **Base Clancy** (the default): the task loop, one move at a time. It finds objects
+  the way Clancy Quick does and runs every move without approval.
+- **Clancy Quick** (`quick`): the model points at one item at a time, the bridge
+  measures it, and the model writes the arm's whole route, which runs without approval.
+- **Clancy Dual** (`dual`): the model plans one task for both arms, and the bridge runs
+  both arms' routes at once, without approval.
 - **Clancy + SmolVLA** (`skills`) and **Clancy + π0.5** (`pi05`): the Qwen +
   Skills pipeline (`back end/SkillRunner.py`). The bridge runs the task: Qwen
   picks each skill and points at its target, a learned skill policy proposes
@@ -1133,7 +1146,8 @@ frameworks `TestSkills.py`, `TestSkills.mjs`, `TestSkillsUi.mjs`,
 
 ## Motion control
 
-Every move — slider drag, IK send, Home — is planned as a checked route and runs
+Every move (slider drag, IK send, Home) is planned as a route (contact does not
+block it at present, see [Safety](#safety)) and runs
 through one closed-loop velocity follower. A straight line in joint space, chopped
 into legs by the planner, is flown at one steady speed through its waypoints; a joint
 ahead of the others eases off gently, and stops only at the edge of its checked room.
@@ -1153,8 +1167,8 @@ Execution.
 Targets are clamped to each joint's configured limits. **Measured positions are
 not** — a hand-posed joint can legitimately sit outside its limits, and the
 controller has to see where it is. Nothing drives it back in on its own: only a
-commanded move (its slider, or Home) does, planned and
-collision-checked like any other. The state reports such a joint
+commanded move (its slider, or Home) does, planned
+like any other. The state reports such a joint
 (`servos.<name>.outside_limits`), and Hold and a limit change say so in their
 status. Narrowing a limit past a joint that is holding leaves it holding where
 it is (it used to drive the joint into the new range, 150 steps in the audit's
@@ -1239,11 +1253,20 @@ python "back end\TestHomeRollAndGripper.py"
 
 ## Safety
 
-- **The AI never moves the arm on its own.** Every proposal waits for you to
-  click Approve or Block.
-- Proposals are re-checked against the app's own IK before they can be approved;
+- **In the default mode (Base Clancy) the AI moves the arm on its own**, without
+  approval, and so do Clancy Quick and Clancy Dual. In Clancy + Spatial each proposal
+  waits for you to click Approve or Block, unless Auto-approve is on. The SmolVLA and
+  π0.5 modes run their own moves only after your typed sign-off.
+- Proposals are re-checked against the app's own IK before they are sent;
   unreachable targets are sent back to the model to revise, up to 4 times.
-- Every target pose and every route is checked against the CAD surfaces of the
+- **Most contact does not block a move at present.** `ContactRefusals` in
+  `back end/RouteRunner.py` is `False`, so the bridge does not refuse or stop a move
+  for contact with the cart, mast, camera head, a standing other arm or measured
+  obstacles, or for the rearward limit. Clancy Quick and Clancy Dual routes get a
+  contact risk score; in Base Clancy the page only logs a warning. The contact,
+  obstacle and rearward rules in the rest of this README apply as written only when
+  it is `True`. Joint limits, reach, motor protection and the stops always apply.
+- With it `True`, every target pose and every route is checked against the CAD surfaces of the
   cart, mast and camera head, including tracking error and independent joint
   progress. The collision model has no height floor: manual targets outside
   the basket are allowed where the whole arm clears (AI targets have the desk
@@ -1251,8 +1274,8 @@ python "back end\TestHomeRollAndGripper.py"
 - The top tray's front wall sits in the model where the head depth camera sees
   it (rim at display Y 22.1-23.3, 2.39 cm nearer the robot than the CAD;
   `FrontWallCorrection` in `back end/BasketSurface.json`).
-- No reach may put any part of the arm behind display Y -30 (the rearward
-  limit). There is no centre-of-mass or tipping check: it was replaced by that
+- With `ContactRefusals` `True`, no reach may put any part of the arm behind display
+  Y -30 (the rearward limit). There is no centre-of-mass or tipping check: it was replaced by that
   limit on 2026-09-28 (`back end/TestRearwardLimit.py` asserts its masses and
   footprint are gone). Details: `Cad/BasketAvoidance.md`.
 - Stop and hold, Hold/Coast, disconnect and Emergency Shutoff run ahead of any
@@ -1275,7 +1298,8 @@ python "back end\TestHomeRollAndGripper.py"
   gripper's lowest point in their pose, may not go more than 1 cm below the
   table surface (`TableZCm` in `WorkspaceFrame.json`, -2.3 cm, measured
   2026-09-28) anywhere outside the top tray's open top (`BasketTrayBoundsCm`:
-  Y less than 23.3); such proposals are refused and sent back to the model. The
+  Y less than 23.3); such proposals are refused and sent back to the model, except in
+  Base Clancy, where they only warn. The
   whole cart's bounds reach Y 29.1 over the desk, and once the tray's wall moved
   they exempted low desk targets in front of it, so they are not used for this.
   A task on a measured support uses its local floor and occupied geometry.

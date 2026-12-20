@@ -2,7 +2,12 @@ export type DashboardMode = "Manual" | "Ai";
 export const DashboardStorageKey = "SO101.Dashboard.v1";
 // AI mode's left column holds two panel columns side by side: the AI conversation
 // with its approval card, and Current Position, Motion and the statistics.
-export const ColumnMinimums = { Manual: [320, 230, 260], Ai: [600, 320] };
+// Dragging is free down to these small floors (Aaran 2026-12-11: every panel freely resizable);
+// a panel column too narrow for its panels scrolls inside rather than blocking the drag. The 3D
+// workspace keeps 320 px so its toolbar never spills over the panels.
+export const ColumnMinimums = { Manual: [320, 120, 120], Ai: [200, 320] };
+// The default AI split (DefaultAiWeights) still gives the AI column room for both its panel columns.
+const DefaultAiMinimum = 600;
 export const DefaultColumnWeights = { Manual: [.64, .18, .18], Ai: [.3, .7] };
 // Below this scale the panels would be too small to read; they scroll instead.
 export const MinimumFitScale = .8;
@@ -81,6 +86,6 @@ export function DefaultAiWeights(Available: number, Height: number): number[] {
   const Conversation = Math.max(390, Math.min(480, 480 - (Height - 640) * .45));
   const Panels = Math.max(260, Math.min(330, Available * .16));
   const Wanted = Math.max(Conversation + Panels + 32, Available * .36);
-  const Ai = Math.max(ColumnMinimums.Ai[0], Math.min(Available - ColumnMinimums.Ai[1], Wanted));
+  const Ai = Math.max(Math.min(DefaultAiMinimum, Available - ColumnMinimums.Ai[1]), Math.min(Available - ColumnMinimums.Ai[1], Wanted));
   return ColumnWeights([Ai, Math.max(1, Available - Ai)]);
 }

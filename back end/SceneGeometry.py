@@ -179,9 +179,29 @@ def ArmPoints(Points: np.ndarray, Boxes, MarginCm: float = ArmMarginCm) -> np.nd
     mount (the collar's revolution, "fixed") by RobotMarginCm, as the cart: the servo cables hang 1.1-1.3 cm
     outside it at Home (2026-10-06 15:01)."""
     Inside = np.zeros(len(Points), dtype=bool)
+    Rotated, Other = [], []
     for Box in Boxes or []:
-        Local = (Points - np.asarray(Box["centre"], dtype=np.float64)) @ np.asarray(Box["axes"], dtype=np.float64)
+        Centre, Axes = np.asarray(Box["centre"], dtype=np.float64), np.asarray(Box["axes"], dtype=np.float64)
         Grown = np.asarray(Box["half"], dtype=np.float64) + (RobotMarginCm if Box.get("fixed") else MarginCm)
+        # A rotation (orthonormal axes, as CaptureArmPose gives) has axis-aligned bounds no inside point is past;
+        # any other axes test every point.
+        if Axes.shape == (3, 3) and np.allclose(Axes.T @ Axes, np.eye(3), atol=1e-9):
+            Rotated.append((Centre, Axes, Grown, np.abs(Axes) @ Grown + 1e-6))
+        else:
+            Other.append((Centre, Axes, Grown))
+    if Rotated:
+        # Only the points in all the rotated boxes' bounds together, then each box's own bounds, get the box test.
+        Low = np.min([Centre - Reach for Centre, _, _, Reach in Rotated], axis=0)
+        High = np.max([Centre + Reach for Centre, _, _, Reach in Rotated], axis=0)
+        Candidates = np.nonzero(np.all((Points >= Low) & (Points <= High), axis=1))[0]
+        Some = Points[Candidates]
+        for Centre, Axes, Grown, Reach in Rotated:
+            Near = np.nonzero(np.all(np.abs(Some - Centre) <= Reach, axis=1))[0]
+            if len(Near):
+                Local = (Some[Near] - Centre) @ Axes
+                Inside[Candidates[Near[np.all(np.abs(Local) <= Grown, axis=1)]]] = True
+    for Centre, Axes, Grown in Other:
+        Local = (Points - Centre) @ Axes
         Inside |= np.all(np.abs(Local) <= Grown, axis=1)
     return Inside
 

@@ -5,6 +5,7 @@ import json as Json
 import math as Math
 import unittest as Unittest
 from pathlib import Path
+from unittest.mock import patch as Patch
 
 import numpy as Np
 import BasketCollision as Collision
@@ -12,6 +13,16 @@ import CadKinematics as Cad
 import bridge_server as Bridge
 from TestSafety import MakeController
 from TestBasketCollision import Place
+
+
+def setUpModule():
+    # Routes here fly velocity flight, as contact advances, calibration routes, stages across the encoder wrap and
+    # set_motion_tuning {"flight": "velocity"} still do; stream flight (opt-in since the 2026-12-04 arm trip) is
+    # TestStreamFlight's.
+    VelocityFlight = Patch.dict(Bridge.MotionTuningDefaults, {"flight": "velocity"})
+    VelocityFlight.start()
+    Unittest.addModuleCleanup(VelocityFlight.stop)
+
 
 Root = Path(__file__).resolve().parent
 # Both poses clear the collision and rearward checks. Their straight gated

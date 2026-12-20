@@ -462,6 +462,68 @@ class ContactAdvanceBridgeTests(unittest.TestCase):
         Self.assertLessEqual(Fastest[0], 1.0, "still at the advance's ceiling")
         Self.assertIs(Controller.state_snapshot()["contact_advance"]["contact"], False)
 
+    def TestAnAdvanceBesideTheCartRunsItsStraightLineThroughFinerGates(Self):
+        """2026-12-02 18:56, the paper ball: the open jaws level at the desk 6 cm in front of the tray (the approach point
+        X 2.7, Y 35.1, Z 1.4, the tip settled 1.1 cm under it), the push stop X 4.8, Y 39.7, Z 1.4, wrist -9.1 deg. The
+        planner's 6 degree gates "could contact the basket" all along the line, its route went 20 steps round it, and the
+        bridge refused the advance (as it had every real push-in: 2026-11-18, 2026-11-22). Every pose on the line is
+        clear: certified through finer gates by the same check, the advance runs it."""
+        import BasketCollision as Collision
+        Controller, Bus = MakeController()
+        Clock = SimulatedClock()
+        Starting = patch.object(Bridge.time, "monotonic", Clock)
+        Starting.start()
+        Self.addCleanup(Starting.stop)
+        Start = {"shoulder_pan": 3145, "shoulder_lift": 803, "elbow_flex": 1762, "wrist_flex": 28, "wrist_roll": 1530, "gripper": 1711}
+        PlaceRaw(Controller, Bus, Start)
+        Events = []
+        Controller.EventSink = Events.append
+        Stop = {**DisplayToModel(4.8, 39.7, 1.4), "wrist_pitch": -9.1}
+        Along = lambda Raw: {Name: Controller._slider_track_pos(Servo, Raw[Name]) for Name, Servo in Controller.servos.items()}
+        # The planner's own route there is not straight (what was refused): the case this test is about.
+        Snapshot = Controller.PlanningSnapshot()
+        Requested = {Axis: float(Stop[Axis]) for Axis in ("x", "y", "z")}
+        Planned, _, _ = Controller.PlanIkRoute(Snapshot, Requested, -9.1, None,
+                                               Controller.IkPlanSeed(Snapshot, Requested, -9.1, Controller.ConfigurationKey()))
+        Self.assertFalse(ContactStop.StraightRun(Along(Start), [Along(Point) for Point in Planned]))
+        # The straight line: finer gates than the planner's, every edge and every stage certified by the planner's checks.
+        World = Snapshot.CollisionWorld()
+        Angles = lambda Raw: Collision.Np.array([Snapshot._ik_angle_from_raw(Snapshot.servos[Name], Raw[Name]) for Name in Collision.Names])
+        First, Gates = World.LegPoints(Angles(Start), Angles(Planned[-1]), Snapshot.SnapAngles)
+        Self.assertTrue(World.EdgeBlocked(First, Gates[0], Budget=64), "the planner's first 6 degree gate is blocked")
+        Self.assertTrue(all(World.IntervalReason(Pose, Pose, Tracking=False) is None for Pose in
+                            (Angles(Start) + (Angles(Planned[-1]) - Angles(Start)) * (Index / 200) for Index in range(201))),
+                        "every pose on the line is clear")
+        # A line no spacing certifies stays refused, nothing sent: only the gate spacing changed, not the check.
+        Named = lambda Raw: dict(zip(Collision.Names, Angles(Raw)))
+        with patch.object(type(World), "EdgeBlocked", lambda *Arguments, **Options: True):
+            Self.assertIsNone(World.StraightLeg(Named(Start), Named(Planned[-1]), ContactStop.StraightGateDegrees, Snap=Snapshot.SnapAngles))
+        Bus.writes.clear()
+        with patch.object(type(World), "StraightLeg", lambda *Arguments, **Options: None):
+            Ok, Message = Controller.send_ik(Target=Stop, UntilContact=True)
+        Self.assertFalse(Ok, Message)
+        Self.assertIn("goes round something, and the straight line could not be certified", Message)
+        Self.assertIn("No motion sent", Message)
+        Self.assertIsNone(Controller.MotionRoute)
+        Self.assertEqual([Write for Write in Bus.writes if Write[0] in ("Goal_Speed", "Goal_Position", "Operating_Mode")], [])
+        Route = Advance(Self, Controller, Target=Stop)
+        Path = Route["Path"]
+        Self.assertTrue(ContactStop.StraightRun(Along(Route["Origin"]), [Along(Point) for Point in Path]))
+        Self.assertGreater(len(Path), len(Planned), "more, finer stages along the one line")
+        Self.assertEqual(Path[-1], Planned[-1], "the same end pose")
+        Check, Previous = Controller.PlanningSnapshot().CollisionWorld(), Angles(Start)  # (the first world's planning was for an earlier motion epoch)
+        for Point in Path:
+            Self.assertIsNone(Check.EdgeReason(Previous, Angles(Point), Budget=64))
+            Previous = Angles(Point)
+        Self.assertIsInstance(Route["Contact"], ContactStop.Monitor)
+        Self.assertEqual(Controller.ActiveMotionSpeedPercent(), ContactStop.SpeedPercent)
+        # Free, it arrives and says it met nothing: no fault, no hold on the way.
+        Run(Self, Controller, Bus, Clock, Frames=30 * 60)
+        Advanced = Controller.state_snapshot()["contact_advance"]
+        Self.assertIs(Advanced["contact"], False)
+        Self.assertLess(Distance(Tip(Controller), Stop), 1.0)
+        Self.assertFalse(Controller.MotionFault)
+
     def TestWhatIsNotAnAdvanceIsRefusedWithNothingSent(Self):
         Controller, Bus, Events, Clock, _ = AtTheApproachPoint(Self)
         Bus.writes.clear()

@@ -45,6 +45,12 @@ def setUpModule():
     Clock = Patch.object(Bridge, "ROUTE_REACH_ASSIGN_SECONDS", 60.0)
     Clock.start()
     Unittest.addModuleCleanup(Clock.stop)
+    # Routes here fly velocity flight, as contact advances, calibration routes, stages across the encoder wrap and
+    # set_motion_tuning {"flight": "velocity"} still do; stream flight (opt-in since the 2026-12-04 arm trip) is
+    # TestStreamFlight's.
+    VelocityFlight = Patch.dict(Bridge.MotionTuningDefaults, {"flight": "velocity"})
+    VelocityFlight.start()
+    Unittest.addModuleCleanup(VelocityFlight.stop)
 
 
 class StickSlipServoModel(ServoModel):
@@ -111,9 +117,12 @@ def Kinds(Events, Kind):
 
 
 class RouteExitHoldTests(Unittest.TestCase):
-    def ReplayLoggedRoute(Self):
-        """The logged route on the simulated servos, the pan sticking and breaking free as logged, until it ends."""
+    def ReplayLoggedRoute(Self, Advisory=False):
+        """The logged route on the simulated servos, the pan sticking and breaking free as logged, until it ends.
+        Advisory: run as a CLANCY QUICK /run_route leg with contact refusals off (RouteRunner.ContactRefusals False)."""
         Controller, Bus = PlaceRaw(LoggedStart)
+        Controller.RouteContactAdvisory = Advisory
+        Controller.RouteContactRisk = 0.3 if Advisory else 0.0
         Events, Timings = [], []
         Controller.EventSink, Controller.TimingSink = Events.append, Timings.append
         with Controller.lock:
@@ -236,6 +245,25 @@ class RouteExitHoldTests(Unittest.TestCase):
         Model.Exact.pop(Name, None)
         Controller.last_refresh_s = Bridge.time.monotonic()
         Controller.refresh()
+
+    def TestWithContactRefusalsOffTheExitIsAWarningAndTheRouteCarriesOn(Self):
+        # 2026-12-15 01:04: every CLANCY QUICK route stopped within 1-2 s on 15-20 steps of servo lag ("left the checked
+        # basket route"). With RouteRunner.ContactRefusals False (RouteContactAdvisory on the arm) the exit is logged once,
+        # with the leg's contact risk, and the route runs to its end: no hold, no resume, no fault.
+        Controller, Bus, Model, Events, Timings, Epoch = Self.ReplayLoggedRoute(Advisory=True)
+        Self.assertIsNone(Controller.MotionFault, Controller.status)
+        Self.assertIsNone(Controller.ProtectionTrip)
+        Self.assertIsNone(Controller.RouteResume)
+        Self.assertTrue(Bus.torque_enabled)
+        Self.assertFalse(Kinds(Events, "route_exit") + Kinds(Events, "motion_fault") + Kinds(Events, "protection_trip"))
+        Warned = Kinds(Events, "route_exit_warning")
+        Self.assertEqual([Event["joint"] for Event in Warned], ["shoulder_pan"], "warned once")
+        Self.assertEqual((Warned[0]["details"]["contact_risk"], Warned[0]["details"]["advisory"]), (0.3, True))
+        Self.assertIn("not stopped: contact risk 0.30", Warned[0]["reason"])
+        Self.assertTrue(Controller.LastRoute.get("Done"), "the route ended as planned")
+        for Name in ("shoulder_lift", "elbow_flex"):
+            Self.assertLessEqual(Controller._circular_raw_distance(Bus.position[Name], LoggedWaypoints[-1][Name]),
+                                 Bridge.SLIDER_GOAL_TOLERANCE_RAW + 2, Name)
 
     def TestOnlyAnExitWithinTheMarginAtAConfirmedPositionIsHeld(Self):
         Allowance, Margin = Collision.Model["JointTrackingAllowanceRaw"], Bridge.ROUTE_EXIT_HOLD_MARGIN_RAW

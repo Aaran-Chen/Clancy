@@ -256,7 +256,15 @@ Test('the plan lock and the guard: a pushed re-measure keeps the plan with no co
   // At the approach point, before the push: a reading that came into the jaws' way in is still held against the plan's
   // own way in (its fingers; the palm is meant to meet it). (A best-effort plan has no corridor: its warnings say it may touch.)
   const Sure = { ...Plan, Warnings: undefined }, SureState = { ...State, Reach: { ...Reach, Plan: Sure } };
-  const Hits = [1, -1].map(Sign => Api.KeepOrReplan(SureState, { ...Tube, x: Tube.x - Sign * 3.4 * Push.Axis.y, y: Tube.y + Sign * 3.4 * Push.Axis.x }, Push.Start, false, Key));
+  const Read = () => [1, -1].map(Sign => Api.KeepOrReplan(SureState, { ...Tube, x: Tube.x - Sign * 3.4 * Push.Axis.y, y: Tube.y + Sign * 3.4 * Push.Axis.x }, Push.Start, false, Key));
+  // (As a warning only since 2026-12-03, GraspRules.CorridorStops false: said in the plan's note, no corridor, the steps go on.)
+  const Warned = Read();
+  Assert.ok(Warned.every(Verdict => Verdict.Keep && !Verdict.Corridor), 'kept, and nothing stops the steps');
+  Assert.ok(Warned.some(Verdict => /WARNING only/.test(Verdict.Note ?? '')), 'the reading in the way of a finger is said as a warning');
+  // (The rule turned back on: the corridor as before.)
+  Api.GraspRules.CorridorStops = true;
+  const Hits = Read();
+  Api.GraspRules.CorridorStops = false;
   Assert.ok(Hits.every(Verdict => Verdict.Keep), 'the gripper beside it: the plan is kept');
   Assert.ok(Hits.some(Verdict => Verdict.Corridor), 'a tube read 3.4 cm across the jaws is in a finger\'s way in');
   // The way in is judged without the palm (it is meant to meet the object): what stands in a finger's way is a finger's.
@@ -455,10 +463,11 @@ Test('2026-11-14 replayed: a push-in refused at the narrowest opening that clear
   Assert.deepEqual([Made.PushIn.Start, Made.PushIn.Stop], [{ x: -7.8, y: 34.7, z: 2.5 }, { x: -7, y: 39.7, z: 2.5 }]);
   Assert.equal(Made.Poses.Grasp.gripper, Made.PushIn.Poses.Start.gripper, 'the push-in was checked at the opening the plan is made with');
   Assert.match(Step({ x: 5, y: 15, z: 7 }, Jaws(0.05), Made), /open the gripper to 80% and go to the point above the APPROACH POINT/);
-  // The same level plan as the hover and descent takes it (no push-in asked for): there the narrowest opening that
-  // clears, 50%, the one opening the push-in was judged at before; the push-in's is a wider opening of that plan.
+  // The same level plan as the hover and descent takes it (no push-in asked for). A best-effort plan takes the widest
+  // opening that clears since 2026-12-02 (50% before, the narrowest, the one opening the push-in was first judged at):
+  // the push-in's opening.
   const Level = Planned1114({ WristPreset: 'horizontal', WristPresetBy: 'setting' }).Plan;
-  Assert.deepEqual([Level.Grasp, Level.Hover, Level.Pitch, Level.OpenFraction], [Made.Grasp, Made.Hover, Made.Pitch, 0.5]);
+  Assert.deepEqual([Level.Grasp, Level.Hover, Level.Pitch, Level.OpenFraction], [Made.Grasp, Made.Hover, Made.Pitch, 0.8]);
 });
 
 Test('2026-11-14 replayed: with no push-in at any opening the plan is the one before, and a context that asks for none is planned as it was', () => {
@@ -468,7 +477,8 @@ Test('2026-11-14 replayed: with no push-in at any opening the plan is the one be
   Assert.equal(Old.PushIn, undefined);
   Assert.equal(Old.PushInMissed, undefined);
   // Asked for where the fingers cannot pass beside it at any opening (the room they must keep raised past what the
-  // widest leaves): every opening is tried, none gets a push-in, and the level plan is the first opening's, as it was.
+  // widest leaves): every opening is tried, none gets a push-in, and the level plan is the first opening's (the widest
+  // that clears, for a best-effort plan), the plan a context that asks for no push-in gets.
   const Level = Planned1114({ WristPreset: 'horizontal', WristPresetBy: 'setting' }).Plan;
   const Side = Rules.PushInSideCm;
   Rules.PushInSideCm = 3;
@@ -476,7 +486,7 @@ Test('2026-11-14 replayed: with no push-in at any opening the plan is the one be
     const Refused = Planned1114({ PushIn: true, WristPreset: 'horizontal', WristPresetBy: 'setting' }).Plan;
     Assert.equal(Refused.PushIn, undefined);
     Assert.match(Refused.PushInMissed, /would run into the tube thing on the way in instead of passing beside it/);
-    Assert.equal(Refused.OpenFraction, 0.5);
+    Assert.equal(Refused.OpenFraction, 0.8);
     Assert.deepEqual(Bare(Refused), Bare(Level));
     // And with the wrist left to Auto the grasp goes on to the 45 deg wrist as on the day, saying why the level one was not pushed into.
     const Auto = Planned1114({ PushIn: true }).Plan;

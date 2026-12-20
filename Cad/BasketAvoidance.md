@@ -1,5 +1,7 @@
 # Basket, body, camera-head and rearward avoidance
 
+> **Not enforced at present:** `ContactRefusals` in `back end/RouteRunner.py` is `False`, so the bridge does not refuse or stop a move for contact with the basket, body, camera head, a standing other arm or measured obstacles, or for the rearward limit. What this page says is blocked or refused applies only when it is `True`.
+
 Basket contact is blocked using the actual CAD surfaces, including lower bins
 and supports. The empty tray interior and the gaps between trays are usable
 when the whole arm and its route clear the material. A bounding-volume tree

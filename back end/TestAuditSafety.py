@@ -236,6 +236,20 @@ class SceneRouteTests(unittest.TestCase):
         Self.assertIsNone(Controller.MotionFault)
         Self.assertTrue(Controller.torque_enabled and Bus.torque_enabled)
 
+    def TestSceneAlreadyStaleAtSendRunsWithoutIt(Self):
+        # 2026-12-03: a grasp plan took 2.5 min and the bridge refused the move as "stale". An age is no collision:
+        # the move is planned against the certain geometry alone, with the warning in its reply.
+        Controller, Bus = MakeController()
+        Scene = SyntheticScene()
+        Age(Scene, SceneSafety.MaximumAgeSeconds + 30)
+        Ok, Text = GripperRoute(Controller, Scene)
+        Self.assertTrue(Ok, Text)
+        Self.assertIn("Routed without the camera's measured obstacles", Text)
+        Self.assertIn("stale", Text)
+        Self.assertIsNotNone(Controller.MotionRoute)
+        Self.assertIsNone(Controller.ActiveScene)
+        Self.assertIsNone(Controller.MotionFault)
+
     def TestSceneGoneBeforeDispatchRunsWithoutIt(Self):
         # The scene changed while the route planned: it used to latch a fault (AdoptScene raised inside the latch).
         Controller, Bus = MakeController()

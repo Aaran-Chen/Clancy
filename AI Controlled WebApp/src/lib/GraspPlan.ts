@@ -7,7 +7,7 @@ import { PreviewConverges } from "./AutomaticWrist";
 import { BasketPoseReason, BasketTargetReason } from "./BasketCollision";
 import { CadForward, CadModel, CadPitch, GetCadAlignment, type CadAngles } from "./CadKinematics";
 import { ConvexGap, type Support } from "./ConvexGap";
-import { CloseOn, ConvexHull2, FixedFingertipZ, Gap, GripIn3D, MovingJawHinge, MovingJawReachCm, OpenClearance, PalmPolygon, StraddleOf,
+import { CloseOn, JawPolygon, FixedFingerPolygon, ConvexHull2, FixedFingertipZ, Gap, GripIn3D, MovingJawHinge, MovingJawReachCm, OpenClearance, PalmPolygon, StraddleOf,
   SweepRules, SweepWork, type P2 } from "./JawSweep";
 import { InsetIkLimits } from "./TargetWorkspace";
 import { ObservedBoxCovered } from "./ObservedSpace";
@@ -140,6 +140,17 @@ export const GraspRules = {
   // Plan lock: the gripper this near the old footprint occludes a re-measure; moves under ReplanMoveCm keep the plan.
   NearCm: 6,
   ReplanMoveCm: 1.0,
+  // A reading taken with the gripper over the object sees part of it, and its centre drifts toward that part: one within
+  // this of the plan's own measurement is the object where it stood, not one that moved into the gripper's way
+  // (KeepOrReplan: no corridor). 2026-12-03 10:27, the paper ball untouched under the hovering jaws: read 1.3 and 1.5 cm
+  // off, "reply ask" each time, and the model backed the arm off and came back, three times, until the task was stopped.
+  OccludedDriftCm: 2.0,
+  // SAFEGUARDS AS WARNINGS (Aaran 2026-12-03: "remove all preventative safeguards unless it is 200% sure it leads to
+  // something catastrophic; keep the ones that stop things while in motion"). A part-hidden re-measure that reads the
+  // object in the plan's way is an estimate (the arm hides it, and is read as part of it): false, it is said in the
+  // plan's note and the steps go on (KeepOrReplan: no corridor, so no "reply ask" and no guard prism). 2026-12-03
+  // 11:30: the ball read 6 cm off under the hovering gripper, and the model backed off twice instead of descending.
+  CorridorStops: false,
   ShrinkRatio: 0.75,
   ValidDrop: 0.15,
   // A commanded full close (calibrated -5.1 deg) leaves 1.06 cm between the soft gripper's pads (CAD; the stock jaws 0.86): GripperProfile.
@@ -313,6 +324,14 @@ export const GraspRules = {
   BestEffortSolveWork: 2000,
   BestEffortSweepPairsPerSolve: 3_150_000,
   BestEffortRefuseMs: 60000,
+  // THE SEARCH CAP (2026-12-04, the speedup brief: "cap total search time with a fallback"): a task object's whole grasp
+  // search (AiMeasurements.ts TaskObjectReachability, WithSearchCap) stops at its next placement past this, refused
+  // "timeout", and the task tries anyway beside it (TryAnywayPose) instead of waiting out the app's 180 s and stopping (the
+  // crushed can of 2026-12-03 19:46: 144 s). A backstop like BestEffortRefuseMs, under the app's GRASP_PLAN_TIMEOUT_MS
+  // (180 s) so the fallback comes before that stop: the 2026-12-03/04 replays' slowest search takes about 22 s on this PC
+  // (scripts/ReplayGraspPlans.mjs), but the tests' measured scenes run longer (TestGraspReachRefusal's 08:30:52 pill
+  // bottle 46 s, the 2026-10-06 cabinet about a minute), and every one of them plans as before. Null: no cap.
+  SearchCapMs: 150000 as number | null,
   // GRASP ANYTHING (2026-10-18): the best-effort pass's grasp heights, from this far above the object's base to this far
   // under its top, mid-height first, a step at a time either way. Its work bound (above) ends the search only once it has
   // a plan, and its clock returns the best plan found by then: neither refuses an object on its own.
@@ -411,6 +430,68 @@ export const GraspRules = {
   PushInLineZCm: 1.2,
   PushInEnteredCm: 1.5,
   PushInArrivedCm: 1.0,
+  // THE RIM GRASP (2026-12-04 07:49-07:59, "pick up and drop the paper cup into your basket"; PlanRimGrasp). A crumpled paper
+  // cup standing in a cup holder at the desk's right edge (about X -17 to -19, Y 25 to 29.5, 7.5 x 8.5 cm, base Z -3.9, top
+  // 5.2) was planned around its body from the side at wrist -40 to -50, and the jaws closed on air every time (to 1-2%, or
+  // a soft close to 30%): an open, thin-walled container gives the jaws nothing to squeeze across its body. Now an open
+  // container (RimWords: a cup) that stands tall for its width, or stands in or among a holder (a measured neighbour around
+  // it, or its base under the desk), is first planned by its RIM FROM ABOVE: the wrist straight down (else the steepest
+  // pitch down to RimFlattestDeg that reaches), the jaws straddling the wall where it stands across them (the fixed jaw
+  // just outside it and the open moving jaw inside the cup, or the other way round at the far wall, RimGapsCm),
+  // the tool point RimBelowTopCm under the rim top (the fingertips' pads on the wall), a FULL close (a thin wall: never the
+  // soft close), and a straight lift of the holder's height (or the cup's own, none measured) + RimLiftClearCm, at least
+  // RimMinLiftCm, in steps whose joint-linear way stays within RimLiftBowCm of vertical. Every check of a plan holds (the
+  // exact reach, the basket and body, the floor, the neighbours at the poses, on the descent, the close's swing and the
+  // lift); the wall is a ring of RimSides thin prisms, not the solid footprint. Nothing passes: the planner as before.
+  // False: never (the planner as before 2026-12-04).
+  RimGrasp: true,
+  RimBelowTopCm: 2.0,
+  // How far the fixed pad stands off the wall (its outer face, or its inner one with the fixed jaw inside the cup): each is
+  // tried, and the plan with the most room taken (PlanRimGrasp). Farther, the close pushes the wall that much to the pad.
+  RimGapsCm: [1.0, 1.5, 2.0],
+  // The wall planned (a paper cup's, with its rolled lip), and the diameter range its larger measured side is held to.
+  RimWallCm: 0.3,
+  RimDiameterCm: [5, 9.5] as [number, number],
+  // The openings tried: of those that pass, the one that leaves the most room between the gripper and the wall (inside an
+  // 8 cm cup the open moving jaw has about a centimetre to either side: wider, it nears the far wall; narrower, or as the real
+  // jaw stands 11 deg more closed, PlanJawDegs, the near one).
+  RimOpenFractions: [0.15, 0.2, 0.25, 0.3, 0.35],
+  RimTallPerWidth: 0.8,
+  RimMinHeightCm: 5,
+  // A holder: a measured neighbour whose top is above its base and under its top, its footprint overlapping the cup's (the
+  // cup stands in it), or named a holder within RimHolderGapCm of it (HolderWords); or its base RimBelowDeskCm under the
+  // desk (a holder clipped to the desk's edge, as on 2026-12-04). A short neighbour merely beside it is none (the 18:53
+  // coffee cup's tape roll, TestGraspReplay.mjs).
+  RimHolderGapCm: 2,
+  RimBelowDeskCm: 1,
+  RimMinLiftCm: 8,
+  RimLiftClearCm: 5,
+  RimLiftBowCm: 0.5,
+  // The lift's wrist may flatten this much from the grasp's, a step at a time, where the arm cannot hold it higher up (a
+  // move_delta_cm step keeps the wrist, and the app's snap turns it to the nearest the arm holds: App.tsx WRIST RULE).
+  RimLiftWristDeg: 10,
+  // The hover point stands this far over the rim (the open jaws' tips clear it): out at the cup's 24-28 cm from the pan axis a
+  // steep wrist reaches only a few cm above the desk (straight down: Z 3 to 5 at 25 cm), so every cm the hover and the lift
+  // ask for flattens the wrist the plan can hold from the hover to the top of the lift.
+  RimHoverAboveTopCm: 2.5,
+  // The flattest wrist the rim grasp is planned at (the steepest that reaches the hover, the grasp and the lift wins). Out
+  // there a straight lift of RimMinLiftCm holds the wrist at -65 to -70 (the reach map of 2026-12-04: at 24 cm from the pan
+  // axis -70 reaches Z 3 to 11, -80 only Z 3 to 7); with the jaws closing across the arm's reach the fingers then lean along
+  // the wall, not into it.
+  RimFlattestDeg: -45,
+  // The wrist rolls tried (CAD deg from the arm's): turned a quarter, the jaws close along the arm's reach, across the rim
+  // nearest the robot, where a straight-down wrist reaches best.
+  RimRollsDeg: [0, 90, -90],
+  // The rim search stops after this long (ms): what planned by then is judged as ever, none and the old planner takes it
+  // (Q22 2026-12-04 09:04: a partial 2.8 x 3.4 cm reading tried every roll, side, gap and pitch for 14.5 s, then fell back).
+  RimSearchMs: 4000,
+  RimSides: 24,
+  // Of the poses that plan, those within this of the steepest wrist are judged by their room for the rim to stand off where
+  // it was measured (the 2026-12-04 readings of the cup jumped up to 6.8 cm); a turned roll counts this much less room.
+  RimPitchSlackDeg: 10,
+  RimTurnCostCm: 0.2,
+  // The wall must stand within this of square across the jaws where they close on it.
+  RimSquareDeg: 15,
 };
 // The farthest the push may have carried the object along the line from where it was measured: the stop's push and the
 // approach's clearance (an object that stood that much nearer the arm, carried to the stop).
@@ -902,6 +983,16 @@ export type GraspContext = { Servos: Record<ServoName, ServoState>; ElbowMode: "
   // Plan the push-in approach where it checks clear (GraspRules.PushIn): the page asks for it when the bridge reports its
   // contact advance (back end/ContactStop.py). Absent or false: the hover and descent only.
   PushIn?: boolean;
+  // NEIGHBOURS AS WARNINGS (PlanGraspBrushing): a measured neighbour the gripper would come near is a warning, not a
+  // refusal; only the jaws closing on one is. The page plans with this beside the plan clear of every neighbour and takes
+  // it when that finds none or takes too long (App.tsx PlanReachability).
+  NeighboursWarn?: boolean;
+  // The measured neighbours the moving jaw's close must keep clear of though no other check holds them (PlanGraspBrushing).
+  CloseClearOf?: Prism[];
+  // The rim grasp (GraspRules.RimGrasp) was tried for this object and did not plan: the planner as before.
+  RimTried?: boolean;
+  // The task's word for the object ("paper cup", "can"): with the detector's label, whether it is an open container (RimNamed).
+  Kind?: string | null;
   // The task's floor (AiTableFloor.ts: the surface the object stands on) the printed points are held
   // to, as the snap and the page hold the model's targets. Absent: the desk's (DeskFloor).
   Floor?: AiFloor | null };
@@ -1135,8 +1226,8 @@ export const ExtraStandoffOf = (Context: { ExtraStandoffCm?: number | null }) =>
 export function PadClearance(Context: { ClearanceCm?: number | null; ExtraStandoffCm?: number | null }, Corrected: boolean): number {
   return ClearanceFor(Context, Corrected) + ExtraStandoffOf(Context);
 }
-// clear: raised above mid-height, where a check failed (PlanGrasp RaisedPlan).
-export type HeightBy = "mid" | "floor" | "palm" | "jaw" | "clear";
+// clear: raised above mid-height, where a check failed (PlanGrasp RaisedPlan). rim: under the rim top (PlanRimGrasp).
+export type HeightBy = "mid" | "floor" | "palm" | "jaw" | "clear" | "rim";
 // How the closing was judged: the CAD jaw table (objects up to 5 cm from the
 // fixed pad, M1), or the jaw-plane sweep (JawSweep.ts, M3): the jaw's push on
 // the nominal shape where it was measured (the design's lean), the most
@@ -1213,7 +1304,17 @@ export type GraspPlan = { Prism: Prism; Pitch: number; HoverPitch: number; Grasp
   // instead of the hover point and the descent (which stay the plan's: the height the jaws rise to after a miss).
   PushIn?: PushInApproach | null;
   // Asked for a push-in (GraspContext.PushIn) and planned without one: why (PushInFor), for the record and the model.
-  PushInMissed?: string | null };
+  PushInMissed?: string | null;
+  // THE RIM GRASP (GraspRules.RimGrasp, PlanRimGrasp): an open container taken by its rim from above. Absent: any other plan.
+  Rim?: RimPlan | null;
+  // An open container the rim grasp was tried for and did not plan (the plan is the planner's as before): why.
+  RimMissed?: string | null };
+// Variant: "outside", the fixed jaw outside the wall and the open moving jaw inside it; "inside", the other way round (at the
+// far wall). LiftCm: the straight lift out (WantedLiftCm: what clearing the holder wanted, where the arm reaches less).
+export type RimPlan = { Variant: "outside" | "inside"; DiameterCm: number; WallCm: number; BelowRimCm: number; LiftCm: number;
+  WantedLiftCm: number; Why: string; Holder: string | null;
+  // How near the wall the gripper comes at the grasp pose (cm): how far off the measured rim the real one may stand.
+  ToleranceCm: number };
 // Start: the APPROACH POINT (the tip at the grasp height, ShortCm short of the grasp point along Axis). Above: the point
 // straight above it at the hover height, where the open jaws come down from. Stop: the PUSH STOP, PushCm past the grasp
 // point. Axis: the level unit direction of the advance (the fingers', toward their tips). Poses: the checked poses (the
@@ -1236,7 +1337,21 @@ export const PlanClearanceCm = (Plan: GraspPlan) => Plan.ClearanceCm ?? GraspRul
 const PlanGap = (Used: number, Set: number, Extra: number) => ({ ClearanceCm: Used, ...(Extra > 1e-9 ? { ExtraStandoffCm: Extra } : {}),
   ...(Math.abs(Used - Extra - Set) > 1e-9 ? { GapSetCm: Set } : {}) });
 // "surface": it stands on a surface besides the desk the app does not plan on (AiMeasurements TaskObjectReachability).
-export type GraspRefusalCode = "unmeasured" | "thin" | "wide" | "flat" | "palm" | "neighbour" | "path" | "reach" | "surface";
+export type GraspRefusalCode = "unmeasured" | "thin" | "wide" | "flat" | "palm" | "neighbour" | "path" | "reach" | "surface" | "timeout";
+/**
+ * THE SEARCH CAP (GraspRules.SearchCapMs): Run with every placement after Ms from now refused by throwing GraspSearchCapped,
+ * which the caller catches (AiMeasurements.ts FlatAwareReachability). The planner's module state is restored by its own
+ * finally blocks as the throw unwinds. Nested: the earlier deadline holds.
+ */
+export class GraspSearchCapped extends Error {
+  constructor() { super("the grasp search ran past its time cap"); this.name = "GraspSearchCapped"; }
+}
+let SearchDeadline: number | null = null;
+export function WithSearchCap<T>(Ms: number | null, Run: () => T): T {
+  const Saved = SearchDeadline;
+  if (Ms != null) SearchDeadline = Math.min(Saved ?? Infinity, Now() + Ms);
+  try { return Run(); } finally { SearchDeadline = Saved; }
+}
 // Text goes to the model (and the task stop); Advice to the user. CloserCm: a
 // "reach" refusal's computed move toward the arm that the app planned it at.
 // GapCm: the gap c the pitch that got furthest placed the fixed pad at (GraspGap.ts GraspGapHint).
@@ -1515,7 +1630,7 @@ function DeepDepths(MinCm: number, DeepestCm: number): number[] {
   return Out;
 }
 type PlaceInfo = { Uh: XY; Vh: XY; SNear: number; SFar: number; Cv: number; Delta: number; WEff: number; HMax: number | null;
-  HeightBy: HeightBy; Bounds: Record<HeightBy, number>; Overlap?: number; TopAboveTool?: number; Estimate?: Point3; Other?: Contact;
+  HeightBy: HeightBy; Bounds: Record<Exclude<HeightBy, "rim">, number>; Overlap?: number; TopAboveTool?: number; Estimate?: Point3; Other?: Contact;
   Sweep?: SweepVerdict;
   // Sweep: how much nearer the palm than the fixed pad's middle the grasp point puts the object's centre (cm along
   // the fingers: the straddle's head start), and the straddle there (JawSweep StraddleOf).
@@ -1574,6 +1689,7 @@ export function PlaceAtPitch(Object_: Prism, Pitch: number, Context: GraspContex
   const Cache = PlaceCacheFor(Object_, Context), Key = `${Pitch}|${RaiseCm}|${Sweep}|${MaxDepthCm}|${Lenient}|${Strict}|${FullOpen}|${GraspRules.DeepGrasp}`;
   const Known = Cache?.get(Key);
   if (Known) return Known;
+  if (SearchDeadline != null && Now() > SearchDeadline) throw new GraspSearchCapped();
   const Result = PlaceAtPitchOnce(Object_, Pitch, Context, Sweep, MaxDepthCm, RaiseCm);
   // (Every failure: the key holds the passes' strictness; a deep plan's raises repeat many of them.)
   if (Cache && !Result.Ok) Cache.set(Key, Result);
@@ -1673,8 +1789,8 @@ function PlaceAtPitchOnce(Object_: Prism, Pitch: number, Context: GraspContext, 
       Jaw = Hi;
     }
     // Raised for a neighbour (PlanGrasp): at least this high.
-    const Bounds: Record<HeightBy, number> = { mid: Mid + Math.min(RaiseCm, 0), floor: Floor, palm: Palm, jaw: Jaw, clear: RaiseCm > 0 ? Mid + RaiseCm : -Infinity };
-    const By = (Object.entries(Bounds) as [HeightBy, number][]).reduce((A, B) => (B[1] > A[1] + 1e-9 ? B : A))[0];
+    const Bounds: Record<Exclude<HeightBy, "rim">, number> = { mid: Mid + Math.min(RaiseCm, 0), floor: Floor, palm: Palm, jaw: Jaw, clear: RaiseCm > 0 ? Mid + RaiseCm : -Infinity };
+    const By = (Object.entries(Bounds) as [Exclude<HeightBy, "rim">, number][]).reduce((A, B) => (B[1] > A[1] + 1e-9 ? B : A))[0];
     let Next = { ...Txy, z: Bounds[By] };
     if (Sweep) {
       // Out along the level part of the approach: the slice moves toward the palm by DepthCm.
@@ -2005,6 +2121,31 @@ export function StraddleAtTip(Plan: GraspPlan, Tip: XY): number | null {
 const ReachWhy = (Pitch: number, Collision: string | null | undefined) => Collision
   ? `at wrist ${Deg(Pitch)} deg, at the grasp point beside it, the ${Collision}`
   : `at wrist ${Deg(Pitch)} deg the arm does not reach the grasp point beside it`;
+/**
+ * THE SOFT CLOSE (Aaran 2026-12-03: "for something like the paper ball, the close should aim at about 30% open instead of
+ * fully closed"). A soft or crushable object (lib/SoftClose.ts IsSoftObject: crumpled paper, an empty wrapper, a bag; or a
+ * grasp whose grip strength is gentle) is closed on only partway, not crushed flat: to SoftCloseRules.Fraction open, or
+ * further where that would leave the jaws' tips wider apart than SoftCloseRules.UnderWidth of the object's measured width
+ * across the jaws (nothing would hold it), in steps of SoftCloseRules.StepFraction down to a full close.
+ * JawTipGapCm: the opening between the moving jaw's tip and the fixed finger at a gripper fraction (the CAD outlines).
+ */
+// TipsUnderWidth: where the jaws reach less than GraspRules.StraddleCm around it (the plan's Straddle: it sits by their
+// tips, caught by its near part) the tips' gap must be under this share of its width instead, in practice a full, gentle
+// close (2026-12-03 09:47: the ball 0.7 cm inside the tips, closed to 20% open, slid out and was left on the desk).
+export const SoftCloseRules = { Fraction: 0.3, UnderWidth: 0.9, TipsUnderWidth: 0.5, StepFraction: 0.1 };
+export function JawTipGapCm(Servos: Record<ServoName, ServoState>, Fraction: number): number {
+  const Jaw = JawPolygon(OpenDeg(Servos, Fraction));
+  const From = (P: { x: number; z: number }) => Math.hypot(P.x - MovingJawHinge.x, P.z - MovingJawHinge.z);
+  const Tip = Jaw.reduce((Far, P) => (From(P) > From(Far) ? P : Far));
+  return Gap([Tip, { x: Tip.x + 1e-3, z: Tip.z }, { x: Tip.x, z: Tip.z + 1e-3 }], FixedFingerPolygon);
+}
+export function SoftCloseFraction(WidthAcrossCm: number, Servos: Record<ServoName, ServoState>, AroundCm: number | null = null): { Fraction: number; GapCm: number; DefaultGapCm: number; WidthCm: number } {
+  const ByTips = AroundCm != null && AroundCm < GraspRules.StraddleCm - 0.1;
+  const DefaultGapCm = JawTipGapCm(Servos, SoftCloseRules.Fraction), Need = WidthAcrossCm * (ByTips ? SoftCloseRules.TipsUnderWidth : SoftCloseRules.UnderWidth);
+  let Fraction = SoftCloseRules.Fraction;
+  while (Fraction > 1e-9 && JawTipGapCm(Servos, Fraction) > Need) Fraction = Math.max(0, Number((Fraction - SoftCloseRules.StepFraction).toFixed(2)));
+  return { Fraction, GapCm: JawTipGapCm(Servos, Fraction), DefaultGapCm, WidthCm: WidthAcrossCm };
+}
 /** Why a straddle is short of Least cm (both jaws past the object's centre), or null. */
 function StraddleShortWhy(Straddle: { FixedCm: number; MovingCm: number }, Least: number): string | null {
   if (Math.min(Straddle.FixedCm, Straddle.MovingCm) >= Least) return null;
@@ -2177,7 +2318,13 @@ function PrintedPlan(Object_: Prism, Result: Extract<PitchResult, { Ok: true }>,
   const CloseDeg = OpenDeg(Context.Servos, 0);
   const Own = (Margin: number) => Result.Info.Deep ? DeepTaskMargins : Result.Info.Sweep ? SweepTaskMargins(Margin) : null;
   const TaskList = Array.isArray(Tasks) ? Tasks : [Tasks];
-  for (const { Fraction, Deg: Open } of Opens) {
+  // The best-effort pass (Lenient) takes the WIDEST opening that passes, not the narrowest: its closing is not one the
+  // sweep verified, so a narrower jaw buys nothing, and the arm stops up to a centimetre off its target. 2026-12-02 20:01,
+  // the 6 cm paper ball planned 50% open ("the jaws may not reach around it"): the moving jaw came down on the ball and
+  // pushed it 4 cm; 80% open cleared the same neighbours by the same margin. (A verified sweep's plan: narrowest first,
+  // as before.)
+  const Order = Lenient ? [...Opens].sort((A, B) => B.Fraction - A.Fraction) : Opens;
+  for (const { Fraction, Deg: Open } of Order) {
     const Jaws = PlanJawDegs(Context.Servos, Fraction);
     // This opening's warnings: every opening's, and what it adds itself (another opening's are not this plan's).
     const Warnings = Shared ? [...Shared] : undefined;
@@ -2202,7 +2349,8 @@ function PrintedPlan(Object_: Prism, Result: Extract<PitchResult, { Ok: true }>,
       continue;
     }
     // The close at the grasp point: the moving jaw's swing from this opening to a full close, as the guard checks it.
-    const Swing = JawSwingContact({ ...GraspAngles, gripper: Open }, CloseDeg, Context.Others, Object_);
+    // (CloseClearOf: the measured neighbours a brushing plan leaves out of every other check, PlanGraspBrushing.)
+    const Swing = JawSwingContact({ ...GraspAngles, gripper: Open }, CloseDeg, [...Context.Others, ...(Context.CloseClearOf ?? [])], Object_);
     if (Swing) {
       if (!Failed || Failed.Stage < 4) Failed = { ...Fail(4, "neighbour", `closing at the grasp point, the moving jaw would swing within ${(GraspRules.ContactMarginCm - Swing.Hit.DepthCm).toFixed(1)} cm of the ${Swing.Hit.Label}`),
         Info: { ...Result.Info, Other: Swing.Hit, OtherClosing: true } };
@@ -2586,6 +2734,245 @@ function NeighbourAdvice(Object_: Prism, CentrePitch: number, Blocked: Extract<P
   return `Move the ${Other.Label} away from the ${Object_.Label} ${Where}, then send the task again.`;
 }
 
+// --- The rim grasp (GraspRules.RimGrasp) -------------------------------------------------
+
+// Open containers whose rim the jaws can take: a cup (paper, plastic, coffee). Not what holds one, nor a lid.
+const RimWords = /\b(cup|cups|tumbler|tumblers)\b/i;
+const NotRimWords = /\b(holder|holders|lid|lids|saucer|saucers|coaster|coasters|sleeve)\b/i;
+// Closed containers: what the task calls a can is one whatever the detector called it (the 18:53 "grab the can", measured
+// as a "coffee cup", TestGraspReplay.mjs): its top is no rim.
+// What a cup stands in (RimContainer's holder when beside it rather than around it).
+const HolderWords = /\b(holder|holders|stand|stands|rack|racks|sleeve|sleeves|caddy)\b/i;
+const ClosedWords = /\b(can|cans|soda|sodas|cola|coke|bottle|bottles|jar|jars)\b/i;
+/** Whether a label (the detector's) and the task's word for the object (Kind) name an open container (RimWords). */
+export function RimNamed(Label: string, Kind: string | null = null): boolean {
+  const Words = [Label, ...(Kind ? [Kind] : [])];
+  return Words.some(Word => RimWords.test(Word)) && !Words.some(Word => NotRimWords.test(Word) || ClosedWords.test(Word));
+}
+export type RimShape = { DiameterCm: number; HeightCm: number; Holder: Prism | null; BelowDeskCm: number | null; Why: string; WantedLiftCm: number };
+/** How far apart two footprints stand (cm; negative: they overlap), by each one's corners against the other. */
+function FootprintGap(A: XY[], B: XY[]) {
+  return Math.min(...A.map(P => FootprintDistance(B, P)), ...B.map(P => FootprintDistance(A, P)));
+}
+/**
+ * Whether a measured object is an open container the rim grasp is for (GraspRules.RimGrasp), and its rim: its label or the
+ * task's word for it (Kind) a cup and neither a can, bottle, jar, holder or lid (RimNamed), at least RimMinHeightCm tall, and either tall for its width (RimTallPerWidth) or standing in or among a holder
+ * (a measured neighbour whose top is over its base and under its top: overlapping it, or a holder within RimHolderGapCm; or its base RimBelowDeskCm
+ * or more under the desk). Its rim's diameter is its larger measured side (a long side measured, that one), held to
+ * RimDiameterCm. WantedLiftCm: the holder's height above its base (none measured: its own) + RimLiftClearCm, at least
+ * RimMinLiftCm (lib/HoldPrompt.ts StagedLiftRule). Null: not one.
+ */
+export function RimContainer(Object_: Prism, Others: Prism[], Kind: string | null = null): RimShape | null {
+  if (!GraspRules.RimGrasp || !RimNamed(Object_.Label, Kind) || !Object_.SizeCm) return null;
+  const Height = Object_.TopZ - Object_.BaseZ;
+  if (Height < GraspRules.RimMinHeightCm) return null;
+  const [Low, High] = GraspRules.RimDiameterCm;
+  const Measured = Object_.Oriented ? Math.max(...Object_.Oriented.SizeCm) : Math.max(...Object_.SizeCm);
+  const Diameter = Math.min(High, Math.max(Low, Measured));
+  const Rim = MeasuredCorners(Object_) ?? Object_.Footprint;
+  const Holders = Others.filter(P => !P.Scene && P.TopZ > Object_.BaseZ + 1 && P.TopZ < Object_.TopZ - 1
+    && (FootprintGap(P.Footprint, Rim) <= 0 || (HolderWords.test(P.Label) && FootprintGap(P.Footprint, Rim) <= GraspRules.RimHolderGapCm)));
+  const Holder = Holders.reduce<Prism | null>((A, B) => (!A || B.TopZ > A.TopZ ? B : A), null);
+  const Under = TableZCm - Object_.BaseZ;
+  const BelowDesk = Under >= GraspRules.RimBelowDeskCm ? Under : null;
+  const Tall = Height >= GraspRules.RimTallPerWidth * Diameter;
+  if (!Tall && !Holder && BelowDesk == null) return null;
+  const Size = `${Height.toFixed(1)} cm tall and about ${Diameter.toFixed(1)} cm across`;
+  const Why = `an open container ${Size}${Holder ? `, standing in or beside the ${Holder.Label}` : BelowDesk != null
+    ? `, its base ${BelowDesk.toFixed(1)} cm under the desk (standing in a holder at the desk's edge)` : ""}`;
+  const Above = Holder ? Holder.TopZ - Object_.BaseZ : Height;
+  return { DiameterCm: Diameter, HeightCm: Height, Holder, BelowDeskCm: BelowDesk, Why,
+    WantedLiftCm: Number(Math.max(GraspRules.RimMinLiftCm, Above + GraspRules.RimLiftClearCm).toFixed(1)) };
+}
+/**
+ * The container's wall as RimSides thin prisms around its rim (Diameter across, RimWallCm thick, base to top): what the rim
+ * grasp keeps the gripper clear of instead of its solid footprint (each one convex, as every check needs). Its outer face
+ * circumscribes the rim; its inner face's chords stand inside the inner circle: the wall is never planned thinner than it is.
+ */
+export function RimWall(Object_: Prism, Diameter: number): Prism[] {
+  const Sides = GraspRules.RimSides, C = Object_.Centre;
+  const Outer = Diameter / 2 / Math.cos(Math.PI / Sides), Inner = Diameter / 2 - GraspRules.RimWallCm;
+  const At = (Radius: number, Angle: number): XY => ({ x: C.x + Radius * Math.cos(Angle), y: C.y + Radius * Math.sin(Angle) });
+  return Array.from({ length: Sides }, (_, Index) => {
+    const A0 = 2 * Math.PI * Index / Sides, A1 = 2 * Math.PI * (Index + 1) / Sides;
+    return { Label: `${Object_.Label}'s wall`, BaseZ: Object_.BaseZ, TopZ: Object_.TopZ, SupportZ: Object_.SupportZ, SizeCm: null,
+      Centre: At((Outer + Inner) / 2, (A0 + A1) / 2), Footprint: [At(Outer, A0), At(Outer, A1), At(Inner, A1), At(Inner, A0)] };
+  });
+}
+const LevelUnit = (U: { x: number; y: number }): XY => { const Norm = Math.hypot(U.x, U.y) || 1; return { x: U.x / Norm, y: U.y / Norm }; };
+/**
+ * A point of the rim grasp's lift, reached at the wrist the arm holds (From) or, where it cannot hold that there, the nearest
+ * flatter one within RimLiftWristDeg of the grasp's (Pitch), as the app's snap turns a move_delta_cm step's wrist that the arm
+ * cannot hold (App.tsx WRIST RULE): out at the cup the reach falls off steeply with height. Null: none.
+ */
+function LiftReach(Point: Point3, Context: GraspContext, AnchorZ: number, From: number, Pitch = From): { Angles: CadAngles; Pitch: number } | null {
+  for (let Wrist = From; Wrist <= Math.min(Pitch + GraspRules.RimLiftWristDeg, 0) + 1e-9; Wrist += GraspRules.PitchStepDeg) {
+    const Angles = ExactlyReachable(Point, Wrist, Context, AnchorZ);
+    if (Angles) return { Angles, Pitch: Wrist };
+  }
+  return null;
+}
+/**
+ * The rim grasp's straight lift (GraspRules.RimGrasp): Wanted cm up from the grasp point at the grasp wrist, the jaws closed;
+ * else the most the arm reaches straight up there, a cm at a time, down to RimMinLiftCm. In one move, or 2 to 6 equal
+ * steps, each from where the last ended: every point passes the exact reach check (the wrist flattening up to RimLiftWristDeg: LiftReach), the tip on each joint-linear way stays
+ * within RimLiftBowCm of the vertical through the grasp point (never sideways while it is inside its holder), every
+ * gripper part keeps ContactMarginCm from the neighbours it does not already touch, and the held object's box comes no
+ * nearer the ones it does (CarriedObjectPathReason). Not clear in any: why, the first (the wanted lift in one) said.
+ */
+function RimLift(Object_: Prism, Grasp: Point3, GraspAngles: CadAngles, Pitch: number, Context: GraspContext, CloseDeg: number, Wanted: number):
+  { Ok: true; LiftCm: number; StepCm: number } | { Ok: false; Why: string } {
+  // (Why the smallest lift tried failed: the one the most permissive try ran into.)
+  let Last: string | null = null;
+  // Wanted, a cm less at a time, and RimMinLiftCm last.
+  const Lifts = [...Array.from({ length: Math.max(0, Math.ceil(Wanted - GraspRules.RimMinLiftCm - 1e-9)) }, (_, Index) => Number((Wanted - Index).toFixed(1))), GraspRules.RimMinLiftCm];
+  for (const Lift of Lifts) {
+    // (Its top first: out of reach there, no steps reach it.)
+    if (!LiftReach({ ...Grasp, z: CeilTenth(Grasp.z + Lift) }, Context, Grasp.z, Pitch)) {
+      Last = `within ${GraspRules.RimLiftWristDeg} deg of wrist ${Deg(Pitch)} the arm does not reach ${Fixed1(Lift)} cm straight up from the grasp point`;
+      continue;
+    }
+    for (const Parts of [1, 2, 3, 4, 5, 6]) {
+      const Step = Lift / Parts;
+      let From: CadAngles = { ...GraspAngles, gripper: CloseDeg }, Why: string | null = null, Wrist = Pitch;
+      for (let Part = 1; Part <= Parts && !Why; Part++) {
+        const Reached = LiftReach({ ...Grasp, z: CeilTenth(Grasp.z + Step * Part) }, { ...Context, Servos: ServosAt(Context.Servos, From) }, Grasp.z + Step * (Part - 1), Wrist, Pitch);
+        if (!Reached) { Why = `within ${GraspRules.RimLiftWristDeg} deg of wrist ${Deg(Pitch)} the arm does not reach ${Fixed1(Step * Part)} cm straight up from the grasp point`; break; }
+        Wrist = Reached.Pitch;
+        const To: CadAngles = { ...Reached.Angles, gripper: CloseDeg };
+        for (let Index = 1; Index < GraspRules.PathSamples && !Why; Index++) {
+          const S = Index / GraspRules.PathSamples, Way: CadAngles = { ...From };
+          for (const Name of IkJointNames) Way[Name] = From[Name] + S * (To[Name] - From[Name]);
+          const Tip = StartTip(Way), Off = Math.hypot(Tip.x - Grasp.x, Tip.y - Grasp.y);
+          if (Off > GraspRules.RimLiftBowCm) Why = `lifting ${Fixed1(Step)} cm at a time the tip would swing ${Off.toFixed(1)} cm off the vertical (at most ${GraspRules.RimLiftBowCm})`;
+        }
+        if (Why) break;
+        const Start = GripperSamples(From, JawPair(CloseDeg));
+        const Active = Context.Others.filter(P => P.Scene || !DeepestContact(Start, [P], GraspRules.ContactMarginCm));
+        const Hit = PathContact(From, To, CloseDeg, Active, GraspRules.ContactMarginCm);
+        const Carried = CarriedObjectPathReason(Object_, GraspAngles, From, To, Context.Others, Context.Floor, GraspRules.CarriedTouchingCm / 2);
+        if (Carried) Why = Carried;
+        else if (Hit) Why = `the ${PartName[Hit.Part]} would come within ${Math.max(GraspRules.ContactMarginCm - Hit.DepthCm, 0).toFixed(1)} cm of the ${Hit.Label}`;
+        From = To;
+      }
+      if (!Why) return { Ok: true, LiftCm: Lift, StepCm: Step };
+      if (Parts === 1 || !Last?.startsWith("lifting")) Last = Why;
+    }
+  }
+  return { Ok: false, Why: `lifting it ${Fixed1(Wanted)} cm straight up out of its holder (down to ${GraspRules.RimMinLiftCm} cm, in one move or up to 6): ${Last}` };
+}
+// Tolerance: how near the wall any gripper part comes at the grasp pose (cm; the moving jaw at the plan's openings and the
+// real jaw's 11 deg more closed: PlanJawDegs): how far off the measured rim the real one may stand and still pass between them.
+type RimTry = { Ok: true; Plan: GraspPlan; Tolerance: number } | { Ok: false; Why: string };
+// (The gripper's distance from a set of prisms, out to this: the tolerance is judged within it.)
+const RimSeeCm = 5;
+/**
+ * One rim grasp: the wrist roll as Context holds it, the jaws on the wall on the Variant side, at Pitch. The jaws' closing
+ * direction u at the pose (three IK passes: the pan moves it as the point moves) sets which wall they close across:
+ * "outside", the fixed pad Gap outside the wall at -u from the centre, the open moving jaw inside the cup; "inside", the
+ * fixed pad Gap inside the wall at +u, the moving jaw outside. Then every check of a printed plan
+ * (PrintedPlan's): the exact reach of the grasp and of the hover point straight above it at the same wrist, the wall square
+ * across the jaws (RimSquareDeg), every gripper part PlanMarginCm clear of the wall and ContactMarginCm of the neighbours at
+ * the grasp pose, PlanMarginCm at the hover and on the descent, the moving jaw's close clear of the neighbours; of the
+ * openings RimOpenFractions that pass, the one with the most Tolerance; and its lift (RimLift).
+ */
+function RimPlaceAt(Object_: Prism, Shape: RimShape, Wall: Prism[], Context: GraspContext, Variant: RimPlan["Variant"], Gap: number, Pitch: number, Started: number): RimTry {
+  const C = Object_.Centre, Z = Tenth(Object_.TopZ - GraspRules.RimBelowTopCm);
+  const Outer = Shape.DiameterCm / 2, Inner = Outer - GraspRules.RimWallCm;
+  const Along = Variant === "outside" ? -(Outer + Gap) : Inner - Gap;
+  let Tool: Point3 = { x: C.x, y: C.y, z: Z };
+  for (let Pass = 0; Pass < 3; Pass++) {
+    const Preview = solveIkPreview({ ...modelPointFromDisplayPoint(Tool), wristPitch: Pitch }, Context.ElbowMode, Context.Servos, Context.Limits ?? undefined);
+    const Uh = LevelUnit(JawFrame({ ...Preview.angles, gripper: 0 }).U);
+    Tool = { x: C.x + Along * Uh.x, y: C.y + Along * Uh.y, z: Z };
+  }
+  const Grasp = { x: Tenth(Tool.x), y: Tenth(Tool.y), z: Z };
+  const Hover = { ...Grasp, z: CeilTenth(Object_.TopZ + GraspRules.RimHoverAboveTopCm) };
+  const Where = `at wrist ${Deg(Pitch)} deg, the fixed jaw ${Gap.toFixed(1)} cm ${Variant} the wall`;
+  const GraspAngles = ExactlyReachable(Grasp, Pitch, Context, Hover.z);
+  if (!GraspAngles) return { Ok: false, Why: `${Where}, the arm does not reach the rim point X ${Grasp.x.toFixed(1)}, Y ${Grasp.y.toFixed(1)}, Z ${Grasp.z.toFixed(1)} clear of the basket and the floor` };
+  const HoverAngles = ExactlyReachable(Hover, Pitch, Context, Hover.z);
+  if (!HoverAngles) return { Ok: false, Why: `${Where}, the arm does not reach the hover point Z ${Hover.z.toFixed(1)} straight above the rim point` };
+  // The wall where the jaws close: square across them (its normal, the centre to the grasp point, along u).
+  const U = LevelUnit(JawFrame({ ...GraspAngles, gripper: 0 }).U), ToGrasp = LevelUnit({ x: Grasp.x - C.x, y: Grasp.y - C.y });
+  const Square = Math.acos(Math.min(1, Math.abs(Dot2(U, ToGrasp)))) * 180 / Math.PI;
+  if (Square > GraspRules.RimSquareDeg) return { Ok: false, Why: `${Where}, the wall stands ${Square.toFixed(0)} deg off square across the jaws` };
+  const CloseDeg = OpenDeg(Context.Servos, 0), All = [...Wall, ...Context.Others], WallMargins: PartMargins = { FixedFinger: GraspRules.PlanMarginCm, MovingJaw: GraspRules.PlanMarginCm, PalmAndServo: GraspRules.PlanMarginCm };
+  let Failed: string | null = null, Best: { Fraction: number; Open: number; Jaws: number[]; Tolerance: number } | null = null;
+  for (const Fraction of GraspRules.RimOpenFractions) {
+    const Open = OpenDeg(Context.Servos, Fraction), Jaws = PlanJawDegs(Context.Servos, Fraction);
+    const Percent = `${Math.round(Fraction * 100)}% open`;
+    const Samples = GripperSamples({ ...GraspAngles, gripper: Open }, Jaws);
+    const AtGrasp = DeepestContact(Samples, All, GraspRules.ContactMarginCm, WallMargins, Wall);
+    if (AtGrasp) { Failed = `${Where}, ${Percent}, at the grasp point the ${PartName[AtGrasp.Part]} would come within ${Math.max((Wall.includes(AtGrasp.Prism) ? GraspRules.PlanMarginCm : GraspRules.ContactMarginCm) - AtGrasp.DepthCm, 0).toFixed(1)} cm of the ${AtGrasp.Label}`; continue; }
+    const AtHover = DeepestContact(GripperSamples({ ...HoverAngles, gripper: Open }, Jaws), All, GraspRules.PlanMarginCm);
+    const Path = AtHover ? { ...AtHover, S: 0, FirstS: 0 } : PathContact({ ...HoverAngles, gripper: Open }, { ...GraspAngles, gripper: Open }, Open, All,
+      GraspRules.PlanMarginCm, GraspRules.PathSamples, Jaws);
+    if (Path) { Failed = `${Where}, ${Percent}, ${Path.S ? `${Math.round(Path.FirstS * 100)}% of the way down from the hover point` : "at the hover point"} the ${PartName[Path.Part]} would come within ${Math.max(GraspRules.PlanMarginCm - Path.DepthCm, 0).toFixed(1)} cm of the ${Path.Label}`; continue; }
+    // The close: the moving jaw's swing to a full close clear of the neighbours (it stops on the wall; checked all the way).
+    const Swing = JawSwingContact({ ...GraspAngles, gripper: Open }, CloseDeg, [...Context.Others, ...(Context.CloseClearOf ?? [])]);
+    if (Swing) { Failed = `${Where}, closing at the grasp point the moving jaw would swing within ${Math.max(GraspRules.ContactMarginCm - Swing.Hit.DepthCm, 0).toFixed(1)} cm of the ${Swing.Hit.Label}`; continue; }
+    const Nearest = DeepestContact(Samples, Wall, RimSeeCm);
+    const Tolerance = Nearest ? RimSeeCm - Nearest.DepthCm : RimSeeCm;
+    if (!Best || Tolerance > Best.Tolerance + 1e-9) Best = { Fraction, Open, Jaws, Tolerance };
+  }
+  if (!Best) return { Ok: false, Why: Failed ?? `${Where}, no opening clears the wall` };
+  const Lift = RimLift(Object_, Grasp, GraspAngles, Pitch, Context, CloseDeg, Shape.WantedLiftCm);
+  if (!Lift.Ok) return { Ok: false, Why: `${Where}, ${Lift.Why}` };
+  const Side = SideOf(Variant === "outside" ? U : { x: -U.x, y: -U.y });
+  const Rim: RimPlan = { Variant, DiameterCm: Number(Shape.DiameterCm.toFixed(1)), WallCm: GraspRules.RimWallCm, BelowRimCm: Number((Object_.TopZ - Grasp.z).toFixed(1)),
+    LiftCm: Lift.LiftCm, WantedLiftCm: Shape.WantedLiftCm, ToleranceCm: Number(Best.Tolerance.toFixed(2)), Why: Shape.Why, Holder: Shape.Holder?.Label ?? null };
+  const Plan: GraspPlan = { Prism: Object_, Pitch, HoverPitch: Pitch, Grasp, Hover, JawAxis: U, Side,
+    OffsetCm: Math.hypot(Grasp.x - C.x, Grasp.y - C.y), WidthEffCm: GraspRules.RimWallCm, WidthAcrossCm: GraspRules.RimWallCm,
+    HeightBy: "rim", TopAboveToolCm: Object_.TopZ - Grasp.z, OpenFraction: Best.Fraction, Closing: { Mode: "table" }, Ms: Now() - Started,
+    Poses: { Hover: { ...HoverAngles, gripper: Best.Open }, Grasp: { ...GraspAngles, gripper: Best.Open }, JawDegs: Best.Jaws },
+    ClearanceCm: Gap, LiftStepCm: Number(Lift.StepCm.toFixed(1)), Rim };
+  return { Ok: true, Plan, Tolerance: Best.Tolerance };
+}
+/**
+ * THE RIM GRASP (GraspRules.RimGrasp): the plan that takes an open container (RimContainer) by its rim from above, or null
+ * and why none does (Shape null: not one; Tried: every pose tried and why it failed). Every wrist roll of RimRollsDeg in the
+ * roll's range (a turned roll's plan says so, GraspPlan RollRaw, and its steps turn it by the hover point), both sides of the
+ * wall, each gap of RimGapsCm, each from straight down to RimFlattestDeg until one plans (RimPlaceAt). Of those within RimPitchSlackDeg of the
+ * steepest, the one with the most room for the rim to stand off where it was measured (Tolerance; a turned roll's a little less).
+ */
+export function PlanRimGrasp(Object_: Prism, Context: GraspContext): { Plan: GraspPlan | null; Why: string | null; Shape: RimShape | null; Tried: string[] } {
+  const Shape = RimContainer(Object_, Context.Others, Context.Kind ?? null), Tried: string[] = [];
+  if (!Shape) return { Plan: null, Why: null, Shape: null, Tried };
+  const Started = Now(), Wall = RimWall(Object_, Shape.DiameterCm), Roll = Context.Servos.wrist_roll;
+  const Found: (Extract<RimTry, { Ok: true }> & { Turned: boolean })[] = [];
+  let First: string | null = null, OutOfTime = false;
+  Rolls: for (const Turn of GraspRules.RimRollsDeg) {
+    const Raw = Turn ? RolledRaw(Roll, Turn) : Roll.presentRaw;
+    if (Raw == null) continue;
+    if (Turn && (rawToFraction(Roll, Raw) < GraspRules.RollRangeInsetFraction || rawToFraction(Roll, Raw) > 1 - GraspRules.RollRangeInsetFraction)) continue;
+    const At: GraspContext = Turn ? { ...Context, Servos: { ...Context.Servos, wrist_roll: { ...Roll, presentRaw: Raw, targetRaw: Raw, guiAngleRaw: null } } } : Context;
+    for (const Variant of ["outside", "inside"] as const) for (const Gap of GraspRules.RimGapsCm) {
+      for (let Pitch = -90; Pitch <= GraspRules.RimFlattestDeg + 1e-9; Pitch += GraspRules.PitchStepDeg) {
+        if (Now() - Started > GraspRules.RimSearchMs) { OutOfTime = true; break Rolls; }
+        const Try = RimPlaceAt(Object_, Shape, Wall, At, Variant, Gap, Pitch, Started);
+        if (!Try.Ok) { if (!Turn) First ??= Try.Why; Tried.push(`roll ${Turn}: ${Try.Why}`); continue; }
+        Found.push({ ...Try, Turned: !!Turn, Plan: Turn ? { ...Try.Plan, RollRaw: Raw, RollFromRaw: Roll.presentRaw } : Try.Plan });
+        Tried.push(`roll ${Turn}: planned at wrist ${Deg(Pitch)} deg, the fixed jaw ${Gap.toFixed(1)} cm ${Variant} the wall, ${Math.round(Try.Plan.OpenFraction * 100)}% open, ${Try.Tolerance.toFixed(2)} cm of room`);
+        break;
+      }
+    }
+  }
+  if (OutOfTime) Tried.push(`the rim search stopped after ${GraspRules.RimSearchMs / 1000} s`);
+  if (!Found.length) return { Plan: null, Why: OutOfTime ? `no rim pose planned within ${GraspRules.RimSearchMs / 1000} s${First ? ` (first: ${First})` : ""}` : First ?? "no wrist roll the arm turns to reaches its rim", Shape, Tried };
+  const Steepest = Math.min(...Found.map(Item => Math.abs(Item.Plan.Pitch + 90)));
+  const Room = (Item: (typeof Found)[number]) => Item.Tolerance - (Item.Turned ? GraspRules.RimTurnCostCm : 0);
+  const Best = Found.filter(Item => Math.abs(Item.Plan.Pitch + 90) <= Steepest + GraspRules.RimPitchSlackDeg + 1e-9)
+    .reduce((A, B) => (Room(B) > Room(A) + 1e-9 || (Math.abs(Room(B) - Room(A)) <= 1e-9 && Math.abs(B.Plan.Pitch + 90) < Math.abs(A.Plan.Pitch + 90)) ? B : A));
+  return { Plan: { ...Best.Plan, Ms: Now() - Started }, Why: null, Shape, Tried };
+}
+// The rim grasp is the plan for a cup unless the task's words or the Settings asked for another wrist preset: the model's
+// own wrist_preset for it (By "ai") does not overrule it (2026-12-04: it chose "angled" for the cup, every grasp of which missed).
+const RimPresetAllows = (Context: GraspContext) => {
+  const Preset = Context.WristPreset !== undefined ? Context.WristPreset : GraspRules.WristPreset;
+  return Preset == null || Preset === "auto" || Preset === "above" || (Context.WristPresetBy !== "task" && Context.WristPresetBy !== "setting");
+};
+
 /**
  * The grasp plan for a measured object. M1: the pitch nearest
  * GraspRules.PreferredPitchDeg (from CentrePitch, the steepest the reach scan
@@ -2607,6 +2994,16 @@ function NeighbourAdvice(Object_: Prism, CentrePitch: number, Blocked: Extract<P
  * plan's TipCm and Grip3DDeg say what it lacks (the model is told).
  */
 export function PlanGrasp(Object_: Prism, CentrePitch: number, Context: GraspContext, Advise = true): PlanResult {
+  // THE RIM GRASP (GraspRules.RimGrasp): an open container by its rim from above first, on the desk (not a measured scene's
+  // shelf or a side entry), with every neighbour held as on any plan; none: the planner below as before, and its plan says
+  // why the rim grasp did not plan (RimMissed). Not for the advice's probes (Advise false).
+  const Rim = Advise && !Context.RimTried && !Context.Floor?.Scene && !Context.SideApproach && RimPresetAllows(Context) ? PlanRimGrasp(Object_, Context) : null;
+  if (Rim?.Plan) return { Plan: Rim.Plan, Refusal: null, Tried: [] };
+  if (Rim?.Why) {
+    const Planned = PlanGrasp(Object_, CentrePitch, { ...Context, RimTried: true }, Advise);
+    return Planned.Plan ? { ...Planned, Plan: { ...Planned.Plan, RimMissed: Rim.Why } } : Planned;
+  }
+  if (Context.NeighboursWarn) return PlanGraspBrushing(Object_, CentrePitch, Context, Advise);
   if (Context.Floor?.Scene && !Context.Floor.Scene.free_space?.length) {
     return { Plan: null, Refusal: { Code: "surface", Text: "the depth camera has not observed a free approach corridor", Advice: "Expose the approach and withdrawal space to the depth camera before planning this grasp." }, Tried: [] };
   }
@@ -2639,6 +3036,30 @@ export function PlanGrasp(Object_: Prism, CentrePitch: number, Context: GraspCon
   const Why = `${Apart}: planned clear of that, but the ${Object_.Label} may be larger than measured there`;
   return { ...Planned, Plan: { ...Planned.Plan, Caveats: [...(Planned.Plan.Caveats ?? []), Why] } };
 }
+/**
+ * NEIGHBOURS AS WARNINGS (Context.NeighboursWarn; Aaran, 2026-12-03: the jaw may brush what stands beside the object, but
+ * must not target or grab it; where a neighbour stands is the camera's estimate). Planned with the measured neighbours out
+ * of every check but the close (CloseClearOf: the moving jaw meeting a neighbour before the object would close on it, still
+ * a refusal); the scene's solids and the floor under the object stay. Where the plan's gripper comes within the margin of
+ * a neighbour (at the grasp point, or on the way down from the hover point), the plan says so (Warnings).
+ */
+function PlanGraspBrushing(Object_: Prism, CentrePitch: number, Context: GraspContext, Advise: boolean): PlanResult {
+  const Floor = FloorPrism(Context.Floor);
+  const Measured = Context.Others.filter(P => !P.Scene && !(Floor && P.Label === Floor.Label));
+  const Result = PlanGrasp(Object_, CentrePitch, { ...Context, NeighboursWarn: false, Others: Context.Others.filter(P => !Measured.includes(P)),
+    CloseClearOf: [...(Context.CloseClearOf ?? []), ...Measured] }, Advise);
+  const Plan = Result.Plan;
+  if (!Plan || !Measured.length) return Result;
+  // The neighbours the gripper may brush: within BrushNearCm (flat) of the object or of a point the plan puts the tip at,
+  // and above the lowest of those points less the finger's reach down past the tip.
+  const Points = [Plan.Grasp, Plan.Hover, ...(Plan.Approach ? [Plan.Approach.Pregrasp] : []), ...(Plan.PushIn ? [Plan.PushIn.Start, Plan.PushIn.Stop] : [])];
+  const Low = Math.min(...Points.map(Point => Point.z)) - BrushReachDownCm;
+  const Near = Measured.filter(P => P.TopZ > Low && Math.min(...[...Object_.Footprint, ...Points].map(Point => FootprintDistance(P.Footprint, Point))) <= BrushNearCm);
+  if (!Near.length) return Result;
+  const Why = `the gripper may brush the ${[...new Set(Near.map(P => P.Label))].join(", the ")} (measured neighbours, planned as warnings: it never closes on one)`;
+  return { ...Result, Plan: { ...Plan, Warnings: [...(Plan.Warnings ?? []), Why] } };
+}
+const BrushNearCm = 3, BrushReachDownCm = 4;
 /**
  * The wrist presets a grasp tries, in order (GraspRules.WristPresets), and why. A preset asked for (the task's words or the
  * setting, or By "ai": the model's wrist_preset for the object, WristPreset.ts ResolveWristPreset): that one alone. Auto: by
@@ -3643,7 +4064,9 @@ export function TapeCorrection(Plan: GraspPlan, ResidualCm: Point3, Context: Gra
     const HoverAngles = ExactlyReachable(Hover, Plan.HoverPitch, Context, Hover.z);
     if (!Angles || !HoverAngles) return { Plan: null, Fix, Why: `the moved ${Angles ? "hover" : "grasp"} point X ${Grasp.x.toFixed(1)}, Y ${Grasp.y.toFixed(1)} fails the app's exact reach check` };
     const Real = PlanArmPrism(Plan);
-    const All = Real ? [Plan.Prism, Real, ...Context.Others] : [Plan.Prism, ...Context.Others];
+    // (A rim grasp's jaws straddle its cup's wall, GraspRules.RimGrasp: the moved point is checked against that wall.)
+    const Task = Plan.Rim ? RimWall(Plan.Prism, Plan.Rim.DiameterCm) : [Plan.Prism];
+    const All = Real ? [...Task, Real, ...Context.Others] : [...Task, ...Context.Others];
     // (A deep plan, GraspRules.DeepGrasp: the palm and servo GuardPalmGapCm from the object, by their exact gap.)
     const Tasks = Plan.Deep ? (Real ? [Plan.Prism, Real] : [Plan.Prism]) : null, Own = Tasks ? DeepTaskMargins : null;
     const Hit = DeepestContact(GripperSamples({ ...Angles, gripper: Open }, Jaws), All, GraspRules.ContactMarginCm, Own, Tasks)
@@ -3692,11 +4115,27 @@ function PartOfTask(Object_: LocatedObject, TaskPrism: Prism) {
   return [[-W, -D], [W, -D], [W, D], [-W, D]].every(([Dx, Dy]) =>
     FootprintDistance(TaskPrism.Footprint, { x: Object_.x + Dx!, y: Object_.y + Dy! }) <= SceneRules.DepthUncertaintyCm);
 }
-/** The measured objects that are neither the task object, its twins, the robot, nor in the bin (unless the task object is). */
+/**
+ * What the task object stands on (2026-12-03: the crushed can on the "230" box): a measurement whose footprint holds the
+ * task's centre, its base under the task's base, and its top read up through the task (above the task's base, at most
+ * the depth uncertainty over the task's top): the camera took the task, and what lies on the box beside it, for the box's
+ * top. Held to the task's base: the box's envelope wrapped the can, and every grasp was refused, 144 s later, for the
+ * fixed finger "5 cm into the blue box". Anything else is returned as it is.
+ */
+export function UnderTask(Object_: LocatedObject, Task: LocatedObject | null): LocatedObject {
+  if (!Task || Object_ === Task || Object_.topZ == null || Task.topZ == null) return Object_;
+  if (Object_.z >= Task.z - SceneRules.DepthUncertaintyCm || Object_.topZ <= Task.z || Object_.topZ > Task.topZ + SceneRules.DepthUncertaintyCm) return Object_;
+  const Under = ObjectPrism(Object_);
+  if (!Under || FootprintDistance(Under.Footprint, { x: Task.x, y: Task.y }) >= 0) return Object_;
+  return { ...Object_, topZ: Task.z, heightCm: Task.z - Object_.z };
+}
+/** The measured objects that are neither the task object, its twins, the robot, nor in the bin (unless the task object is);
+ * what the task stands on held to its base (UnderTask). */
 export function NeighbourObjects(Measured: LocatedObject[], Task: LocatedObject | null, Source: LocatedObject | null = null, TaskPrism: Prism | null = null) {
   const InBin = (Task ?? Source)?.supportBranch === "bin";
   return Measured.filter(Object_ => Object_ !== Task && Object_ !== Source && !RobotWords.test(Object_.label)
-    && (InBin || Object_.supportBranch !== "bin") && !IsTwin(Object_, Task, Source, TaskPrism ?? (Task ? ObjectPrism(Task) : null)));
+    && (InBin || Object_.supportBranch !== "bin") && !IsTwin(Object_, Task, Source, TaskPrism ?? (Task ? ObjectPrism(Task) : null)))
+    .map(Object_ => UnderTask(Object_, Task ?? Source));
 }
 /**
  * The guard's prisms for this frame: every measured object's (as planned: a
@@ -3717,8 +4156,8 @@ export function GuardPrisms(Measured: LocatedObject[], Task: LocatedObject | nul
     if (Object_ === Task || RobotWords.test(Object_.label) || (!InBin && Object_.supportBranch === "bin")) continue;
     const Twin = (Task || Source || TaskPrism) ? IsTwin(Object_, Task, Source, TaskPrism) : false;
     if (Twin && Plan) continue;
-    // A round neighbour at its widest (a can beside it reads 1.6 cm narrower than it is).
-    const P = Twin ? ObjectPrism(Object_) : GraspPrism(Object_);
+    // A round neighbour at its widest (a can beside it reads 1.6 cm narrower than it is); what the task stands on, to its base.
+    const P = Twin ? ObjectPrism(Object_) : GraspPrism(UnderTask(Object_, Task ?? Source));
     if (P) Prisms.push(Twin ? { ...P, Role: "twin" } : P);
   }
   if (Real) Prisms.unshift({ ...Real, Label: `${Real.Label} (where the real fixed finger meets it)`, Role: "twin" });
@@ -3771,7 +4210,11 @@ function ActivePrisms(Guard: GraspGuard, CurrentAngles: CadAngles, Rising: boole
   // 3.2 cm through the tin); the guard holds the neighbours either way.
   // (And a push-in plan's own advance, GraspRules.PushIn: its palm is meant to meet the object; OnPlannedDescent says which move that is.)
   const Exempt = Guard.Held || Guard.Intent === "contact" || (OnDescent && (!!Guard.Plan?.Warnings?.length || !!Guard.Plan?.PushIn));
-  const Active = Guard.Prisms.filter(P => !(P.Role && Exempt));
+  // (A rim grasp's own descent, GraspRules.RimGrasp 2026-12-04: its fixed jaw goes down inside the cup's footprint, so there
+  // the cup is checked as its wall, the ring the plan was checked against, not as the solid box every other move keeps clear of.)
+  const Rim = OnDescent && !Exempt && !Guard.Plan?.Warnings?.length ? Guard.Plan?.Rim : null;
+  const Prisms = Rim ? [...Guard.Prisms.filter(P => !P.Role), ...RimWall(Guard.Plan!.Prism, Rim.DiameterCm).map(P => ({ ...P, Role: "task" as const }))] : Guard.Prisms;
+  const Active = Prisms.filter(P => !(P.Role && Exempt));
   if (!Rising || !Active.length) return Active;
   const Start = GripperSamples(CurrentAngles, JawPair(CurrentAngles.gripper ?? 0));
   return Active.filter(P => P.Scene || !DeepestContact(Start, [P], GraspRules.ContactMarginCm));
@@ -3797,7 +4240,8 @@ export function OnPlannedDescent(Guard: GraspGuard | null, Start: Point3, Target
   const Push = Plan.PushIn;
   if (Push && SegmentDistance(Start, Push.Start, Push.Stop) <= GraspRules.ArrivalCm && SegmentDistance(Target, Push.Start, Push.Stop) <= GraspRules.NextStepCm
     && Math.abs(Pitch - Plan.Pitch) <= GraspRules.NextStepDeg) return true;
-  if (!Plan.Warnings?.length) return false;
+  // (A rim grasp's descent too, GraspRules.RimGrasp: ActivePrisms checks its cup's wall there instead of its box.)
+  if (!Plan.Warnings?.length && !Plan.Rim) return false;
   const Top = Plan.Approach?.Pregrasp ?? Plan.Hover;
   const PlanPitch = Plan.Approach?.Pitch ?? Plan.Pitch;
   return SegmentDistance(Start, Top, Plan.Grasp) <= GraspRules.ArrivalCm
@@ -3822,7 +4266,7 @@ export function GuardPoseCheck(Guard: GraspGuard | null, CurrentAngles: CadAngle
     // A deep plan (GraspRules.DeepGrasp): its own prisms keep GuardPalmGapCm from the palm, 0.05 cm more for the search.
     return { Active, Deep: Guard.Plan?.Deep ? { Tasks: Active.filter(P => P.Role), GapCm: GraspRules.GuardPalmGapCm + 0.05 } : null };
   });
-  const Start = Guard.Plan?.Warnings?.length || Guard.Plan?.PushIn ? StartTip(CurrentAngles) : null;
+  const Start = Guard.Plan?.Warnings?.length || Guard.Plan?.PushIn || Guard.Plan?.Rim ? StartTip(CurrentAngles) : null;
   const Plan = Guard.Intent === "grasp" && !Guard.Held ? Guard.Plan : null;
   const Real = Plan ? PlanArmPrism(Plan) : null;
   return (Target, Links) => {
@@ -4195,7 +4639,10 @@ export function KeepOrReplan(Previous: { Source: LocatedObject; At: number; Key:
     // model for a step it can run itself, lib/AppPlannedSteps.ts.)
     if (PushInEntered(Plan, Tip)) return { Keep: true, Note: null, Corridor: null };
     // (A best-effort plan may bring the gripper against it: no corridor, GraspRules.BestEffort.)
-    if (!Plan || !New || Plan.Warnings?.length || Measured.label.toLowerCase() !== Source.label.toLowerCase()) return { Keep: true, Note, Corridor: null };
+    // (Nor a rim grasp, GraspRules.RimGrasp: its jaws go into the cup's footprint by plan, where a solid box of any reading meets them.)
+    if (!Plan || !New || Plan.Warnings?.length || Plan.Rim || Measured.label.toLowerCase() !== Source.label.toLowerCase()) return { Keep: true, Note, Corridor: null };
+    // (Nor does a reading within the drift of a part-hidden one: GraspRules.OccludedDriftCm.)
+    if (Moved <= GraspRules.OccludedDriftCm) return { Keep: true, Note, Confirmed: Moved <= GraspRules.ReplanMoveCm, Corridor: null };
     // Positive: the face toward the fixed finger came toward it (within the finger's band across the jaws).
     const Across = Dot2(Plan.Grasp, { x: -Plan.JawAxis.y, y: Plan.JawAxis.x });
     const ShiftCm = NearFace(Plan.Prism, Plan.JawAxis, Across) - NearFace(New, Plan.JawAxis, Across);
@@ -4211,6 +4658,10 @@ export function KeepOrReplan(Previous: { Source: LocatedObject; At: number; Key:
     const Corridor: PlanCorridor | null = Hit
       ? { Prism: { ...Hit.Prism, Role: "twin" }, ShiftCm, Why: `${At}, the GRASP PLAN's ${PartName[Hit.Part]} would come within ${Math.max(Margin - Hit.DepthCm, 0).toFixed(1)} cm of it ${Hit.S >= 1 ? "at the grasp point" : `${Math.round(Hit.FirstS * 100)}% of the way down`}` }
       : Toward ? { Prism: { ...New, Role: "twin" }, ShiftCm, Why: `${At}, its near side ${ShiftCm.toFixed(1)} cm closer to the fixed jaw than planned` } : null;
+    if (Corridor && !GraspRules.CorridorStops) {
+      return { Keep: true, Confirmed: false, Corridor: null,
+        Note: `${Note ? `${Note}; ` : ""}WARNING only (an estimate from a part-hidden reading, the grasp goes on): ${Corridor.Why}` };
+    }
     return { Keep: true, Note, Confirmed: !Corridor && Moved <= GraspRules.ReplanMoveCm && Math.abs(ShiftCm) <= GraspRules.ReplanMoveCm, Corridor };
   }
   const SizeKept = !Measured.sizeCm || !Source.sizeCm || Measured.sizeCm.every((Size, Axis) => Math.abs(Size / Source.sizeCm![Axis] - 1) <= 0.25);
